@@ -12,25 +12,47 @@ A structure representing a (weighted) loss function for evaluating the differenc
 - `n::Int64`: The order of the norm used for the loss function (e.g., 1 for L1 norm, 2 for L2 norm, etc.).
 - `data_weights::Bool`: whether the weights of the data (`weights` dataset of an HDF5 eigenvalue file, see `EigData`)
   multiply the errors.
+- `offset::Float64`: default energy offset subtracted from the eigenvalue errors in `forward`/`backward` (the offsets
+  fitted during an optimization are stored per system in `offsets`).
+- `offset_flag::Bool`: whether an energy offset is subtracted from the eigenvalue errors at all (`offset` tag).
+- `weighted_offset::Bool`: whether the offset of a structure is averaged with the band and k-point weights
+  (`weighted_offset` tag).
+- `offset_mode::String`: granularity of the offset (`offset_mode` tag: `system`, `one` or `individual`).
+- `offsets::Dict{String, Float64}`: the fitted energy offsets per system (keys from [`decide_system`](@ref)).
 """
-struct Loss
+mutable struct Loss
     wE :: Vector{Float64}
     wk :: Vector{Float64}
     N :: Float64
     n :: Int64
     data_weights :: Bool
+    offset :: Float64
+    offset_flag :: Bool
+    weighted_offset :: Bool
+    offset_mode :: String
+    offsets :: Dict{String, Float64}
 end
 
-Loss(wE, wk, N, n) = Loss(wE, wk, N, n, true)
-Loss(wE::Vector{Float64}, wk::Vector{Float64}, n::Int64) = Loss(wE, wk, sum(wE)*sum(wk), n)
-Loss(n::Int64) = Loss(Float64[], Float64[], 0, n)
+function Loss(wE::Vector{Float64}, wk::Vector{Float64}, N, n::Int64, data_weights::Bool;
+              offset::Float64=0.0, offset_flag::Bool=false, weighted_offset::Bool=true,
+              offset_mode::String="system", offsets::Dict{String, Float64}=Dict{String, Float64}())
+    return Loss(wE, wk, N, n, data_weights, offset, offset_flag, weighted_offset, offset_mode, offsets)
+end
+
+Loss(wE, wk, N, n; kwargs...) = Loss(wE, wk, N, n, true; kwargs...)
+Loss(wE::Vector{Float64}, wk::Vector{Float64}, n::Int64; kwargs...) = Loss(wE, wk, sum(wE)*sum(wk), n; kwargs...)
+Loss(n::Int64; kwargs...) = Loss(Float64[], Float64[], 0, n; kwargs...)
 
 """
     without_data_weights(l::Loss) -> Loss
 
-The loss `l` without the weights of the data (e.g. for validation with `val_weights = false`).
+The loss `l` without the weights of the data (e.g. for validation with `val_weights = false`), with its own (empty)
+energy offsets: the validation offsets are refitted on the validation data.
 """
-without_data_weights(l::Loss) = Loss(l.wE, l.wk, l.N, l.n, false)
+function without_data_weights(l::Loss)
+    return Loss(l.wE, l.wk, l.N, l.n, false; offset=l.offset, offset_flag=l.offset_flag,
+                weighted_offset=l.weighted_offset, offset_mode=l.offset_mode)
+end
 
 """
     Loss(Nε, Nk; conf=get_empty_config(), loss=get_loss(conf), wE=get_band_weights(conf, Nε), wk=get_kpoint_weights(conf, Nk))
@@ -52,7 +74,8 @@ Create a `Loss` object with band weights, k-point weights, and loss norm based o
 # Returns
 - A `Loss` object initialized with the appropriate band weights (`wE`), k-point weights (`wk`), normalization factor, and loss norm (`n`).
 """
-function Loss(Nε, Nk, conf=get_empty_config(); loss=get_loss(conf), wE=get_band_weights(conf, Nε), wk=get_kpoint_weights(conf, Nk))
+function Loss(Nε, Nk, conf=get_empty_config(); loss=get_loss(conf), wE=get_band_weights(conf, Nε), wk=get_kpoint_weights(conf, Nk),
+              offset_flag=get_offset(conf), weighted_offset=get_weighted_offset(conf), offset_mode=get_offset_mode(conf))
     haskey(loss_to_n, uppercase(loss)) || error("Unknown loss '$loss'. Valid options are MAE and MSE.")
     n = loss_to_n[uppercase(loss)]
     length(wE) == Nε || error("wE has $(length(wE)) entries, but the training data has $Nε bands.")
@@ -69,12 +92,87 @@ function Loss(Nε, Nk, conf=get_empty_config(); loss=get_loss(conf), wE=get_band
             wE[index_range] .= conf(key, "Optimizer")
         end
     end
-    return Loss(wE, wk, n)
+    return Loss(wE, wk, n; offset_flag=offset_flag, weighted_offset=weighted_offset, offset_mode=offset_mode)
 end
 
-Loss(conf=get_empty_config()) = Loss(loss_to_n[get_loss(conf)])
+Loss(conf=get_empty_config()) = Loss(loss_to_n[get_loss(conf)]; offset_flag=get_offset(conf),
+                                     weighted_offset=get_weighted_offset(conf), offset_mode=get_offset_mode(conf))
 
-(l::Loss)(y, ŷ) = forward(l, y, ŷ)
+(l::Loss)(y, ŷ; kwargs...) = forward(l, y, ŷ; kwargs...)
+
+"""
+    decide_system(system, offset_mode) -> String
+
+The key under which the energy offset of a structure of `system` is stored for the `offset_mode`: with `system`, the
+system name (a trailing `_PC` of a primitive-cell system is stripped, so that it shares the offset of its
+supercells); with `one`, the single key `"one_system"` for all structures; with `individual`, `"individual"` (the
+offset is then computed per structure on the fly, see [`calc_offset`](@ref)).
+"""
+function decide_system(system, offset_mode)
+    if startswith(offset_mode, "s")
+        result = endswith(system, "_PC") ? system[1:end-3] : system
+    elseif startswith(offset_mode, "o")
+        result = "one_system"
+    elseif startswith(offset_mode, "i")
+        result = "individual"
+    else
+        result = system
+    end
+    return result
+end
+
+"""
+    individual_offset(l::Loss) -> Bool
+
+Whether `l` computes the energy offset of every structure on the fly (`offset_mode = individual`).
+"""
+individual_offset(l::Loss) = startswith(l.offset_mode, "i")
+
+"""
+    calc_offset(l::Loss, data_Es, Es)
+
+Energy offset (model minus reference) of one structure with reference eigenvalues `data_Es` and model eigenvalues
+`Es`. If `l.weighted_offset` is true, the differences are averaged with the band weights `wE` and k-point weights
+`wk`; otherwise it is the plain mean difference (also when the loss has no band or k-point weights).
+"""
+function calc_offset(l::Loss, data_Es, Es)
+    (l.weighted_offset && !isempty(l.wE) && !isempty(l.wk)) || return mean(Es - data_Es)
+    return 1/l.N * (l.wE' * (Es - data_Es) * l.wk)
+end
+
+"""
+    offset_scalar(offset) -> Float64
+
+An energy offset as a scalar `Float64`: the weighted [`calc_offset`](@ref) returns a 1×1 array (on a device a device
+array), the unweighted one already a scalar.
+"""
+offset_scalar(offset::Number) = offset
+offset_scalar(offset::AbstractArray) = Float64(only(vec(Array(offset))))
+
+"""
+    apply_offset(l::Loss, Δy, ŷ, y, offset, offset_flag)
+
+The eigenvalue errors `Δy = y - ŷ` with the energy offset removed: if `offset_flag` and the `offset_mode` of `l` is
+`system` or `one`, the stored `offset` is subtracted; if the `offset_mode` is `individual`, the offset of the
+structure is computed on the fly with [`calc_offset`](@ref). Without `offset_flag`, `Δy` is returned unchanged.
+"""
+function apply_offset(l::Loss, Δy, ŷ, y, offset, offset_flag)
+    if offset_flag && !individual_offset(l)
+        return Δy .- offset
+    elseif individual_offset(l)
+        return Δy .- calc_offset(l, ŷ, y)
+    end
+    return Δy
+end
+
+"""
+    structure_offset(l::Loss, system) -> Float64
+
+The energy offset stored in `l.offsets` for the structures of `system` (key from [`decide_system`](@ref)), 0 if none is
+stored yet; 0 if `l.offset_flag` is false. With `offset_mode = individual` the offset is computed per structure on the
+fly and this value is not used.
+"""
+structure_offset(l::Loss, system) = l.offset_flag ? get(l.offsets, decide_system(system, l.offset_mode), 0.0) : 0.0
 
 """
     get_weight_index_from_key(key::String) -> UnitRange{Int64}
@@ -98,9 +196,12 @@ function get_weight_index_from_key(key)
 end
 
 """
-    forward(l::Loss, y, ŷ)
+    forward(l::Loss, y, ŷ; offset=l.offset, offset_flag=l.offset_flag)
 
-Compute the forward pass of the loss function given the true values `y` and the predicted values `ŷ`.
+Compute the forward pass of the loss function given the true values `y` and the predicted values `ŷ`. With
+`offset_flag` (the `offset` tag), a constant energy offset is subtracted from the errors first (see
+[`apply_offset`](@ref)): the `offset` given here (per system, see [`structure_offset`](@ref)), or the offset computed
+on the fly with `offset_mode = individual`.
 
 # Arguments
 - `l::Loss`: A `Loss` object which specifies how the loss is calculated.
@@ -110,11 +211,12 @@ Compute the forward pass of the loss function given the true values `y` and the 
 # Returns
 -`L::Float64`: The loss between `y` and `ŷ`.
 """
-function forward(l::Loss, y, ŷ)
+function forward(l::Loss, y, ŷ; offset = l.offset, offset_flag = l.offset_flag)
+    Δy = apply_offset(l, y - ŷ, ŷ, y, offset, offset_flag)
     if isempty(l.wE) && isempty(l.wk)
-        return mean(@. abs(y - ŷ)^l.n)
+        return mean(@. abs(Δy)^l.n)
     else
-        L = @. abs(y - ŷ)^l.n
+        L = @. abs(Δy)^l.n
         return 1/l.N * (l.wE' * L * l.wk)
     end
 end
@@ -125,9 +227,10 @@ function forward(l::Loss, Hr::Vector{<:AbstractMatrix}, Ĥrs::Vector{<:Abstract
 end
 
 """
-    backward(l::Loss, y, ŷ)
+    backward(l::Loss, y, ŷ; offset=l.offset, offset_flag=l.offset_flag)
 
-Compute the gradient of the loss function with respect to the predicted values `ŷ`.
+Compute the gradient of the loss function with respect to the predicted values `ŷ`. The energy offset (see
+[`forward`](@ref)) enters as a constant: with `offset_mode = system` or `one` it is the stored, frozen offset.
 
 # Arguments
 - `l::Loss`: A `Loss` object which specifies how the loss is calculated.
@@ -137,12 +240,13 @@ Compute the gradient of the loss function with respect to the predicted values `
 # Returns
 - `dL::AbstractArray`: The gradient of the loss with respect to the predicted values `y`.
 """
-function backward(l::Loss, y, ŷ)
+function backward(l::Loss, y, ŷ; offset = l.offset, offset_flag = l.offset_flag)
+    Δy = apply_offset(l, y - ŷ, ŷ, y, offset, offset_flag)
     if isempty(l.wE) && isempty(l.wk)
         N = length(y)
-        return @. 1/N * sign(y - ŷ) * l.n * abs(y - ŷ)^(l.n - 1)
+        return @. 1/N * sign(Δy) * l.n * abs(Δy)^(l.n - 1)
     else
-        return @. 1/l.N * sign(y - ŷ) * l.wk' * l.wE * l.n * abs(y - ŷ)^(l.n - 1)
+        return @. 1/l.N * sign(Δy) * l.wk' * l.wE * l.n * abs(Δy)^(l.n - 1)
     end
 end
 
@@ -217,22 +321,24 @@ Compute the gradient of the regularization penalty with respect to the input (pa
 """
 backward(R::Regularization, x) = R.λ .* map(y -> abs(y) > R.b ? sign(y) * R.n * (abs(y)-R.b)^(R.n-1) : 0., x)
 """
-    forward(l::Loss, y, data::EigData)
-    backward(l::Loss, y, data::EigData)
+    forward(l::Loss, y, data::EigData; offset=l.offset, offset_flag=l.offset_flag)
+    backward(l::Loss, y, data::EigData; offset=l.offset, offset_flag=l.offset_flag)
 
 Loss and its gradient with respect to the eigenvalues `y` for the reference eigenvalues of `data`. If `data` has
 weights (`data.w`, from the `weights` dataset of the data file) and `l.data_weights`, every error |yᵢ - ŷᵢ|ⁿ is
 multiplied by its weight, with the same normalization as without them (the number of eigenvalues, or Σ wE ⋅ Σ wk with
-band and k-point weights): weights of one give the unweighted loss.
+band and k-point weights): weights of one give the unweighted loss. With `offset_flag` (the `offset` tag), a constant
+energy offset is subtracted from the errors first (see [`apply_offset`](@ref)).
 """
-function forward(l::Loss, y, data::EigData)
-    use_data_weights(l, data) || return forward(l, y, data.Es)
-    L = @. abs(y - data.Es)^l.n * data.w
+function forward(l::Loss, y, data::EigData; offset = l.offset, offset_flag = l.offset_flag)
+    use_data_weights(l, data) || return forward(l, y, data.Es; offset=offset, offset_flag=offset_flag)
+    Δy = apply_offset(l, y - data.Es, data.Es, y, offset, offset_flag)
+    L = @. abs(Δy)^l.n * data.w
     return isempty(l.wE) && isempty(l.wk) ? sum(L) / length(L) : 1/l.N * (l.wE' * L * l.wk)
 end
 
-function backward(l::Loss, y, data::EigData)
-    dL = backward(l, y, data.Es)
+function backward(l::Loss, y, data::EigData; offset = l.offset, offset_flag = l.offset_flag)
+    dL = backward(l, y, data.Es; offset=offset, offset_flag=offset_flag)
     use_data_weights(l, data) && (dL .*= data.w)
     return dL
 end
