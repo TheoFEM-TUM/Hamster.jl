@@ -14,20 +14,26 @@ function clear_hamster_output(; output_files=["hamster_out.h5", "hamster.out", "
 end
 
 """
-    generate_output(conf::Config)
+    generate_output(conf::Config; hostnames=hostnames, seed=nothing)
 
 Generates the main output file `hamster.out` with initial run information.
 
 # Arguments
 - `conf::Config`: A configuration object containing parameters and settings for the current run.
 
+# Keyword Arguments
+- `hostnames`: List of hostnames of the run.
+- `seed`: Effective RNG seed of rank 0 (as returned by [`set_seed!`](@ref Hamster.set_seed!)); written to the
+  header if given.
+
 # Details
 This function performs the following tasks:
 1. Opens (creates) the file `hamster.out` for writing.
 2. Writes the current date and time to the file to record when the Hamster run started.
 3. Writes the list of unique hostnames.
+4. Writes the Hamster and Julia versions, the git commit and the effective RNG seed of rank 0.
 """
-function generate_output(conf::Config=get_empty_config(); hostnames=hostnames)
+function generate_output(conf::Config=get_empty_config(); hostnames=hostnames, seed=nothing)
     open("hamster.out", "w") do hamster_out
         print_hamster(hamster_out)
 
@@ -38,8 +44,68 @@ function generate_output(conf::Config=get_empty_config(); hostnames=hostnames)
         hostlist = replace("$hostlist", "["=>"", "]"=>"")
         println(hamster_out, "  Hamster is running on host(s): $hostlist")
         println(hamster_out, "  Linear algebra (BLAS/LAPACK): $(linear_algebra_library())")
+        println(hamster_out, "  Hamster version: $(hamster_version())")
+        println(hamster_out, "  Julia version: $VERSION")
+        isnothing(seed) || println(hamster_out, "  RNG seed of rank 0: $seed")
         write_separator(hamster_out)
     end
+end
+
+"""
+    hamster_version()
+
+Version of the running Hamster package and the short git commit of its source directory (`unknown` if the package
+is not a git checkout), e.g. `0.3.1 (git 20e8c26)`.
+"""
+function hamster_version()
+    v = pkgversion(@__MODULE__)
+    return "$(isnothing(v) ? "unknown" : v) (git $(git_commit()))"
+end
+
+"""
+    git_commit()
+
+Short (8 character) git commit of the Hamster source directory, `unknown` if it is not a git checkout.
+"""
+function git_commit()
+    try
+        repo = LibGit2.GitRepo(pkgdir(@__MODULE__))
+        commit = string(LibGit2.head_oid(repo))[1:8]
+        LibGit2.close(repo)
+        return commit
+    catch
+        return "unknown"
+    end
+end
+
+"""
+    format_duration(t::Real)
+
+Format a duration `t` in seconds in a human-readable way: `45.2 s`, `8 m 12 s`, `3 h 05 m` or `2 d 04 h`.
+"""
+function format_duration(t::Real)
+    t < 0 && (t = zero(t))
+    if t < 60
+        @sprintf("%.1f s", t)
+    elseif t < 3600
+        @sprintf("%d m %02d s", floor(Int, t / 60), round(Int, t) % 60)
+    elseif t < 86400
+        @sprintf("%d h %02d m", floor(Int, t / 3600), round(Int, t / 60) % 60)
+    else
+        @sprintf("%d d %d h", floor(Int, t / 86400), round(Int, t / 3600) % 24)
+    end
+end
+
+"""
+    format_eta(t::Real)
+
+Format an estimated remaining time `t` in seconds with [`format_duration`](@ref Hamster.format_duration); for
+estimates of at least a minute, the expected time of day is appended, e.g. `8 m 12 s (~14:32)`.
+"""
+function format_eta(t::Real)
+    s = format_duration(t)
+    (isfinite(t) && t ≥ 60) || return s
+    return s * " (~" * Dates.format(now() + Second(round(Int, t)), "HH:MM") * ")"
 end
 
 """
@@ -130,6 +196,14 @@ function append_output_line(line; filename="hamster.out")
         println(f, line)
     end
 end
+
+"""
+    log_to_hamster_out(line; filename="hamster.out")
+
+Append `line` to `hamster.out`, but only if the file exists (e.g. the status prints of a calculation are not
+written when they are called outside a run that created `hamster.out`).
+"""
+log_to_hamster_out(line; filename="hamster.out") = isfile(filename) && append_output_line(line, filename=filename)
 
 """
     write_config_tags(filename::String, conf::Config; blocks=nothing, show_desc=false)

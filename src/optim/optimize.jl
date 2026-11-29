@@ -15,6 +15,7 @@ Optimizes the model by performing training and optional validation steps.
 - `Nbatch`: The number of batches per training iteration, the same on all ranks (see
   [`get_number_of_batches`](@ref Hamster.get_number_of_batches)).
 - `validate`: A flag indicating whether to perform validation during training.
+- `write_output`: If `true`, rank 0 also appends the printed status lines and the final summary to `hamster.out`.
 
 # Workflow
 1. Print the start message.
@@ -26,25 +27,27 @@ Optimizes the model by performing training and optional validation steps.
 # Returns
 - Updates the HamsterProfiler `prof` and the model parameters in `ham_train` and `ham_val`.
 """
-function optimize_model!(ham_train, ham_val, optim, dl, prof, comm, conf=get_empty_config(); verbosity=get_verbosity(conf), Nbatch=get_nbatch(conf), validate=get_validate(conf), valeachiter=get_valeachiter(conf), rank=0, nranks=1)
-    print_start_message(prof; verbosity=verbosity)
+function optimize_model!(ham_train, ham_val, optim, dl, prof, comm, conf=get_empty_config(); verbosity=get_verbosity(conf), Nbatch=get_nbatch(conf), validate=get_validate(conf), valeachiter=get_valeachiter(conf), rank=0, nranks=1, write_output=false)
+    # The status lines are written to hamster.out on rank 0 only
+    wout = write_output && rank == 0
+    print_start_message(prof; verbosity=verbosity, write_output=wout)
     for iter in 1:optim.Niter
         iter_begin = MPI.Wtime()
         for (batch_id, indices) in enumerate(get_local_batches(ham_train.Nstrc, Nbatch))
             train_step!(ham_train, indices, optim, dl.train_data, prof, iter, batch_id, comm, conf, rank=rank, nranks=nranks)
-            print_train_status(prof, iter, batch_id, verbosity=verbosity)
+            print_train_status(prof, iter, batch_id, verbosity=verbosity, write_output=wout)
         end
         if validate && mod(iter, valeachiter) == 0
-            print_val_start(prof, iter, verbosity=verbosity)
+            print_val_start(prof, iter, verbosity=verbosity, write_output=wout)
             copy_params!(ham_val, ham_train)
             val_step!(ham_val, optim.val_loss, dl.val_data, prof, iter, comm, rank=rank, nranks=nranks, valeachiter=valeachiter)
-            print_val_status(prof, iter, verbosity=verbosity)
+            print_val_status(prof, iter, verbosity=verbosity, write_output=wout)
         end
         MPI.Barrier(comm)
         iter_time = MPI.Wtime() - iter_begin
-        if verbosity > 1 && rank == 0; println("Iteration time: $iter_time s"); end
+        if verbosity > 1 && rank == 0; println("Iteration time: $(format_duration(iter_time))"); end
     end
-    print_final_status(prof; verbosity=verbosity)
+    print_final_status(prof; verbosity=verbosity, write_output=wout)
 end
 
 """

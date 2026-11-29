@@ -45,3 +45,82 @@
         end
     end
 end
+
+@testset "Duration formatting" begin
+    @test Hamster.format_duration(0.0) == "0.0 s"
+    @test Hamster.format_duration(0.5) == "0.5 s"
+    @test Hamster.format_duration(6.0) == "6.0 s"
+    @test Hamster.format_duration(495.0) == "8 m 15 s"
+    @test Hamster.format_duration(3725.0) == "1 h 02 m"
+    @test Hamster.format_duration(90061.0) == "1 d 01 h"
+    @test Hamster.format_duration(-5.0) == "0.0 s"
+    # no wall-clock time for estimates below a minute
+    @test Hamster.format_eta(1.0) == "1.0 s"
+    @test Hamster.format_eta(0.0) == "0.0 s"
+    @test occursin(r"^8 m 15 s \(~\d{2}:\d{2}\)$", Hamster.format_eta(495.0))
+end
+
+@testset "Status lines in hamster.out" begin
+    mktempdir() do dir
+        cd(dir) do
+            write("hamster.out", "header\n")
+            prof = HamsterProfiler(3)
+            prof.L_train[1, 1] = 0.3
+            prof.timings[1, 1, :] .= [1, 2, 3]
+            @capture_out Hamster.print_train_status(prof, 1, 1, write_output=true)
+            @capture_out Hamster.print_val_status(prof, 1, write_output=true)
+            @capture_out Hamster.print_final_status(prof, verbosity=1, write_output=true)
+            lines = readlines("hamster.out")
+            @test lines[1] == "header"
+            @test lines[2] == "Iteration: 1 / 1 | Loss: 0.3000 | Time: 6.0 s | ETA: 0.0 s"
+            @test lines[3] == "   Iteration: 1 / 1 | Val Loss: 0.0000 | Time: 0.0 s"
+            @test "Run Finished!" in lines
+            @test any(l -> occursin("Final Train Loss: 0.300000", l), lines)
+            @test any(l -> occursin("Total Time: 6.0 s", l), lines)
+
+            # without write_output, nothing is appended
+            n = length(lines)
+            @capture_out Hamster.print_train_status(prof, 1, 1)
+            @test length(readlines("hamster.out")) == n
+        end
+    end
+
+    # no hamster.out present: no file is created
+    mktempdir() do dir
+        cd(dir) do
+            prof = HamsterProfiler(3)
+            @capture_out Hamster.print_train_status(prof, 1, 1, write_output=true)
+            @capture_out Hamster.print_final_status(prof, verbosity=1, write_output=true)
+            @test !isfile("hamster.out")
+        end
+    end
+end
+
+@testset "Header of hamster.out" begin
+    mktempdir() do dir
+        cd(dir) do
+            Hamster.generate_output(Hamster.get_empty_config(), hostnames=["localhost"], seed=42)
+            content = read("hamster.out", String)
+            @test occursin("Starting Hamster run on", content)
+            @test occursin("host(s): localhost", content)
+            @test occursin(r"Hamster version: \S+ \(git [0-9a-f]{8}\)", content)
+            @test occursin("Julia version: $(VERSION)", content)
+            @test occursin("RNG seed of rank 0: 42", content)
+        end
+    end
+    mktempdir() do dir
+        cd(dir) do
+            Hamster.generate_output(Hamster.get_empty_config(), hostnames=["localhost"])
+            @test !occursin("RNG seed", read("hamster.out", String))
+        end
+    end
+end
+
+@testset "set_seed! returns the effective seed" begin
+    conf = Hamster.get_empty_config()
+    seed = Hamster.set_seed!(conf, rank=0)
+    @test seed isa Integer
+    conf2 = Hamster.get_empty_config()
+    Hamster.set_value!(conf2, "seed", 7)
+    @test Hamster.set_seed!(conf2, rank=3) == 10
+end

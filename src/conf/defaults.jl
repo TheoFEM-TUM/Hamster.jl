@@ -58,12 +58,13 @@ get_nhamster(conf::Config)::Int64 = conf("nhamster") == "default" ? 1 : conf("nh
 """
     seed=none
 
-The `seed` tag can be used to set a custom seed for RNG.
+The `seed` tag can be used to set a custom seed for RNG (plus the MPI rank). Without it, a random seed is drawn;
+in both cases the effective seed of rank 0 is returned and written to `hamster.out`.
 """
 function set_seed!(conf::Config; rank=0)
-    if conf("seed") ≠ "default"
-        Random.seed!(conf("seed") + rank)
-    end
+    seed = conf("seed") == "default" ? rand(UInt128) : conf("seed")
+    Random.seed!(seed + rank)
+    return seed + rank
 end
 
 # ====================

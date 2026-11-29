@@ -5,7 +5,8 @@ Run the calculation of the config `conf` (standard run, optimization or hyperpar
 [`decide_which_task_to_perform`](@ref Hamster.decide_which_task_to_perform)) on all ranks of `comm` and return its
 profiler. The temporary files go to a new folder `hamster_tmp_<random>` in the run folder (see
 [`TEMP_DIR`](@ref Hamster.TEMP_DIR)), which is removed at the end; with one rank also if the run fails. On rank 0, the
-warnings and errors of the run are also written to `hamster.out` (see [`OutputLogger`](@ref Hamster.OutputLogger)).
+warnings and errors of the run are also written to `hamster.out` (see [`OutputLogger`](@ref Hamster.OutputLogger)), as are
+the printed status lines of the calculation and its final summary on rank 0.
 """
 function main(comm, conf; rank=0, nranks=1, num_nodes=1, verbosity=get_verbosity(conf))
     # Clear output files from previous Hamster runs
@@ -67,7 +68,7 @@ The part of [`main`](@ref Hamster.main) that runs in the temporary folder of the
 and the combination of the per-structure eigenvalue files.
 """
 function run_main(comm, conf; rank=0, nranks=1, num_nodes=1, verbosity=get_verbosity(conf))
-    set_seed!(conf, rank=rank)
+    seed = set_seed!(conf, rank=rank)
     # Before the settings are written, so that hamster.out lists the settings of the loaded model
     get_load_model(conf) && load_model!(conf, comm, rank=rank)
     hostnames = MPI.gather(readchomp(`hostname`), comm, root=0)
@@ -75,7 +76,7 @@ function run_main(comm, conf; rank=0, nranks=1, num_nodes=1, verbosity=get_verbo
     BLAS.set_num_threads(1)
     set_threads_per_kpoint!(get_threads_per_kpoint(conf))
     if rank == 0
-        generate_output(conf, hostnames=hostnames)
+        generate_output(conf, hostnames=hostnames, seed=seed)
         start_output_log!()
         julia_num_threads = Threads.nthreads()
 
