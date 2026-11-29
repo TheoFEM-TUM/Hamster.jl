@@ -102,7 +102,7 @@ end
             Hamster.generate_output(Hamster.get_empty_config(), hostnames=["localhost"], seed=42)
             content = read("hamster.out", String)
             @test occursin("Starting Hamster run on", content)
-            @test occursin("host(s): localhost", content)
+            @test occursin("host(s): \"localhost\"", content)
             @test occursin(r"Hamster version: \S+ \(git [0-9a-f]{8}\)", content)
             @test occursin("Julia version: $(VERSION)", content)
             @test occursin("RNG seed of rank 0: 42", content)

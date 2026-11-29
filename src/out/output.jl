@@ -92,7 +92,7 @@ function format_duration(t::Real)
     elseif t < 86400
         @sprintf("%d h %02d m", floor(Int, t / 3600), round(Int, t / 60) % 60)
     else
-        @sprintf("%d d %d h", floor(Int, t / 86400), round(Int, t / 3600) % 24)
+        @sprintf("%d d %02d h", floor(Int, t / 86400), round(Int, t / 3600) % 24)
     end
 end
 
