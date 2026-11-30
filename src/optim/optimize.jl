@@ -167,8 +167,8 @@ function train_step!(ham_train, indices, optim, train_data, prof, iter, batch_id
 
     # The energy offset is a loss quantity for eigenvalue data only
     offset_flag = get_offset(conf) && eltype(train_data) <: EigData
-    if rank == 0 && offset_flag && offset_step == iter
-        println("-------------Iter $iter : offset freeze------------")
+    if rank == 0 && offset_flag && batch_id == 1 && iter == offset_step + 1
+        println("-------------Iter $iter : energy offsets frozen (last refitted at iteration $offset_step)------------")
     end
 
     Nstrc_tot = MPI.Reduce(length(indices), +, comm, root=0)

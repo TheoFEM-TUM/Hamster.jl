@@ -133,11 +133,13 @@ The `offset_mode` tag sets the granularity of the offset:
 - `individual`: one offset per structure, computed on the fly from its eigenvalues in every forward and backward pass.
 
 The offset of a structure is the mean of (ε_model − ε_ref) over its bands and k-points; with `weighted_offset = true`
-(default), the mean is weighted with the band and k-point weights of the loss (`wE`, `wk`, the `weights` dataset), with
-`weighted_offset = false` it is the plain mean. The offsets are refitted from the current model eigenvalues in every
-iteration up to `offset_step` (default: `niter`, i.e. they are refitted throughout the fit) and frozen afterwards, so
-that the loss can converge to a fixed target. The validation loss uses its own offsets, refitted on the validation data
-in the same way.
+(default), the mean is weighted with the band and k-point weights of the loss (`wE`, `wk`, not the `weights` dataset of
+the data file), with `weighted_offset = false` it is the plain mean. The offsets are refitted from the current model
+eigenvalues in every iteration up to `offset_step` (default: `niter`, i.e. they are refitted throughout the fit) and
+frozen afterwards, so that the loss can converge to a fixed target. The validation loss uses its own offsets,
+refitted on the validation data in the same way. In the gradient, the offset is treated as a constant (it is refitted
+between iterations, not differentiated): for `loss = MSE` this is exact also with `offset_mode = individual`, for
+MAE or when the data have weights (`weights` dataset) it is an approximation.
 
 The offsets are a quantity of the loss only: they are not model parameters and do not enter `params.dat`,
 `ml_params.dat` or a saved model file. With `onsite_shift = step` or `end`, the diagonal onsite parameters of the TB
