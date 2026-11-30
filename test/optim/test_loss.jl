@@ -288,6 +288,12 @@ end
     for c in (0.0, 1.7, -2.3)
         @test Hamster.forward(l_ind_u, y, ŷ .+ c) ≈ Hamster.forward(l_ind_u, y, ŷ)
     end
+    # ... but only with offset = true: with offset_flag = false, offset_mode must not change the loss
+    l_off_ind = Loss(wE, wk, 1; offset_mode="individual")
+    @test !l_off_ind.offset_flag
+    @test Hamster.forward(l_off_ind, y, ŷ) == Hamster.forward(l_plain, y, ŷ)
+    @test Hamster.backward(l_off_ind, y, ŷ) == Hamster.backward(l_plain, y, ŷ)
+    @test !(Hamster.forward(l_off_ind, y, ŷ .+ 1.7) ≈ Hamster.forward(l_off_ind, y, ŷ))
 
     # offset_mode = system / one: the stored per-system offset is subtracted
     l_sys = Loss(wE, wk, 1; offset_flag=true, offset_mode="system")
@@ -319,6 +325,11 @@ end
         @test Hamster.backward(l, y, data; offset=o) ≈
               FiniteDiff.finite_difference_gradient(y -> Hamster.forward(l, y, data; offset=o), y)
     end
+    # With offset_mode = individual, the offset is refitted in forward but treated as a constant in backward:
+    # for MSE (n = 2) the gradient is then still exact, for MAE it is an approximation
+    l_ind2 = Loss(wE, wk, 2; offset_flag=true, offset_mode="individual")
+    @test Hamster.backward(l_ind2, y, ŷ) ≈
+          FiniteDiff.finite_difference_gradient(y -> Hamster.forward(l_ind2, y, ŷ), y) atol=1e-10
 
     # average_system_offsets: the per-system mean over all MPI ranks
     local_pairs = [("A", Float64(rank + 1)), ("B", 2.0 * (rank + 1))]

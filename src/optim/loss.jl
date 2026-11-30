@@ -152,17 +152,16 @@ offset_scalar(offset::AbstractArray) = Float64(only(vec(Array(offset))))
 """
     apply_offset(l::Loss, Δy, ŷ, y, offset, offset_flag)
 
-The eigenvalue errors `Δy = y - ŷ` with the energy offset removed: if `offset_flag` and the `offset_mode` of `l` is
-`system` or `one`, the stored `offset` is subtracted; if the `offset_mode` is `individual`, the offset of the
-structure is computed on the fly with [`calc_offset`](@ref). Without `offset_flag`, `Δy` is returned unchanged.
+The eigenvalue errors `Δy = y - ŷ` with the energy offset removed: without `offset_flag` (the `offset` tag), `Δy` is
+returned unchanged. Otherwise, if the `offset_mode` of `l` is `individual`, the offset of the structure is computed
+on the fly with [`calc_offset`](@ref); with `system` or `one`, the stored `offset` is subtracted.
 """
 function apply_offset(l::Loss, Δy, ŷ, y, offset, offset_flag)
-    if offset_flag && !individual_offset(l)
-        return Δy .- offset
-    elseif individual_offset(l)
+    offset_flag || return Δy
+    if individual_offset(l)
         return Δy .- calc_offset(l, ŷ, y)
     end
-    return Δy
+    return Δy .- offset
 end
 
 """
@@ -230,7 +229,10 @@ end
     backward(l::Loss, y, ŷ; offset=l.offset, offset_flag=l.offset_flag)
 
 Compute the gradient of the loss function with respect to the predicted values `ŷ`. The energy offset (see
-[`forward`](@ref)) enters as a constant: with `offset_mode = system` or `one` it is the stored, frozen offset.
+[`forward`](@ref)) enters as a constant: with `offset_mode = system` or `one` it is the stored, frozen offset; with
+`offset_mode = individual` it is refitted in every forward pass but not differentiated here. For `loss = MSE` this
+is exact also in the individual mode (the weighted mean is an orthogonal projection), for MAE, or when the data have
+weights (`weights` dataset), it is an approximation.
 
 # Arguments
 - `l::Loss`: A `Loss` object which specifies how the loss is calculated.
