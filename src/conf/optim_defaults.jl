@@ -29,6 +29,12 @@ end
 @configtag lambda Float64 0. "regularization constant" "Optimizer" category="loss and learning rate"
 @configtag barrier Float64 0. "parameter magnitude where regularization kicks in." "Optimizer" category="loss and learning rate"
 
+@configtag offset Bool false "subtract a fitted constant energy offset (model minus reference) from the eigenvalue errors of each structure in the loss, so that a rigid shift of the reference energy zero costs nothing in the fit; the absolute energy zero is then not fitted." "Optimizer" category="loss and learning rate" see_also=["offset_mode", "weighted_offset", "offset_step", "onsite_shift"]
+@configtag offset_mode String "system" "granularity of the energy offset (`offset = true`): one offset per system (`system`), a single offset for all structures (`one`), or one offset per structure, refitted on the fly (`individual`)." "Optimizer" category="loss and learning rate" values=["system", "one", "individual"] see_also=["offset"]
+@configtag weighted_offset Bool true "average the energy offset of each structure (model minus reference) with the band and k-point weights of the loss; if false, it is the plain mean difference over all bands and k-points, independent of the weights." "Optimizer" category="loss and learning rate" see_also=["offset"]
+@configtag offset_step Int64 get_niter(conf) "iteration up to which the energy offsets are refitted from the model eigenvalues (averaged per system over all MPI ranks); from this iteration on they are frozen." "Optimizer" category="loss and learning rate" default_doc="niter" see_also=["offset"]
+@configtag onsite_shift String "none" "shift the diagonal onsite parameters of the TB model by minus the mean energy offset across systems (only if `offset = true`): after every update step (`step`), once at the end of the optimization (`end`), or never (`none`)." "Optimizer" category="loss and learning rate" values=["step", "end", "none"] see_also=["offset"]
+
 """
 **wE**=ones
 
