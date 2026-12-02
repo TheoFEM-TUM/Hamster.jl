@@ -885,6 +885,12 @@ end
         write_params(model, conf)
         header = read_params("params.dat")[5]
         @test all(parse(Float64, header["ewald_mean_$element"]) == m for (element, m) in zip(elements, model.charge_means))
+        # Round trip: the means of the run's own parameter file reproduce the potentials
+        conf_own = deepcopy(conf)
+        set_value!(conf_own, "mean_params", "Ewald", "params.dat")
+        own = EwaldOnsites([strc], [basis], comm, conf_own, write_summary=false)
+        @test own.potentials[1] ≈ model.potentials[1] atol=1e-12
+        @test own.charge_means ≈ model.charge_means
 
         # mean_params centers the potentials with the means of the file (e.g. of the training set)
         shift = [0.1, 0.2, 0.3][1:length(elements)]

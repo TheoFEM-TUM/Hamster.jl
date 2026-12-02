@@ -29,6 +29,33 @@ end
     rm("hamster.out"); rm("rllm.dat"); rm("hamster_out.h5")
 end
 
+@testset "Logarithmic hyperparameters in grid and random search" begin
+    # log_modes = log: the bounds and steps are decimal logarithms of the values
+    path = joinpath(@__DIR__, "test_files")
+    mktempdir() do dir
+        cd(dir) do
+            for (mode, niter) in (("grid", 1), ("random", 2))
+                conf = get_config(filename = joinpath(path, "hconf_hyperopt"))
+                set_value!(conf, "poscar", joinpath(path, "POSCAR_gaas"))
+                set_value!(conf, "train_data", "Optimizer", joinpath(path, "EIGENVAL_gaas"))
+                set_value!(conf, "params", "HyperOpt", "Ga_alpha As_alpha")
+                set_value!(conf, "log_modes", "HyperOpt", "log uni")
+                set_value!(conf, "lowerbounds", "HyperOpt", "0.7 13")
+                set_value!(conf, "upperbounds", "HyperOpt", "1.0 13")
+                set_value!(conf, "stepsizes", "HyperOpt", "0.3 1")
+                set_value!(conf, "mode", "HyperOpt", mode)
+                set_value!(conf, "niter", "HyperOpt", niter)
+                prof = Hamster.main(comm, conf, rank=rank)
+                Ga_alpha = h5read("hamster_out.h5", "Ga_alpha")
+                @test length(Ga_alpha) == 2
+                @test all(a -> any(≈(a), (10^0.7, 10^1.0)), Ga_alpha)
+                mode == "grid" && @test sort(Ga_alpha) ≈ [10^0.7, 10^1.0]
+                @test h5read("hamster_out.h5", "As_alpha") == [13.0, 13.0]
+            end
+        end
+    end
+end
+
 @testset "Hyperparameter optimization objective" begin
     prof = Hamster.HamsterProfiler(3, Niter=4, Nbatch=1)
     prof.L_train .= [4.0 3.0 2.0 1.0]

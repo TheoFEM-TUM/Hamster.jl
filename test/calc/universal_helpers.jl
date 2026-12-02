@@ -75,3 +75,22 @@ function write_universal_eig_file(eig_file; nconf=1, band_edges=false)
         end
     end
 end
+
+"""
+    universal_fit_config(strc_file, eig_file; nbatch=1, shuffle=false, niter=3)
+
+Config of a small universal fit (TB) of CsPbBr3 and GaAs with all (two) configurations of every system.
+"""
+function universal_fit_config(strc_file, eig_file; nbatch=1, shuffle=false, niter=3)
+    path = joinpath(@__DIR__, "test_files")
+    conf = get_config(filename=joinpath(path, "hconf_universal"))
+    set_value!(conf, "rllm_file", joinpath(path, "rllm_universal.dat"))
+    set_value!(conf, "xdatcar", "Supercell", strc_file)
+    set_value!(conf, "train_data", "Optimizer", eig_file)
+    set_value!(conf, "Nconf", "Supercell", 2); set_value!(conf, "Nconf_max", "Supercell", 2)
+    set_value!(conf, "nbatch", "Supercell", nbatch)
+    set_value!(conf, "shuffle_batches", "Optimizer", shuffle)
+    set_value!(conf, "seed", 1)
+    set_value!(conf, "niter", "Optimizer", niter)
+    return conf
+end
