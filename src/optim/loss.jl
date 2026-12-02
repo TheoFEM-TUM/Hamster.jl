@@ -109,7 +109,8 @@ function config_weights(conf, Nε, Nk; wE=get_band_weights(conf, Nε), wk=get_kp
     length(wE) == Nε || error("wE has $(length(wE)) entries, but the training data has $Nε bands.")
     length(wk) == Nk || error("wk has $(length(wk)) entries, but the training data has $Nk k-points.")
     haskey(conf.blocks, "Optimizer") || return wE, wk
-    for key in keys(conf.blocks["Optimizer"])
+    # Ranges (wE_5-8) first, such that single indices (wE_5) override them, independent of the order in the config
+    for key in sort(collect(keys(conf.blocks["Optimizer"])), by=key -> !occursin('-', key))
         if occursin("wk_", key)
             index_range = get_weight_index_from_key(key)
             index_range ⊆ 1:Nk || error("$key: k-point indices out of range (the training data has $Nk k-points).")

@@ -91,8 +91,8 @@ end
     ham = EffectiveHamiltonian([strc], [basis], comm, conf, rank=rank, nranks=nranks)
     optim = GDOptimizer(8, 56, conf)
     data = DataLoader(Dict(""=>[1]), Dict(""=>[1]), Dict(""=>8), Dict(""=>8), conf).train_data[1]
-    _, cache = Hamster.forward(ham, 1, optim.loss, data)
-    dL_dHr = Hamster.backward(ham, 1, optim.loss, data, cache)
+    _, cache = Hamster.forward(ham, 1, optim.losses[1], data)
+    dL_dHr = Hamster.backward(ham, 1, optim.losses[1], data, cache)
     tb = ham.models[1]
     reg = Hamster.Regularization(0.0, 0.1, 2)
     @test any(!iszero, Hamster.backward(reg, tb.params))

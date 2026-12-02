@@ -571,7 +571,8 @@ function get_system_costs(systems, conf=get_empty_config(); mode=get_train_mode(
     lowercase(mode) == "universal" || return costs
     for system in systems
         rs_0, atom_types, lattice, _ = read_structure_file(system, conf, mode="universal", is_val=is_val)
-        costs[system] = max(estimate_structure_cost(rs_0, atom_types, lattice, conf), 1.0)
+        lattice_0 = ndims(lattice) == 3 ? lattice[:, :, 1] : lattice     # strc_format = positions: one lattice per configuration
+        costs[system] = max(estimate_structure_cost(rs_0, atom_types, lattice_0, conf), 1.0)
     end
     return costs
 end
