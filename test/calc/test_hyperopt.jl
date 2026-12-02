@@ -67,8 +67,14 @@ end
     path = joinpath(@__DIR__, "test_files")
     conf = get_config(filename = joinpath(path, "hconf_hyperopt"))
     set_value!(conf, "poscar", joinpath(path, "POSCAR_gaas"))
-    set_value!(conf, "train_data", "Optimizer", joinpath(path, "EIGENVAL_gaas"))
-    set_value!(conf, "val_data", "Optimizer", joinpath(path, "EIGENVAL_gaas"))
+    # The band gap needs the valence band maximum (N_VBM) of the data: GaAs has 8 valence electrons, i.e. 4 valence bands
+    ks, Es, _ = Hamster.read_eigenval(joinpath(path, "EIGENVAL_gaas"))
+    data_file = joinpath(mktempdir(), "eigenval_gaas.h5")
+    h5open(data_file, "w") do f
+        f["kpoints"] = ks; f["eigenvalues"] = reshape(Es, size(Es)..., 1); f["N_VBM"] = 4
+    end
+    set_value!(conf, "train_data", "Optimizer", data_file)
+    set_value!(conf, "val_data", "Optimizer", data_file)
     set_value!(conf, "metric", "HyperOpt", "BG")
 
     prof = Hamster.main(comm, conf, rank=rank)
@@ -83,7 +89,10 @@ end
     set_value!(conf, "poscar", joinpath(path, "POSCAR_gaas"))
     set_value!(conf, "train_data", "Optimizer", joinpath(path, "EIGENVAL_gaas"))
     set_value!(conf, "mode", "HyperOpt", "tpe")
-    set_value!(conf, "log_modes", "HyperOpt", ["uni", "log"])
+    # As_alpha on a logarithmic scale: the bounds are decimal logarithms (10^0.7 ≈ 5 to 10^1.17 ≈ 15)
+    set_value!(conf, "log_modes", "HyperOpt", "uni log")
+    set_value!(conf, "lowerbounds", "HyperOpt", "5 0.7")
+    set_value!(conf, "upperbounds", "HyperOpt", "15 1.17")
 
     prof = Hamster.main(comm, conf, rank=rank)
     @test std(prof.L_train) > 0

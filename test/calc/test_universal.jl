@@ -1,3 +1,5 @@
+@isdefined(classic_loss!) || include("loss_helpers.jl")
+
 include("universal_helpers.jl")
 
 @testset "Simple Universal Model" begin
@@ -26,6 +28,7 @@ include("universal_helpers.jl")
 
     # Run calculation
     conf = get_config(filename = joinpath(path, "hconf_universal"))
+    classic_loss!(conf)
     set_value!(conf, "rllm_file", joinpath(path, "rllm_universal.dat"))
     set_value!(conf, "train_data", "Optimizer", eig_file)
     set_value!(conf, "xdatcar", "Supercell", strc_file)
@@ -81,6 +84,7 @@ end
                     end
                 end
                 conf = get_config(filename=joinpath(path, "hconf_universal"))
+                classic_loss!(conf)
                 set_value!(conf, "rllm_file", joinpath(path, "rllm_universal.dat"))
                 set_value!(conf, "train_data", "Optimizer", eig_file)
                 set_value!(conf, "xdatcar", "Supercell", strc_file)
