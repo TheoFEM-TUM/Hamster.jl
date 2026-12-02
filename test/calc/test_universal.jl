@@ -166,6 +166,10 @@ end
                 end
             end
             @test isfile("params.dat")
+        end
+    end
+end
+
 @testset "Universal fit: radial functions of a system without validation structures" begin
     mktempdir() do dir
         cd(dir) do

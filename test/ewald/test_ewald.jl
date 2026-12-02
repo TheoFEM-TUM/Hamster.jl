@@ -912,6 +912,9 @@ end
 
         # Only with centering = global
         @test_throws r"mean_params .* requires centering = global" EwaldOnsites([strc], [basis], comm, conf, centering="structure", write_summary=false)
+    end
+end
+
 @testset "Self-consistent induced dipoles" begin
     function scf_conf(; kwargs...)
         local conf = get_empty_config()

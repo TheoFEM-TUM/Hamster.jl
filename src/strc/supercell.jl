@@ -25,7 +25,8 @@ function get_systems(conf; xdatcar=get_xdatcar(conf), mode=get_train_mode(conf),
     strc_file = xdatcar
     filter_systems = get_systems_conf(conf)
     mode = lowercase(mode)
-    if isfile(strc_file) && (mode == "universal" || (mode != "pc" && is_universal_strc_file(strc_file)))
+    # Systems only from files with one group per system (other layouts in universal mode: trajectory_layout_error)
+    if mode != "pc" && is_universal_strc_file(strc_file)
         h5open(strc_file, "r") do file
             systems = keys(file)
             if pc_weight == 0
