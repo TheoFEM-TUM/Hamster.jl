@@ -210,7 +210,8 @@ Writes the tight-binding (TB) parameters, system configuration, and optional spi
 - `ewald_types`, `ewald_parameters`: Ewald coupling per ion type or per ion type and orbital angular momentum (optional),
   written as `ewald_<type>` or `ewald_<type>_<l>` lines with `<l>` = s, p or d (e.g. `ewald_Pb_s`).
 - `pol_types`, `pol_parameters`: polarizability per ion type (optional), written as `polarizability_<type>` lines.
-- `ewald_settings`: Ewald method, rcut, α, charges and per-species mean potentials (`mean`, optional, see `ewald_settings`), written to the header.
+- `ewald_settings`: Ewald method, rcut, α, `epsilon_inf`, `induced_dipoles`, charges and per-species mean potentials
+  (`mean`) (optional, see `ewald_settings`), written to the header.
 
 # File Format
 The file written contains the following:
@@ -230,6 +231,10 @@ function write_params(parameters::Vector, parameter_values::Vector, ion_types::V
     unique_ion_types = get_ion_types_from_parameters(parameters)
     println(file, "begin ", get_system(conf))
     println(file, "  rcut = ", get_rcut(conf))
+    println(file, "  rcut_pair_selection = ", get_rcut_pair_selection(conf))
+    for ((a, b), value) in sort(collect(get_pair_rcuts(conf)))
+        println(file, "  rcut_$(a)_$(b) = ", value)
+    end
     println(file, "  onsite = ", get_onsite(conf))
     println(file, "  sepNN = ", get_sepNN(conf))
     for ion_type in unique_ion_types
@@ -244,6 +249,8 @@ function write_params(parameters::Vector, parameter_values::Vector, ion_types::V
         println(file, "  ewald_rcut = ", ewald_settings.rcut)
         println(file, "  ewald_alpha = ", ewald_settings.alpha)
         ewald_settings.epsilon_inf == 1 || println(file, "  ewald_epsilon_inf = ", ewald_settings.epsilon_inf)
+        hasproperty(ewald_settings, :induced_dipoles) && ewald_settings.induced_dipoles ≠ "first_order" &&
+            println(file, "  ewald_induced_dipoles = ", ewald_settings.induced_dipoles)
         for (type, q) in ewald_settings.qeff
             println(file, "  ewald_qeff_$type = ", q)
         end
@@ -361,35 +368,86 @@ function read_params(filename="params.dat")
 end
 
 """
-    check_consistency(conf_values, conf::Config) -> Bool
+    check_pair_rcuts!(mismatches, conf_values, conf)
+
+Compare the pair cutoffs `rcut_<A>_<B>` of the header of a parameter file (`conf_values`; a pair without a line has
+the `rcut` of the file) with those of `conf` (default `rcut`), and add `(key, value in file, value in config)` to
+`mismatches` for every pair that differs.
+"""
+function check_pair_rcuts!(mismatches, conf_values, conf)
+    file_rcut = tryparse(Float64, get(conf_values, "rcut", ""))
+    file_pairs = Dict{Tuple{String, String}, Float64}()
+    for (key, value) in conf_values
+        pair = pair_rcut_elements(key)
+        number = tryparse(Float64, value)
+        (isnothing(pair) || isnothing(number)) || (file_pairs[pair] = number)
+    end
+    conf_pairs = get_pair_rcuts(conf)
+    for pair in sort(collect(union(keys(file_pairs), keys(conf_pairs))))
+        file_value = get(file_pairs, pair, file_rcut)
+        isnothing(file_value) && continue
+        conf_value = min(get(conf_pairs, pair, get_rcut(conf)), get_rcut(conf))
+        isapprox(min(file_value, something(file_rcut, Inf)), conf_value, rtol=1e-10) ||
+            push!(mismatches, ("rcut_$(pair[1])_$(pair[2])", string(file_value), string(conf_value)))
+    end
+    return mismatches
+end
+
+"""
+    check_consistency(conf_values, conf::Config; params_file="params.dat") -> Bool
 
 Checks the consistency of configuration values from a file with the given `Config` object.
 
 # Arguments
 - `conf_values::Dict{String, String}`: A dictionary of configuration values read from the file (e.g., `rcut`, `onsite`, `sepNN`, `_n`, and `_alpha` values).
 - `conf::Config`: A `Config` object containing the expected values for comparison.
+- `params_file::String="params.dat"`: Name of the parameter file the values were read from; only used in the warning message.
 
 # Returns
 - `Bool`: Returns `true` if all values in `conf_values` are consistent with the values in `conf`, otherwise returns `false`.
+  Values are compared numerically (`isapprox` with `rtol=1e-10`) when both sides parse as numbers (so `6` and `6.0`
+  are consistent), otherwise as strings.
+  If any value is inconsistent, a warning lists each mismatched setting together with the value found in the parameter
+  file (`params_file`) and the value set in the config file (`hconf`).
 """
-function check_consistency(conf_values, conf::Config)
-    consistent = Bool[]
-    if haskey(conf_values, "rcut"); push!(consistent, conf_values["rcut"] == string(get_rcut(conf))); end
-    if haskey(conf_values, "onsite"); push!(consistent, conf_values["onsite"] == string(get_onsite(conf))); end
-    if haskey(conf_values, "sepNN"); push!(consistent, conf_values["sepNN"] == string(get_sepNN(conf))); end
-    for (key, value) in conf_values
+function check_consistency(conf_values, conf::Config; params_file="params.dat")
+    mismatches = Tuple{String, String, String}[] # (key, value in parameter file, value in config)
+    function values_match(file_value, conf_value)
+        file_num = tryparse(Float64, file_value)
+        conf_num = tryparse(Float64, conf_value)
+        (file_num !== nothing && conf_num !== nothing) && return isapprox(file_num, conf_num, rtol=1e-10)
+        return file_value == conf_value
+    end
+    function check_key(key, expected; missing=nothing)
+        # a missing key counts as `missing` (parameter files written before the key existed)
+        file_value = haskey(conf_values, key) ? conf_values[key] : (isnothing(missing) ? nothing : string(missing))
+        isnothing(file_value) && return
+        expected_str = string(expected)
+        values_match(file_value, expected_str) || push!(mismatches, (key, file_value, expected_str))
+    end
+    check_key("rcut", get_rcut(conf))
+    check_key("rcut_pair_selection", get_rcut_pair_selection(conf), missing="reference")
+    check_pair_rcuts!(mismatches, conf_values, conf)
+    check_key("onsite", get_onsite(conf))
+    check_key("sepNN", get_sepNN(conf))
+    for key in keys(conf_values)
         startswith(key, "ewald_") && continue
+        isnothing(pair_rcut_elements(key)) || continue
         if occursin("_n", key)
             ion_type = string(split(key, "_")[1])
-            push!(consistent, value == string(get_n(conf, ion_type)))
+            check_key(key, get_n(conf, ion_type))
         elseif occursin(r"_alpha_[spd]$", key)
             ion_type = string(split(key, "_")[1])
-            push!(consistent, value == string(get_alpha(conf, ion_type, findfirst(key[end], "spd") - 1)))
+            check_key(key, get_alpha(conf, ion_type, findfirst(key[end], "spd") - 1))
         elseif occursin("_alpha", key)
             ion_type = string(split(key, "_")[1])
-            push!(consistent, value == string(get_alpha(conf, ion_type)))
+            check_key(key, get_alpha(conf, ion_type))
         end
     end
-    if !all(consistent); @warn "It seems like your parameter file is not consistent with your config file. Check your results!"; end
-    return all(consistent)
+    if !isempty(mismatches)
+        sort!(mismatches, by=first)
+        details = join(("  $key: $params_file = \"$file_value\", hconf = \"$conf_value\"" for (key, file_value, conf_value) in mismatches), "\n")
+        @warn "It seems like your parameter file ($params_file) is not consistent with your config file (hconf). Check your results!\nMismatched settings:\n$details"
+    end
+    return isempty(mismatches)
 end

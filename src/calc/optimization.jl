@@ -38,7 +38,8 @@ The routine iteratively adjusts model parameters to minimize the loss over a tra
 
 - The structures of all systems are distributed over the ranks such that every rank gets about the same number of
   Hamiltonian matrix elements (`get_system_costs`).
-- With `val_ratio = 0` and `validate`, the validation structures are sampled separately (from `xdatcar_val` if given).
+- With `val_xdatcar`, the validation structures are all configurations of that file (or `val_config_inds`), else
+  round(`Nconf` × `val_ratio`) configurations of `xdatcar` that are not in the training set.
 - Every structure has its own loss (see `Losses`): band weights from the valence band maximum `<system>/N_VBM` of the
   eigenvalue data (if present), energy offsets per system, and the weight `pc_weight` of primitive-cell systems.
 - With `target_directory`, systems with a directory `DATA/<system>/LOPTICS` use the fixed TB parameters of its `params.dat`.
@@ -50,7 +51,8 @@ The routine iteratively adjusts model parameters to minimize the loss over a tra
   - `train_mode = pc`: see `get_poscar`
 - **Eigenvalue training data**: see `get_train_data`
 - **Eigenvalue validation data** (optional): see `get_val_data`  
-  If not provided, the training data is split according to `val_ratio`.
+  If not provided, the training data is split according to `val_ratio`. The validation structures come from the
+  training trajectory, or from a trajectory of their own (`val_xdatcar`, `val_poscar`).
 
 # Input Tags (`Optimizer`)
 
@@ -66,38 +68,9 @@ The routine iteratively adjusts model parameters to minimize the loss over a tra
 function run_calculation(::Val{:optimization}, comm, conf::Config; rank=0, nranks=1, write_output=true, config_inds=nothing)
    # The fits use all bands of the data, sparse eigensolvers only neig of them
    get_sp_diag(conf) isa Sparse && error("sp_diag = true can not be used in fits (the loss needs all eigenvalues); remove sp_diag from the config file.")
-   verbosity = get_verbosity(conf)
-   systems = get_systems(conf)
-   if rank == 0 && verbosity > 0 && systems ≠ [""]
-      println("Number of systems: ", length(systems), ", number of ranks: $nranks")
-   end
-
-   train_config_inds, val_config_inds = isnothing(config_inds) ?
-      get_config_inds_for_systems(systems, comm, conf, rank=rank, write_output=write_output) : config_inds
-   # Separate validation set (val_ratio = 0): validation systems and configurations of their own
-   separate_val = get_validate(conf) && get_val_ratio(conf) == 0
-   if isnothing(config_inds) && separate_val
-      systems_val = get_systems(conf, is_val=true)
-      if rank == 0 && verbosity > 0 && systems_val ≠ [""]; println("Number of validation systems: ", length(systems_val)); end
-      _, val_config_inds = get_config_inds_for_systems(systems_val, comm, conf, rank=rank, write_output=write_output, is_val=true)
-   end
-   if rank == 0 && verbosity > 0
-      Nind_train = sum(length, values(train_config_inds), init=0)
-      Nind_val = get_validate(conf) ? sum(length, values(val_config_inds), init=0) : 0
-      println("Total : $Nind_train train_inds | $Nind_val val_inds")
-   end
-
-   # Balance the structures across ranks by their estimated size (number of Hamiltonian matrix elements)
-   train_costs = MPI.bcast(rank == 0 ? get_system_costs(keys(train_config_inds), conf, mode=get_train_mode(conf)) : nothing, comm, root=0)
-   val_costs = MPI.bcast(rank == 0 ? get_system_costs(keys(val_config_inds), conf, mode=get_val_mode(conf), is_val=separate_val) : nothing, comm, root=0)
-   local_train_inds = split_indices_into_chunks(train_config_inds, nranks, train_costs, rank=rank)
-   local_val_inds = split_indices_into_chunks(val_config_inds, nranks, val_costs, rank=rank)
-   if verbosity > 1
-      Nind_val = get_validate(conf) ? sum(length, values(local_val_inds), init=0) : 0
-      println("Rank $rank : $(sum(length, values(local_train_inds), init=0)) train_inds | $Nind_val val_inds")
-   end
-
-   has_data = !isempty(local_train_inds) && (!isempty(local_val_inds) || !get_validate(conf))
+   local_train_inds, local_val_inds = local_structure_indices(conf, comm, optimize=true, rank=rank, nranks=nranks,
+                                                              write_output=write_output, config_inds=config_inds)
+   has_data = !isempty(local_train_inds)
    comm_active = active_communicator(has_data, comm, rank=rank)
 
    if has_data
@@ -107,7 +80,7 @@ function run_calculation(::Val{:optimization}, comm, conf::Config; rank=0, nrank
       # Systems with fixed parameters of their own (target_directory): one directory per training structure
       target_dir = get_target_directory(conf)
       local_subdirs = if target_dir ≠ "missing"
-         subdirs_dict = get_subdirs(target_dir, systems)
+         subdirs_dict = get_subdirs(target_dir, collect(keys(local_train_inds)))
          [get(subdirs_dict, system, "missing") for (system, inds) in local_train_inds for _ in inds]
       else
          nothing
@@ -116,10 +89,16 @@ function run_calculation(::Val{:optimization}, comm, conf::Config; rank=0, nrank
                                                     reindex=true, rank=active_rank, nranks=active_size, label="training set",
                                                     write_summary=write_output, training=true, subdirs=local_subdirs,
                                                     simmat_prefix="simmat_train")
-      ham_val, val_strcs, val_bases = build_hamiltonian(conf, comm_active, local_val_inds, mode=get_val_mode(conf), Rs=Rs, reindex=true,
-                                                rank=active_rank, nranks=active_size, label="validation set",
+      # Only the ranks with validation structures build the validation model (its constructors use collective calls)
+      has_val = !isempty(local_val_inds)
+      comm_val = MPI.Comm_split(comm_active, has_val ? 1 : nothing, active_rank)
+      val_rank, val_size = has_val ? (MPI.Comm_rank(comm_val), MPI.Comm_size(comm_val)) : (active_rank, active_size)
+      ham_val, val_strcs, val_bases = build_hamiltonian(conf, comm_val, local_val_inds, mode=get_val_mode(conf), Rs=Rs,
+                                                reindex=true, rank=val_rank, nranks=val_size, label="validation set",
+                                                xdatcar=get_val_xdatcar(conf), sc_poscar=get_val_poscar(conf),
                                                 write_summary=write_output, ml_data_points=get_ml_data_points(ham_train, conf),
-                                                rllm_type="val", simmat_prefix="simmat_val", is_val=separate_val)
+                                                keep_rllm=true,    # the radial tables of the training set stay
+                                                simmat_prefix="simmat_val")
 
       Nε_train = get_number_of_bands_per_structure(train_bases, local_train_inds, soc=get_soc(conf))
       Nε_val = get_number_of_bands_per_structure(val_bases, local_val_inds, soc=get_soc(conf))
@@ -130,13 +109,14 @@ function run_calculation(::Val{:optimization}, comm, conf::Config; rank=0, nrank
       Nε, Nk = get_neig_and_nk(dl.train_data, comm_active)
       val_weights = get_val_weights(conf) && get_neig_and_nk(dl.val_data, comm_active) == (Nε, Nk)
       if active_rank == 0
-         weight_warning(dl, Nε, Nk, val_weights, conf, write_output=write_output)
+         weight_warning(dl, Nε, Nk, val_weights, conf)
       end
       data_weight_note(dl, conf, comm_active, rank=active_rank, write_output=write_output)
       optim = per_structure_optimizer(dl, local_train_inds, local_val_inds, comm_active, conf, val_weights=val_weights)
-      prof = HamsterProfiler(3, conf)
-      
-      optimize_model!(ham_train, ham_val, optim, dl, prof, comm_active, conf, rank=active_rank, nranks=active_size)
+      Nbatch = get_number_of_batches(get_nbatch(conf), ham_train.Nstrc, comm_active, rank=active_rank)
+      prof = HamsterProfiler(3, conf, Nbatch=Nbatch)
+
+      optimize_model!(ham_train, ham_val, optim, dl, prof, comm_active, conf, Nbatch=Nbatch, rank=active_rank, nranks=active_size)
       if get_save_model(conf)
           save_model(ham_train, train_strcs, train_bases, conf, comm_active; rank=active_rank)
       end

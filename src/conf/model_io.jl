@@ -81,8 +81,17 @@ function model_radial_tables(conf, comm, rank)
     return isnothing(comm) ? [records] : MPI.gather(records, comm; root=0)
 end
 
+"""
+    ML_RUN_SETTINGS
+
+Tags of the ML block that only control how the kernel model is evaluated (precomputed similarity matrix, its
+tolerance and the keys that partition the kernel points for it), not the model itself. They are not stored in model
+files; with `load_model`, the values of the config file apply (also for older model files that contain them).
+"""
+const ML_RUN_SETTINGS = ("sim_mat", "sim_tol", "key_dims")
+
 model_config_option(tag) = tag.block == "Options" && tag.name != "seed" &&
-    (tag.category in ("basis", "model") || tag.name in ("rcut", "rcut_tol"))
+    (tag.category in ("basis", "model") || tag.name in ("rcut", "rcut_tol", "rcut_pair_selection"))
 
 function save_model_config(file, ham, conf)
     conf = deepcopy(conf)
@@ -101,11 +110,15 @@ function save_model_config(file, ham, conf)
             options[lowercase(tag.name)] = get(conf.options, lowercase(tag.name), string_value(get_tag(conf, tag)))
         end
     end
+    for ((a, b), value) in get_pair_rcuts(conf)       # pair cutoffs rcut_<A>_<B>
+        options[lowercase("rcut_$(a)_$(b)")] = string(value)
+    end
     # Store atom settings verbatim, including site charges and orbital-specific couplings.
     for (block, values) in conf.blocks
         if block in ("ML", "SOC", "Ewald") || haskey(elements, Symbol(block))
             group = create_group(file, "config/blocks/$block")
             for (key, value) in values
+                block == "ML" && key in ML_RUN_SETTINGS && continue
                 group[key] = value
             end
         end
@@ -174,11 +187,31 @@ function load_model!(conf::Config, comm=nothing; filename=nothing, rank=0)
     isnothing(comm) || (result = MPI.bcast(result, 0, comm))
     options, blocks, flags, failure = result
     isnothing(failure) || error("Loading model failed: $failure")
+    conf_pairs = get_pair_rcuts(conf)
     # Mutate dictionaries because Config itself is immutable.
     for tag in CONFIG_TAGS
-        model_config_option(tag) && delete!(conf.options, lowercase(tag.name))
+        if model_config_option(tag)
+            key = lowercase(tag.name)
+            if rank == 0 && haskey(conf.options, key) && haskey(options, key) &&
+               !same_ml_setting(get_tag(conf, tag), string(options[key]))
+                @warn "$filename: $key = $(options[key]) (config file: $(get_tag(conf, tag))); using the model file value."
+            end
+            delete!(conf.options, key)
+        end
+    end
+    # pair cutoffs rcut_<A>_<B>: those of the model file replace those of the config file
+    model_pairs = Dict(pair_rcut_elements(key) => parse(Float64, string(value)) for (key, value) in options
+                       if !isnothing(pair_rcut_elements(key)))
+    if rank == 0 && !isempty(conf_pairs) && conf_pairs != model_pairs
+        @warn "$filename: pair cutoffs " * join(["rcut_$(a)_$(b) = $v" for ((a, b), v) in sort(collect(model_pairs))], ", ") *
+              (isempty(model_pairs) ? "none" : "") * " (config file: " *
+              join(["rcut_$(a)_$(b) = $v" for ((a, b), v) in sort(collect(conf_pairs))], ", ") * "); using the model file values."
+    end
+    for key in collect(keys(conf.options))
+        isnothing(pair_rcut_elements(key)) || delete!(conf.options, key)
     end
     merge!(conf.options, options)
+    ml_run_settings = Dict(k => v for (k, v) in get(conf.blocks, "ML", Dict{String,String}()) if k in ML_RUN_SETTINGS)
     for block in collect(keys(conf.blocks))
         (block in ("ML", "SOC", "Ewald") || haskey(elements, Symbol(block))) && delete!(conf.blocks, block)
     end
@@ -191,6 +224,8 @@ function load_model!(conf::Config, comm=nothing; filename=nothing, rank=0)
     flags["ewald"] && get!(conf.blocks, "Ewald", Dict{String,String}())
     if haskey(conf.blocks, "ML")
         set_value!(conf, "model", "ML", flags["ml"])
+        foreach(k -> delete!(conf.blocks["ML"], k), ML_RUN_SETTINGS)    # stored by older versions
+        merge!(conf.blocks["ML"], ml_run_settings)
     end
     # External initialization files are superseded by the embedded weights.
     set_value!(conf, "init_params", "ones")

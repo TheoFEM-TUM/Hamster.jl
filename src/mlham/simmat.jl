@@ -424,6 +424,7 @@ Generates precomputed kernel feature vectors based on structure descriptors and 
 function get_kernel_features(structure_descriptors, kp, sim_params, tol = 0.1; conf = get_empty_config(), rank = 0, systems = nothing, key_dims = get_ml_key_dims(conf), hyperopt_iter = get_hyperopt_niter(conf), verbosity = get_verbosity(conf), sim_tol = get_ml_sim_tol(conf), label = "", coverage_file = "ml_coverage.txt")
     data_points = kp.datapoints
     key_ranges = kp.key_ranges
+    length(data_points) <= typemax(Int32) || error("Too many kernel points for Int32 indices ($(length(data_points)))")
 
     nkeys = max(length(key_dims), 1)
     keyfun = if isempty(key_dims)

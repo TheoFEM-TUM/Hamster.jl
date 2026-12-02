@@ -287,13 +287,14 @@ end
     end
 
     # Test 1: read_config_inds from the different sources
-    @test Hamster.read_config_inds("", [3, 1], "train_config_inds") == [3, 1]
-    @test Hamster.read_config_inds("", "none", "train_config_inds") == Int64[]
-    @test Hamster.read_config_inds("", joinpath(path, "config_inds.dat"), "train_config_inds") == [2, 5, 6]
-    @test Hamster.read_config_inds("", joinpath(path, "config_inds.h5"), "train_config_inds") == [2, 5, 6]
-    @test Hamster.read_config_inds("CsBaBr_3", inds_file, "val_config_inds") == [4, 5]
-    @test Hamster.read_config_inds("CsBaCl_3", inds_file, "val_config_inds", missing_ok=true) == Int64[]
-    @test_throws Exception Hamster.read_config_inds("CsBaCl_3", inds_file, "val_config_inds")
+    read_inds(system, value, dataset; kw...) = Hamster.read_config_inds(value, "config_inds", dataset; system=system, kw...)
+    @test read_inds("", [3, 1], "train_config_inds") == [3, 1]
+    @test read_inds("", "none", "train_config_inds") == Int64[]
+    @test read_inds("", joinpath(path, "config_inds.dat"), "train_config_inds") == [2, 5, 6]
+    @test read_inds("", joinpath(path, "config_inds.h5"), "train_config_inds") == [2, 5, 6]
+    @test read_inds("CsBaBr_3", inds_file, "val_config_inds") == [4, 5]
+    @test read_inds("CsBaCl_3", inds_file, "val_config_inds", missing_ok=true) == Int64[]
+    @test_throws Exception read_inds("CsBaCl_3", inds_file, "val_config_inds")
 
     # Test 2: Systems are the groups of the h5 file, PC systems only with pc_weight
     conf = get_empty_config()
@@ -364,41 +365,197 @@ end
         # no CsBaCl_3 group (validation-only system)
     end
 
-    # Test 1: Validation indices come from val_config_inds (never from config_inds) and are topped up to Nconf
-    kwargs = (Nconf=4, Nconf_min=1, Nconf_max=10, validate=true, train_mode="universal", val_mode="universal", val_inds_conf=inds_file)
-    val_inds = Hamster.get_val_config_index_sample("CsBaBr_3"; kwargs...)
-    @test val_inds[1:2] == [4, 5]
-    @test length(val_inds) == 4 && allunique(val_inds) && all(i -> 1 ≤ i ≤ 10, val_inds)
-    val_inds = Hamster.get_val_config_index_sample("CsBaCl_3"; kwargs...)
-    @test length(val_inds) == 4 && allunique(val_inds) && all(i -> 1 ≤ i ≤ 10, val_inds)
-    @test Hamster.get_val_config_index_sample("CsBaBr_3"; kwargs..., val_inds_conf=[7, 8, 9, 10]) == [7, 8, 9, 10]
-    @test Hamster.get_val_config_index_sample("CsBaBr_3"; kwargs..., val_inds_conf="none", Nconf=10) == collect(1:10)
-    @test Hamster.get_val_config_index_sample("CsBaBr_3"; kwargs..., validate=false) == Int64[]
-    @test Hamster.get_val_config_index_sample("CsBaBr_3_PC"; kwargs..., pc_weight_val=0) == Int64[]
-    @test Hamster.get_val_config_index_sample("CsBaBr_3_PC"; kwargs..., pc_weight_val=1) == [1]
-
-    # Test 2: get_config_inds_for_systems with is_val returns and writes the validation indices
+    # With val_xdatcar, the validation indices are val_config_inds of the system, else all configurations of the file;
+    # the PC system only with pc_weight_val
     conf = get_empty_config()
     set_value!(conf, "XDATCAR", "Supercell", strc_file)
-    set_value!(conf, "XDATCAR_val", "Supercell", strc_file)
+    set_value!(conf, "val_xdatcar", "Supercell", strc_file)
     set_value!(conf, "Nconf", "Supercell", 4)
-    set_value!(conf, "Nconf_max", "Supercell", 100)
+    set_value!(conf, "Nconf_max", "Supercell", 10)
     set_value!(conf, "config_inds", "Supercell", inds_file)
     set_value!(conf, "val_config_inds", "Supercell", inds_file)
     set_value!(conf, "train_mode", "Optimizer", "universal")
     set_value!(conf, "val_mode", "Optimizer", "universal")
-    systems_val = Hamster.get_systems(conf, is_val=true)
-    @test systems_val == ["CsBaBr_3", "CsBaCl_3"]
-    train_inds, val_inds = cd(mktempdir()) do
-        inds = Hamster.get_config_inds_for_systems(systems_val, MPI.COMM_WORLD, conf, write_output=true, is_val=true)
-        for system in systems_val
-            @test h5read("hamster_out.h5", "$system/val_config_inds") == inds[2][system]
-            @test !h5open(f -> haskey(f, "$system/train_config_inds"), "hamster_out.h5", "r")
+    @test Hamster.separate_val_structures(conf) && Hamster.get_validate(conf)
+    val_inds = cd(mktempdir()) do
+        inds = Hamster.separate_val_config_inds(conf, MPI.COMM_WORLD, write_output=true)
+        for system in keys(inds)
+            @test h5read("hamster_out.h5", "$system/val_config_inds") == inds[system]
         end
         inds
     end
-    @test all(isempty, values(train_inds))
-    @test val_inds["CsBaBr_3"][1:2] == [4, 5]
-    @test length(val_inds["CsBaBr_3"]) == 4
-    @test length(val_inds["CsBaCl_3"]) == 4 && all(i -> 1 ≤ i ≤ 10, val_inds["CsBaCl_3"])  # Nconf_max capped by the file
+    @test sort(collect(keys(val_inds))) == ["CsBaBr_3", "CsBaCl_3"]
+    @test val_inds["CsBaBr_3"] == [4, 5]
+    @test val_inds["CsBaCl_3"] == collect(1:10)
+    set_value!(conf, "pc_weight_val", "Supercell", 1)
+    @test Hamster.separate_val_config_inds(conf, MPI.COMM_WORLD)["CsBaBr_3_PC"] == [1]
+
+    # The old name of the tag (xdatcar_val) still works
+    config_file = joinpath(mktempdir(), "hconf")
+    write(config_file, "begin Supercell\n  xdatcar_val = $strc_file\nend\n")
+    conf = @test_logs (:warn, r"xdatcar_val") match_mode=:any get_config(filename=config_file)
+    @test Hamster.get_val_xdatcar(conf) == strc_file
+end
+
+@testset "Checks of configuration indices" begin
+    calc_path = joinpath(@__DIR__, "..", "calc", "test_files")
+    @test_throws "Nconf = 10 configurations are requested" Hamster.get_config_index_sample(Nconf=10, Nconf_max=5, train_mode="md")
+    @test_throws "validation set needs 4 configurations" Hamster.get_config_index_sample(Nconf=8, Nconf_max=10, val_ratio=0.5,
+                                                                                         validate=true, train_mode="md", val_mode="md")
+    conf = get_empty_config()
+    set_value!(conf, "config_inds", "Supercell", "inds.txt")
+    @test_throws "config_inds = inds.txt: unknown format" Hamster.get_config_index_sample(conf, train_mode="md")
+    conf = get_empty_config()
+    set_value!(conf, "val_config_inds", "Supercell", "2 3 4")
+    _, val_indices = Hamster.get_config_index_sample(conf, Nconf=4, Nconf_max=10, val_ratio=0.25, validate=true,
+                                                     train_mode="md", val_mode="md")
+    @test val_indices == [2, 3, 4]
+
+    conf = get_empty_config()
+    set_value!(conf, "xdatcar", "Supercell", joinpath(calc_path, "XDATCAR"))
+    set_value!(conf, "poscar", "Supercell", joinpath(calc_path, "POSCAR_md"))
+    @test Hamster.number_of_trajectory_frames(joinpath(calc_path, "XDATCAR")) == 10
+    @test Hamster.config_inds_error([1, 10], Int64[], conf, optimize=false) == ""
+    @test occursin("configurations 11 are not in", Hamster.config_inds_error([1, 11], Int64[], conf, optimize=false))
+    set_value!(conf, "Nconf_max", "Supercell", 20)
+    @test occursin("Nconf_max = 20, but", Hamster.config_inds_error([1], Int64[], conf, optimize=false))
+    set_value!(conf, "Nconf_max", "Supercell", 10)
+    set_value!(conf, "train_mode", "Optimizer", "md")
+    set_value!(conf, "train_data", "Optimizer", joinpath(calc_path, "EIGENVAL_gaas"))
+    @test occursin("md mode needs an HDF5 file", Hamster.config_inds_error([1], Int64[], conf, optimize=true))
+    set_value!(conf, "train_data", "Optimizer", joinpath(calc_path, "eigenval.h5"))
+    @test Hamster.config_inds_error([3, 1], Int64[], conf, optimize=true) == ""
+
+    # Structures and eigenvalues follow the order of the indices, also for a list of all configurations
+    inds = collect(10:-1:1)
+    strcs = get_structures(conf, mode="md", config_indices=collect(1:10))
+    strcs_reversed = get_structures(conf, mode="md", config_indices=inds)
+    @test all(n -> strcs_reversed[n].ions[1].dist ≈ strcs[inds[n]].ions[1].dist, eachindex(inds))
+    data = Hamster.read_eigenvalue_data_from_path(joinpath(calc_path, "eigenval.h5"), collect(1:10), 1:32, 32)
+    data_reversed = Hamster.read_eigenvalue_data_from_path(joinpath(calc_path, "eigenval.h5"), inds, 1:32, 32)
+    @test all(n -> data_reversed[n].Es ≈ data[inds[n]].Es, eachindex(inds))
+
+    # Configurations are counted (the numbers in the file can be renumbered, e.g. after subsampling)
+    mktempdir() do dir
+        lines = readlines(joinpath(calc_path, "XDATCAR"))
+        iconfig = 0
+        renumbered = map(lines) do line
+            Hamster.is_configuration_line(line) || return line
+            iconfig += 1
+            return "Direct configuration=     $(3iconfig)"
+        end
+        write(joinpath(dir, "XDATCAR"), join(renumbered, "\n") * "\n")
+        @test Hamster.number_of_trajectory_frames(joinpath(dir, "XDATCAR")) == 10
+        @test Hamster.read_xdatcar(joinpath(dir, "XDATCAR"))[2] ≈ Hamster.read_xdatcar(joinpath(calc_path, "XDATCAR"))[2]
+    end
+end
+
+@testset "Validation structures from a trajectory of their own" begin
+    calc_path = joinpath(@__DIR__, "..", "calc", "test_files")
+    mktempdir() do dir
+        inds_file = joinpath(dir, "inds.h5")
+        h5open(inds_file, "w") do f
+            f["train_config_inds"] = [1, 2]
+            g = create_group(f, "gaas")
+            g["train_config_inds"] = [3]
+            g["val_config_inds"] = [4, 5]
+        end
+        @test Hamster.read_config_inds(inds_file, "config_inds", "train_config_inds", system="gaas") == [3]
+        @test Hamster.read_config_inds(inds_file, "config_inds", "train_config_inds", system="cspbbr3") == [1, 2]
+        @test Hamster.read_config_inds(inds_file, "config_inds", "train_config_inds") == [1, 2]
+        @test Hamster.read_config_inds(inds_file, "val_config_inds", "val_config_inds", system="gaas") == [4, 5]
+        @test_throws "and no dataset cspbbr3/val_config_inds" Hamster.read_config_inds(inds_file, "val_config_inds",
+                                                                                         "val_config_inds", system="cspbbr3")
+
+        conf = get_empty_config()
+        set_value!(conf, "xdatcar", "Supercell", joinpath(calc_path, "XDATCAR"))
+        set_value!(conf, "poscar", "Supercell", joinpath(calc_path, "POSCAR_md"))
+        set_value!(conf, "Nconf", "Supercell", 10)
+        set_value!(conf, "Nconf_max", "Supercell", 10)
+        set_value!(conf, "train_mode", "Optimizer", "md")
+        set_value!(conf, "train_data", "Optimizer", joinpath(calc_path, "eigenval.h5"))
+        set_value!(conf, "val_data", "Optimizer", joinpath(calc_path, "eigenval.h5"))
+        set_value!(conf, "val_xdatcar", "Supercell", joinpath(calc_path, "XDATCAR"))
+        @test Hamster.get_validate(conf) && Hamster.separate_val_structures(conf)
+        @test Hamster.get_val_poscar(conf) == joinpath(calc_path, "POSCAR_md")
+        train, val = Hamster.get_config_inds_for_systems([""], comm, conf, rank=rank)
+        @test train[""] == collect(1:10) && val[""] == collect(1:10)
+        set_value!(conf, "val_config_inds", "Supercell", "2 4")
+        @test Hamster.get_config_inds_for_systems([""], comm, conf, rank=rank)[2][""] == [2, 4]
+        set_value!(conf, "val_config_inds", "Supercell", "2 11")
+        @test_throws "validation configurations 11 are not in" Hamster.get_config_inds_for_systems([""], comm, conf, rank=rank)
+        set_value!(conf, "val_config_inds", "Supercell", "none")
+        set_value!(conf, "val_xdatcar", "Supercell", joinpath(dir, "missing.h5"))
+        @test_throws "val_xdatcar = $(joinpath(dir, "missing.h5")): file not found" Hamster.get_config_inds_for_systems([""], comm, conf, rank=rank)
+        set_value!(conf, "val_mode", "Optimizer", "pc")
+        @test_throws "need val_mode = md or universal" Hamster.get_config_inds_for_systems([""], comm, conf, rank=rank)
+    end
+end
+
+@testset "Layout of trajectories and data files" begin
+    calc_path = joinpath(@__DIR__, "..", "calc", "test_files")
+    mktempdir() do dir
+        md_file, universal_file = joinpath(dir, "md.h5"), joinpath(dir, "universal.h5")
+        md_data, universal_data = joinpath(dir, "md_eig.h5"), joinpath(dir, "universal_eig.h5")
+        lattice, configs = Hamster.read_xdatcar(joinpath(calc_path, "XDATCAR"))
+        h5open(md_file, "w") do f
+            f["positions"] = configs[:, :, 1:2]; f["lattice"] = lattice
+        end
+        h5open(universal_file, "w") do f
+            for system in ("a", "b")
+                g = create_group(f, system)
+                g["positions"] = configs[:, :, 1:2]; g["lattice"] = repeat(lattice, 1, 1, 2); g["atom_types"] = ones(UInt8, 8)
+            end
+        end
+        h5open(md_data, "w") do f
+            f["kpoints"] = zeros(3, 1); f["eigenvalues"] = zeros(4, 1, 2)
+        end
+        h5open(universal_data, "w") do f
+            g = create_group(f, "a")
+            g["kpoints"] = zeros(3, 1); g["eigenvalues"] = zeros(4, 1, 2)
+        end
+
+        @test Hamster.h5_layout(universal_file) == (String[], ["a", "b"])
+        @test Hamster.trajectory_layout_error(md_file, "xdatcar", "md", "train_mode") == ""
+        @test Hamster.trajectory_layout_error(joinpath(calc_path, "XDATCAR"), "xdatcar", "md", "train_mode") == ""
+        @test Hamster.trajectory_layout_error(universal_file, "xdatcar", "universal", "train_mode") == ""
+        @test Hamster.trajectory_layout_error(universal_file, "xdatcar", "pc", "train_mode") == ""
+        @test occursin("one group per system (a, b) and no dataset positions at the top level: this is the layout of universal mode, but train_mode = md",
+                       Hamster.trajectory_layout_error(universal_file, "xdatcar", "md", "train_mode"))
+        @test occursin("has a single trajectory (dataset positions at the top level): this is the layout of md mode, but val_mode = universal",
+                       Hamster.trajectory_layout_error(md_file, "val_xdatcar", "universal", "val_mode"))
+        @test occursin("needs an HDF5 file", Hamster.trajectory_layout_error(joinpath(calc_path, "XDATCAR"), "xdatcar", "universal", "train_mode"))
+        h5open(f -> delete_object(f["b"], "atom_types"), universal_file, "r+")
+        @test occursin("missing: b/atom_types", Hamster.trajectory_layout_error(universal_file, "xdatcar", "universal", "train_mode"))
+
+        @test Hamster.data_layout_error(md_data, "train_data", "md", "train_mode", [""]) == ""
+        @test Hamster.data_layout_error(universal_data, "train_data", "universal", "train_mode", ["a"]) == ""
+        @test occursin("has no group for the systems b", Hamster.data_layout_error(universal_data, "train_data", "universal", "train_mode", ["a", "b"]))
+        @test occursin("this is the layout of universal mode, but val_mode = md", Hamster.data_layout_error(universal_data, "val_data", "md", "val_mode", [""]))
+        @test occursin("the layout of md mode), but train_mode = universal", Hamster.data_layout_error(md_data, "train_data", "universal", "train_mode", ["a"]))
+        @test occursin("missing datasets a/Hr", Hamster.data_layout_error(universal_data, "train_data", "universal", "train_mode", ["a"], hr=true))
+
+        h5open(f -> f["b"]["atom_types"] = ones(UInt8, 8), universal_file, "r+")
+        conf = get_empty_config()
+        set_value!(conf, "xdatcar", "Supercell", universal_file)
+        set_value!(conf, "train_mode", "Optimizer", "md")
+        set_value!(conf, "train_data", "Optimizer", md_data)
+        @test_throws "but train_mode = md (a single trajectory)" Hamster.get_config_inds_for_systems([""], comm, conf, rank=rank)
+        @test_throws "but train_mode = md (a single trajectory)" Hamster.get_config_inds_for_systems([""], comm, conf, rank=rank, optimize=false)
+        set_value!(conf, "train_mode", "Optimizer", "pc")
+        set_value!(conf, "train_data", "Optimizer", joinpath(calc_path, "EIGENVAL_cspbbr3"))
+        set_value!(conf, "val_mode", "Optimizer", "universal")
+        set_value!(conf, "val_data", "Optimizer", universal_data)
+        @test_throws "val_mode = universal, but train_mode = pc: without val_xdatcar" Hamster.get_config_inds_for_systems([""], comm, conf, rank=rank)
+        set_value!(conf, "val_xdatcar", "Supercell", universal_file)
+        @test_throws "val_data = $universal_data has no group for the systems b" Hamster.get_config_inds_for_systems([""], comm, conf, rank=rank)
+        h5open(f -> create_group(f, "b"), universal_data, "r+")
+        @test_throws "missing datasets b/eigenvalues" Hamster.get_config_inds_for_systems([""], comm, conf, rank=rank)
+
+        conf = get_empty_config()
+        set_value!(conf, "xdatcar", "Supercell", universal_file)
+        set_value!(conf, "train_mode", "Optimizer", "universal")
+        set_value!(conf, "val_mode", "Optimizer", "md")
+        @test_throws "val_xdatcar is not set, so the validation structures come from xdatcar" Hamster.get_config_inds_for_systems(["a", "b"], comm, conf, rank=rank)
+    end
 end

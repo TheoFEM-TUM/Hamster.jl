@@ -88,7 +88,7 @@ end
                 set_value!(conf, "rllm_file", joinpath(path, "rllm_universal.dat"))
                 set_value!(conf, "train_data", "Optimizer", eig_file)
                 set_value!(conf, "xdatcar", "Supercell", strc_file)
-                set_value!(conf, "niter", "Optimizer", 2)
+                set_value!(conf, "niter", "Optimizer", 1)
                 return Hamster.main(comm, conf, rank=rank).L_train
             end
             L = fit(nothing)
@@ -139,7 +139,7 @@ end
             conf = get_config(filename=joinpath(path, "hconf_universal"))
             set_value!(conf, "rllm_file", joinpath(path, "rllm_universal.dat"))
             set_value!(conf, "xdatcar", "Supercell", "strc_train.h5")
-            set_value!(conf, "xdatcar_val", "Supercell", "strc_val.h5")
+            set_value!(conf, "val_xdatcar", "Supercell", "strc_val.h5")
             set_value!(conf, "Nconf", "Supercell", 2)
             set_value!(conf, "Nconf_max", "Supercell", 3)
             set_value!(conf, "train_data", "Optimizer", "eig_train.h5")
@@ -166,6 +166,135 @@ end
                 end
             end
             @test isfile("params.dat")
+@testset "Universal fit: radial functions of a system without validation structures" begin
+    mktempdir() do dir
+        cd(dir) do
+            path = joinpath(@__DIR__, "test_files")
+            strc_file, eig_file = joinpath(dir, "strc_file.h5"), joinpath(dir, "eig_file.h5")
+            write_universal_strc_file(strc_file)
+            kp_gaas, Es_gaas, _ = Hamster.read_eigenval(joinpath(path, "EIGENVAL_gaas"))
+            kp_cspbbr3, Es_cspbbr3, _ = Hamster.read_eigenval(joinpath(path, "EIGENVAL_cspbbr3"))
+            h5open(strc_file, "r+") do f                              # three configurations of CsPbBr3, one of GaAs
+                g = f["cspbbr3"]
+                pos, lat = read(g["positions"]), read(g["lattice"])
+                delete_object(g, "positions"); delete_object(g, "lattice")
+                g["positions"] = repeat(pos, 1, 1, 3); g["lattice"] = repeat(lat, 1, 1, 3)
+            end
+            h5open(eig_file, "w") do f
+                g1 = create_group(f, "cspbbr3")
+                g1["kpoints"] = kp_cspbbr3; g1["eigenvalues"] = repeat(reshape(Es_cspbbr3[14:end, :], 17, 84, 1), 1, 1, 3)
+                g2 = create_group(f, "gaas")
+                g2["kpoints"] = kp_gaas; g2["eigenvalues"] = reshape(Es_gaas, 48, 56, 1)
+            end
+            conf = get_config(filename=joinpath(path, "hconf_universal"))
+            set_value!(conf, "load_rllm", false)
+            set_value!(conf, "rllm_file", joinpath(dir, "rllm.h5"))
+            set_value!(conf, "train_data", "Optimizer", eig_file)
+            set_value!(conf, "val_data", "Optimizer", eig_file)
+            set_value!(conf, "val_mode", "Optimizer", "universal")
+            set_value!(conf, "val_ratio", "Optimizer", 0.5)          # CsPbBr3: 2 training, 1 validation; GaAs: 1 training
+            set_value!(conf, "niter", "Optimizer", 1)
+            set_value!(conf, "xdatcar", "Supercell", strc_file)
+            set_value!(conf, "Nconf", "Supercell", 2)
+            set_value!(conf, "Nconf_max", "Supercell", 3)
+            Hamster.main(comm, conf, rank=rank)
+            labels = h5open(keys, joinpath(dir, "rllm.h5"))
+            @test any(l -> occursin("Ga", l), labels) && any(l -> occursin("Pb", l), labels)
+            @test h5read("hamster_out.h5", "gaas/val_config_inds") == Int[]
+        end
+    end
+end
+
+@testset "Universal fit: indices per system and validation structures of their own" begin
+    mktempdir() do dir
+        cd(dir) do
+            path = joinpath(@__DIR__, "test_files")
+            strc_file, eig_file = joinpath(dir, "strc_file.h5"), joinpath(dir, "eig_file.h5")
+            val_strc_file, val_eig_file = joinpath(dir, "val_strc_file.h5"), joinpath(dir, "val_eig_file.h5")
+            write_universal_strc_file(strc_file)
+            kp_gaas, Es_gaas, _ = Hamster.read_eigenval(joinpath(path, "EIGENVAL_gaas"))
+            kp_cspbbr3, Es_cspbbr3, _ = Hamster.read_eigenval(joinpath(path, "EIGENVAL_cspbbr3"))
+            h5open(strc_file, "r+") do f                              # three configurations of CsPbBr3, one of GaAs
+                g = f["cspbbr3"]
+                pos, lat = read(g["positions"]), read(g["lattice"])
+                delete_object(g, "positions"); delete_object(g, "lattice")
+                g["positions"] = repeat(pos, 1, 1, 3); g["lattice"] = repeat(lat, 1, 1, 3)
+            end
+            h5open(eig_file, "w") do f
+                g1 = create_group(f, "cspbbr3")
+                g1["kpoints"] = kp_cspbbr3; g1["eigenvalues"] = repeat(reshape(Es_cspbbr3[14:end, :], 17, 84, 1), 1, 1, 3)
+                g2 = create_group(f, "gaas")
+                g2["kpoints"] = kp_gaas; g2["eigenvalues"] = reshape(Es_gaas, 48, 56, 1)
+            end
+            h5open(val_strc_file, "w") do f                           # validation: GaAs only, two configurations
+                gaas = h5read(strc_file, "gaas/positions")
+                g = create_group(f, "gaas")
+                g["positions"] = repeat(gaas, 1, 1, 2)
+                g["lattice"] = repeat(h5read(strc_file, "gaas/lattice"), 1, 1, 2)
+                g["atom_types"] = h5read(strc_file, "gaas/atom_types")
+            end
+            h5open(val_eig_file, "w") do f
+                g = create_group(f, "gaas")
+                g["kpoints"] = kp_gaas; g["eigenvalues"] = repeat(reshape(Es_gaas, 48, 56, 1), 1, 1, 2)
+            end
+            h5open(joinpath(dir, "inds.h5"), "w") do f
+                create_group(f, "cspbbr3")["train_config_inds"] = [1, 3]
+                create_group(f, "gaas")["train_config_inds"] = [1]
+            end
+            conf = get_config(filename=joinpath(path, "hconf_universal"))
+            set_value!(conf, "load_rllm", false)
+            set_value!(conf, "rllm_file", joinpath(dir, "rllm.h5"))
+            set_value!(conf, "train_data", "Optimizer", eig_file)
+            set_value!(conf, "val_data", "Optimizer", val_eig_file)
+            set_value!(conf, "val_xdatcar", "Supercell", val_strc_file)
+            set_value!(conf, "val_mode", "Optimizer", "universal")
+            set_value!(conf, "niter", "Optimizer", 1)
+            set_value!(conf, "xdatcar", "Supercell", strc_file)
+            set_value!(conf, "config_inds", "Supercell", joinpath(dir, "inds.h5"))
+            set_value!(conf, "Nconf", "Supercell", 1)
+            set_value!(conf, "Nconf_max", "Supercell", 3)
+            prof = Hamster.main(comm, conf, rank=rank)
+            @test h5read("hamster_out.h5", "cspbbr3/train_config_inds") == [1, 3]
+            @test h5read("hamster_out.h5", "gaas/train_config_inds") == [1]
+            @test h5read("hamster_out.h5", "gaas/val_config_inds") == [1, 2]
+            @test "val_config_inds" ∉ h5open(f -> keys(f["cspbbr3"]), "hamster_out.h5")
+            @test all(isfinite, prof.L_val) && all(>(0), prof.L_val)
+        end
+    end
+end
+
+@testset "Fit of a primitive cell validated on universal structures" begin
+    mktempdir() do dir
+        cd(dir) do
+            path = joinpath(@__DIR__, "test_files")
+            val_strc_file, val_eig_file = joinpath(dir, "val_strc_file.h5"), joinpath(dir, "val_eig_file.h5")
+            kp, Es, _ = Hamster.read_eigenval(joinpath(path, "EIGENVAL_cspbbr3"))
+            poscar = Hamster.read_poscar(joinpath(path, "POSCAR_cspbbr3"))
+            h5open(val_strc_file, "w") do f
+                g = create_group(f, "cspbbr3")
+                g["positions"] = repeat(poscar.rs_atom, 1, 1, 2)
+                g["lattice"] = repeat(poscar.lattice, 1, 1, 2)
+                g["atom_types"] = poscar.atom_types
+            end
+            h5open(val_eig_file, "w") do f
+                g = create_group(f, "cspbbr3")
+                g["kpoints"] = kp; g["eigenvalues"] = repeat(reshape(Es, size(Es)..., 1), 1, 1, 2)
+            end
+            conf = get_config(filename=joinpath(path, "hconf_universal"))
+            set_value!(conf, "rllm_file", joinpath(path, "rllm_universal.dat"))
+            set_value!(conf, "poscar", joinpath(path, "POSCAR_cspbbr3"))
+            set_value!(conf, "train_mode", "Optimizer", "pc")
+            set_value!(conf, "train_data", "Optimizer", joinpath(path, "EIGENVAL_cspbbr3"))
+            set_value!(conf, "bandmin", "Optimizer", 14)
+            set_value!(conf, "val_mode", "Optimizer", "universal")
+            set_value!(conf, "val_data", "Optimizer", val_eig_file)
+            set_value!(conf, "niter", "Optimizer", 1)
+            @test_throws "val_mode = universal, but train_mode = pc: without val_xdatcar" Hamster.main(comm, conf, rank=rank)
+            set_value!(conf, "val_xdatcar", "Supercell", val_strc_file)
+            @test Hamster.get_train_mode(conf) == "pc"
+            prof = Hamster.main(comm, conf, rank=rank)
+            @test h5read("hamster_out.h5", "cspbbr3/val_config_inds") == [1, 2]
+            @test all(isfinite, prof.L_val) && all(>(0), prof.L_val)
         end
     end
 end

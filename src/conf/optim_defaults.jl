@@ -29,6 +29,12 @@ end
 @configtag lambda Float64 0. "regularization constant" "Optimizer" category="loss and learning rate"
 @configtag barrier Float64 0. "parameter magnitude where regularization kicks in." "Optimizer" category="loss and learning rate"
 
+@configtag offset Bool false "subtract a fitted constant energy offset (model minus reference) from the eigenvalue errors of each structure in the loss, so that a rigid shift of the reference energy zero costs nothing in the fit; the absolute energy zero is then not fitted." "Optimizer" category="loss and learning rate" see_also=["offset_mode", "weighted_offset", "offset_step", "onsite_shift"]
+@configtag offset_mode String "system" "granularity of the energy offset (`offset = true`): one offset per system (`system`), a single offset for all structures (`one`), or one offset per structure, refitted on the fly (`individual`)." "Optimizer" category="loss and learning rate" values=["system", "one", "individual"] see_also=["offset"]
+@configtag weighted_offset Bool true "average the energy offset of each structure (model minus reference) with the band and k-point weights of the loss; if false, it is the plain mean difference over all bands and k-points, independent of the weights." "Optimizer" category="loss and learning rate" see_also=["offset"]
+@configtag offset_step Int64 get_niter(conf) "iteration up to which the energy offsets are refitted from the model eigenvalues (averaged per system over all MPI ranks); from this iteration on they are frozen." "Optimizer" category="loss and learning rate" default_doc="niter" see_also=["offset"]
+@configtag onsite_shift String "none" "shift the diagonal onsite parameters of the TB model by minus the mean energy offset across systems (only if `offset = true`): after every update step (`step`), once at the end of the optimization (`end`), or never (`none`)." "Optimizer" category="loss and learning rate" values=["step", "end", "none"] see_also=["offset"]
+
 """
 **wE**=ones
 
@@ -131,12 +137,12 @@ get_eig_val(conf::Config)::Bool = conf("eig_val", "Optimizer") == "default" ? ge
 The `train_mode` flag switches between different optimization modes (`PC`, `MD`, `universal`; not case sensitive).
 
 Defaults:
- - `"pc"` — if no `Supercell` block is present.
+ - `"pc"` — if no `Supercell` block is present (or it only sets `val_xdatcar`, `val_poscar`).
  - `"md"` — if a `Supercell` block is present but only one system is found.
 """
 function get_train_mode(conf)::String
     if conf("train_mode", "Optimizer") == "default" 
-        if haskey(conf, "Supercell")
+        if has_trajectory(conf)
             return "md"
         else
             return "pc"
@@ -145,7 +151,7 @@ function get_train_mode(conf)::String
         return lowercase(conf("train_mode", "Optimizer"))
     end
 end
-@configtag train_mode String "pc" "type of training data: pc (primitive cell), md (supercells), universal or mixed (not case sensitive)." "Optimizer" getter=:custom default_doc="md with a Supercell block, else pc" category="data" values=["pc", "md", "universal", "mixed"]
+@configtag train_mode String "pc" "type of training data: pc (primitive cell), md (supercells), universal or mixed (not case sensitive)." "Optimizer" getter=:custom default_doc="md with a Supercell block (more than val_xdatcar, val_poscar), else pc" category="data" values=["pc", "md", "universal", "mixed"]
 
 """
     val_mode=PC
@@ -162,15 +168,16 @@ The `validate` tag switches on model validation (usually no need to set this man
 """
 function get_validate(conf::Config)::Bool
     if conf("validate", "Optimizer") == "default"
-       return conf("val_mode", "Optimizer") == "default" && conf("val_data", "Optimizer") == "default" ? false : true
+       return conf("val_mode", "Optimizer") == "default" && conf("val_data", "Optimizer") == "default" &&
+              !separate_val_structures(conf) ? false : true
     else
         conf("validate", "Optimizer")
     end
 end
-@configtag validate Bool false "validate the model during the fit (usually set automatically)." "Optimizer" getter=:custom default_doc="true if val_mode or val_data is set" category="validation"
+@configtag validate Bool false "validate the model during the fit (usually set automatically)." "Optimizer" getter=:custom default_doc="true if val_mode, val_data or val_xdatcar is set" category="validation"
 
 
-@configtag val_ratio Float64 0. "ratio between validation and training set size when the validation structures are taken from the training structure file (disjoint from the training structures). 0: the validation structures are sampled separately (Nconf per system, from XDATCAR_val of the Supercell block if given, with val_data), e.g. val_ratio = 0.2 for a split of the training file." "Optimizer" category="validation" see_also=["validate", "val_data", "xdatcar_val"]
+@configtag val_ratio Float64 0. "ratio between validation and training set size when the validation structures are taken from the training trajectory xdatcar (round(Nconf × val_ratio) configurations that are not in the training set). Not used with val_xdatcar, whose configurations are all validated (or val_config_inds)." "Optimizer" category="validation" see_also=["validate", "val_data", "val_xdatcar"]
 @configtag val_weights Bool false "if true, same weights are used for training and validation (wE, wk and the weights dataset of the validation data)." "Optimizer" category="validation"
 @configtag printeachbatch Bool get_verbosity(conf)>1 "profiler prints after each batch." "Optimizer" category="output" default_doc="true if verbosity > 1"
 @configtag printeachiter Int64 1 "iteration interval for profiler prints." "Optimizer" category="output"
@@ -208,11 +215,6 @@ get_band_edge_weight(conf::Config, wE)::Float64 = conf("band_edge_weight", "Opti
 @configtag warmup_ratio Float64 0.0 "fraction of niter with an exponential warm-up of the learning rate (from lr_min / 100 to lr), followed by a cosine decay from lr to lr_min." "Optimizer" category="loss and learning rate" see_also=["lr", "lr_min"]
 @configtag lr_warmup Float64 0.00001 "learning rate at the start of the warm-up (warmup_ratio)." "Optimizer" category="loss and learning rate" see_also=["warmup_ratio"]
 @configtag shuffle_batches Bool false "shuffle the training structures of each MPI rank before they are split into nbatch batches in every iteration (stochastic mini-batches; set seed for reproducible batches); false: the same consecutive batches in every iteration." "Optimizer" category="loss and learning rate" see_also=["nbatch", "seed"]
-@configtag offset Bool true "subtract an energy offset (TB minus reference, shared per system, see offset_mode) from the eigenvalue errors of every structure, i.e., fit the band structures up to a constant." "Optimizer" category="loss and learning rate" see_also=["offset_mode", "offset_step", "weighted_offset", "onsite_shift"]
-@configtag offset_mode String "system" "structures that share an energy offset: system (all structures of a system; the primitive cell system <name>_PC shares the offset of <name>), one (one offset for all systems), individual (every structure its own offset, recomputed in every evaluation)." "Optimizer" category="loss and learning rate" see_also=["offset"]
-@configtag offset_step Int64 get_niter(conf) "iteration after which the energy offsets are frozen." "Optimizer" default_doc="niter (never frozen)" category="loss and learning rate" see_also=["offset"]
-@configtag weighted_offset Bool true "average the energy offset of a structure with the band and k-point weights of the loss; false: plain mean difference over all bands and k-points." "Optimizer" category="loss and learning rate" see_also=["offset"]
-@configtag onsite_shift String "step" "when the diagonal onsite parameters are shifted by minus the mean energy offset across systems (only with offset = true): after every update step (step), once at the end of the optimization (end) or never (none)." "Optimizer" category="parameters" values=["step", "end", "none"] see_also=["offset"]
 
 # ====================
 # Early stopping

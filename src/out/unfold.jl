@@ -306,7 +306,7 @@ function primitive_bands(conf, pc, ks; system="", ml_data_points=nothing)
     basis = Basis(strc, conf_pc)
     # Every rank builds the model on its own (no files are written: the rllm file of the run is read as for validation)
     ham = EffectiveHamiltonian([strc], [basis], MPI.COMM_SELF, conf_pc, sp_mode=Dense(), sp_diag=Dense(), device=CPUDevice(),
-                               rllm_type="val", ml_data_points=ml_data_points, simmat_prefix="simmat_unfold", sparse_iterators=false,
+                               keep_rllm=true, ml_data_points=ml_data_points, simmat_prefix="simmat_unfold", sparse_iterators=false,
                                verbosity=0)
     Hks = get_hamiltonian(ham, 1, ks)
     Es = zeros(size(Hks[1], 1), size(ks, 2)); Xs = zeros(ComplexF64, size(Hks[1], 1), size(Hks[1], 1), size(ks, 2))

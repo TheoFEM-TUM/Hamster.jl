@@ -1,4 +1,4 @@
-using Hamster, Test, MPI, HDF5, LinearAlgebra
+using Hamster, Test, MPI, HDF5, LinearAlgebra, Logging
 
 # This file can also run directly under mpiexecjl with --project=.
 MPI.Initialized() || MPI.Init()
@@ -127,6 +127,8 @@ end
                 set_value!(loaded, "verbosity", 0)
                 # Deliberately conflicting settings must be replaced.
                 set_value!(loaded, "alpha", "Ga", 2.0)
+                # How the kernel is evaluated is not stored in the model file but set by the receiving config
+                components == :ml_precalced && set_value!(loaded, "sim_mat", "ML", true)
                 load_model!(loaded, comm; filename=file, rank=rank)
                 @test loaded("alpha", "Ga") == 9
                 @test loaded("rcut") == 5
@@ -176,6 +178,77 @@ end
                     end
                 end
             end
+        end
+        @testset "pair cutoffs round trip" begin
+            conf = model_io_config()
+            set_value!(conf, "rcut_Ga_Ga", 0)
+            ham, strcs, bases = with_logger(NullLogger()) do                    # params.dat has no pair cutoffs
+                model_io_build(conf, comm)
+            end
+            file = joinpath(dir, "pairs.h5")
+            save_model(ham, strcs, bases, conf, comm; filename=file, rank=rank)
+            loaded = get_empty_config()
+            set_value!(loaded, "poscar", conf("poscar"))
+            set_value!(loaded, "verbosity", 0)
+            set_value!(loaded, "rcut_As_Ga", 3.0)                               # replaced by the pair cutoffs of the file
+            if rank == 0
+                @test_logs (:warn, r"pair cutoffs rcut_Ga_Ga = 0.0") load_model!(loaded, comm; filename=file, rank=rank)
+            else
+                load_model!(loaded, comm; filename=file, rank=rank)
+            end
+            @test Hamster.get_pair_rcuts(loaded) == Dict(("Ga", "Ga") => 0.0)
+            restored, _, _ = model_io_build(loaded, comm)
+            @test get_hamiltonian(restored, 1, zeros(3, 1)) ≈ get_hamiltonian(ham, 1, zeros(3, 1))
+            labels = string.(ham.models[1].param_labels)
+            @test all(iszero(ham.models[1].params[i]) for i in eachindex(labels) if startswith(labels[i], "NN1_Ga+Ga"))
+        end
+        @testset "ML run settings are not stored" begin
+            conf = model_io_config()
+            set_value!(conf, "model", "ML", true)
+            set_value!(conf, "npoints", "ML", 4 * MPI.Comm_size(comm))
+            set_value!(conf, "ncluster", "ML", 1)
+            set_value!(conf, "sim_params", "ML", 0.4)
+            set_value!(conf, "sim_mat", "ML", true)
+            set_value!(conf, "sim_tol", "ML", 1e-12)             # keep all similarities: same Hamiltonian as direct
+            ham, strcs, bases = model_io_build(conf, comm)
+            @test any(m -> m isa Hamster.HamiltonianKernelPrecalced, ham.models)
+            for model in ham.models
+                model isa Hamster.HamiltonianKernelPrecalced && (model.params .= 0.03)
+            end
+            file = joinpath(dir, "ml_run_settings.h5")
+            save_model(ham, strcs, bases, conf, comm; filename=file, rank=rank)
+            if rank == 0
+                h5open(file, "r") do f
+                    stored = keys(f["config/blocks/ML"])
+                    @test !any(k -> k in stored, ("sim_mat", "sim_tol", "key_dims"))
+                    @test "sim_params" in stored
+                end
+            end
+            MPI.Barrier(comm)
+            # The config file decides how the model is evaluated: direct kernel, same Hamiltonian
+            loaded = get_empty_config()
+            set_value!(loaded, "poscar", conf("poscar"))
+            set_value!(loaded, "verbosity", 0)
+            set_value!(loaded, "sim_mat", "ML", false)
+            load_model!(loaded, comm; filename=file, rank=rank)
+            @test !Hamster.get_ml_sim_mat(loaded)
+            restored, _, _ = model_io_build(loaded, comm)
+            @test any(m -> m isa Hamster.HamiltonianKernel, restored.models)
+            @test get_hamiltonian(restored, 1, zeros(3, 1)) ≈ get_hamiltonian(ham, 1, zeros(3, 1)) atol=1e-10
+            # Older model files stored these settings; they no longer override the config file
+            if rank == 0
+                h5open(file, "r+") do f
+                    f["config/blocks/ML/sim_mat"] = "true"
+                    f["config/blocks/ML/key_dims"] = "1 2"
+                end
+            end
+            MPI.Barrier(comm)
+            old = get_empty_config()
+            set_value!(old, "poscar", conf("poscar"))
+            set_value!(old, "verbosity", 0)
+            load_model!(old, comm; filename=file, rank=rank)
+            @test !Hamster.get_ml_sim_mat(old)
+            @test isempty(Hamster.get_ml_key_dims(old))
         end
         if MPI.Comm_size(comm) == 1
             @testset "Optimization exports fitted weights" begin
@@ -251,6 +324,10 @@ end
             MPI.Barrier(comm)
             if rank == 0
                 @test_logs (:warn, r"lacks the settings rcut") match_mode=:any load_model!(model_io_config(); filename=noopt)
+                @test_logs load_model!(model_io_config(); filename=file)              # rcut 5 vs stored 5.0: same
+                differs = model_io_config()
+                set_value!(differs, "rcut", 6)
+                @test_logs (:warn, r"rcut = 5.*config file: 6\.0") load_model!(differs; filename=file)
             end
             other = get_empty_config()
             set_value!(other, "poscar", joinpath(@__DIR__, "..", "model", "test_files", "POSCAR_cspbbr3"))
@@ -278,6 +355,71 @@ end
                 end
             end
         end
+    finally
+        MPI.Barrier(comm)
+        rank == 0 && rm(dir; recursive=true, force=true)
+    end
+end
+
+@testset "Self-consistent Ewald model file round trip" begin
+    comm = MPI.COMM_WORLD
+    rank = MPI.Comm_rank(comm)
+    dir = MPI.bcast(rank == 0 ? mktempdir() : nothing, 0, comm)
+    try
+        conf = model_io_config()
+        # Distorted conventional cell gives nonzero centered electrostatics.
+        poscar = joinpath(dir, "scf-POSCAR")
+        if rank == 0
+            write(poscar, """
+                GaAs distorted
+                5.65
+                1 0 0
+                0 1 0
+                0 0 1
+                Ga As
+                4 4
+                Direct
+                0 0 0
+                0 0.5 0.5
+                0.5 0 0.5
+                0.5 0.5 0
+                0.25 0.25 0.25
+                0.25 0.75 0.75
+                0.75 0.25 0.75
+                0.76 0.75 0.25
+                """)
+        end
+        MPI.Barrier(comm)
+        set_value!(conf, "poscar", poscar)
+        set_value!(conf, "method", "Ewald", "ewald")
+        set_value!(conf, "rcut", "Ewald", 6.0)
+        set_value!(conf, "alpha", "Ewald", 0.6)
+        set_value!(conf, "induced_dipoles", "Ewald", "self_consistent")
+        set_value!(conf, "qeff", "Ga", 1.0)
+        set_value!(conf, "qeff", "As", -1.0)
+        set_value!(conf, "polarizability", "As", 0.2)
+        set_value!(conf, "charge_scale", "Ga", 0.7)
+        set_value!(conf, "charge_scale", "As", 0.9)
+        ham, strcs, bases = model_io_build(conf, comm)
+        ewald = only(filter(m -> m isa Hamster.EwaldOnsites, ham.models))
+        @test ewald.induced_dipoles == "self_consistent"
+        @test size(ewald.dipole_potentials[1], 2) == 0
+        @test any(!iszero, ewald.potentials[1])
+        file = joinpath(dir, "scf.h5")
+        save_model(ham, strcs, bases, conf, comm; filename=file, rank=rank)
+        loaded = get_empty_config()
+        set_value!(loaded, "poscar", poscar)
+        set_value!(loaded, "verbosity", 0)
+        load_model!(loaded, comm; filename=file, rank=rank)
+        @test loaded("induced_dipoles", "Ewald") == "self_consistent"
+        @test loaded("polarizability", "As") == 0.2
+        restored, _, _ = model_io_build(loaded, comm)
+        restored_ewald = only(filter(m -> m isa Hamster.EwaldOnsites, restored.models))
+        @test restored_ewald.induced_dipoles == "self_consistent"
+        @test collect(Hamster.polarizabilities(restored_ewald)) ≈ collect(Hamster.polarizabilities(ewald))
+        @test restored_ewald.potentials ≈ ewald.potentials
+        ks = zeros(3, 1)
+        @test get_hamiltonian(restored, 1, ks) ≈ get_hamiltonian(ham, 1, ks)
     finally
         MPI.Barrier(comm)
         rank == 0 && rm(dir; recursive=true, force=true)

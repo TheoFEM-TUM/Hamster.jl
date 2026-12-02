@@ -12,13 +12,15 @@ Optimizes the model by performing training and optional validation steps.
 - `comm`: The MPI communicator.
 - `conf`: A `Config` instance.
 - `verbosity`: The level of verbosity for logging.
-- `Nbatch`: The number of batches per training iteration.
+- `Nbatch`: The number of batches per training iteration, the same on all ranks (see
+  [`get_number_of_batches`](@ref Hamster.get_number_of_batches)).
 - `validate`: A flag indicating whether to perform validation during training.
 - `shuffle_batches`: A flag indicating whether the structures are shuffled before they are split into batches in every iteration.
 
 # Workflow
 1. Print the start message.
-2. For each training iteration, split the training data into batches and perform training steps.
+2. For each training iteration, split the training data into batches (see
+   [`get_local_batches`](@ref Hamster.get_local_batches)) and perform training steps.
 3. Optionally validate the model after each training iteration.
 4. Print the final status once training is complete.
 
@@ -37,8 +39,9 @@ function optimize_model!(ham_train, ham_val, optim, dl, prof, comm, conf=get_emp
     last_iter = optim.Niter
     for iter in 1:optim.Niter
         iter_begin = MPI.Wtime()
-        strc_indices = shuffle_batches ? shuffle(1:ham_train.Nstrc) : (1:ham_train.Nstrc)
-        for (batch_id, indices) in enumerate(chunks(strc_indices, n=Nbatch))
+        strc_indices = shuffle_batches ? shuffle(1:ham_train.Nstrc) : collect(1:ham_train.Nstrc)
+        for (batch_id, batch) in enumerate(get_local_batches(ham_train.Nstrc, Nbatch))
+            indices = strc_indices[batch]
             train_step!(ham_train, indices, optim, dl.train_data, prof, iter, batch_id, comm, conf, rank=rank, nranks=nranks)
             print_train_status(prof, iter, batch_id, verbosity=verbosity)
             #if rank == 0;@info "NEXT";end
@@ -150,7 +153,7 @@ function shift_onsite_params!(ham, losses, comm; val_losses=(), rank=0, verbosit
             sums[system] = get(sums, system, 0.0) + offset
             counts[system] = get(counts, system, 0) + 1
         end
-        Δ[] = mean(sums[system] / counts[system] for system in keys(sums))
+        Δ[] = isempty(sums) ? 0.0 : mean(sums[system] / counts[system] for system in keys(sums))
     end
     Δ = MPI.Bcast!(Δ, 0, comm)[]
 
@@ -203,6 +206,34 @@ function unload_simmats!(ham::EffectiveHamiltonian, indices)
         model isa HamiltonianKernelPrecalced && unload_simmats!(model, indices)
     end
     return ham
+end
+
+"""
+    get_number_of_batches(nbatch, Nstrc, comm; rank=0)
+
+The number of batches per iteration of a fit with `nbatch` batches requested and `Nstrc` training structures on this
+rank. Every rank splits its own structures into batches and every batch ends with collective MPI calls, so all ranks
+must run the same number of batches. It is at most the largest number of training structures of a rank; then every
+batch contains structures of at least one rank. A smaller number than `nbatch` is reported with a warning.
+"""
+function get_number_of_batches(nbatch, Nstrc, comm; rank=0)
+    nbatch ≥ 1 || error("nbatch = $nbatch: the number of batches must be at least 1.")
+    Nstrc_max = MPI.Allreduce(Nstrc, max, comm)
+    if nbatch > Nstrc_max && rank == 0
+        @warn "nbatch = $nbatch is larger than the number of training structures per MPI rank (at most $Nstrc_max); the fit uses $Nstrc_max batches."
+    end
+    return min(nbatch, Nstrc_max)
+end
+
+"""
+    get_local_batches(Nstrc, Nbatch)
+
+Split the local structure indices `1:Nstrc` into `Nbatch` batches. A rank with fewer than `Nbatch` structures gets one
+structure per batch and empty batches at the end, so that it takes part in the collective calls of every batch.
+"""
+function get_local_batches(Nstrc, Nbatch)
+    batches = Nstrc == 0 ? UnitRange{Int64}[] : collect(UnitRange{Int64}, chunks(1:Nstrc, n=min(Nbatch, Nstrc)))
+    return vcat(batches, fill(1:0, Nbatch - length(batches)))
 end
 
 """
