@@ -1,8 +1,8 @@
 @testset "Kernel point sorting" begin
 	data_points = [
-		SVector{8, Float64}(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
-		SVector{8, Float64}(0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
-		SVector{8, Float64}(1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+		SVector{9, Float64}(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+		SVector{9, Float64}(0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+		SVector{9, Float64}(1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
 	]
 	weights = Int64[10, 20, 30]
 	params = [1.0, 2.0, 3.0]
@@ -26,10 +26,12 @@
 	@test reordered_params == params[[2, 1, 3]]
 	@test Hamster.verify_kernelpoints(kernel_points, conf)
 
-	empty_key_dims_kp, _ = Hamster.get_sorted_Kernelpoints(data_points, weights, params, get_empty_config())
+	no_keys = get_empty_config()
+	set_value!(no_keys, "key_dims", "ML", 0)           # key_dims = 0: one key for all data points
+	empty_key_dims_kp, _ = Hamster.get_sorted_Kernelpoints(data_points, weights, params, no_keys)
 	@test empty_key_dims_kp.keys == [(0,)]
 	@test empty_key_dims_kp.key_ranges == Dict((0,) => 1:3)
-	@test Hamster.verify_kernelpoints(empty_key_dims_kp, get_empty_config())
+	@test Hamster.verify_kernelpoints(empty_key_dims_kp, no_keys)
 
 	mismatched_keys_kp = Hamster.Kernelpoints(
 		data_points,
@@ -43,8 +45,8 @@
 	end
 
 	bad_datapoints = [
-		SVector{8, Float64}(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
-		SVector{8, Float64}(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+		SVector{9, Float64}(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+		SVector{9, Float64}(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
 	]
 	bad_kernel_points = Hamster.Kernelpoints(
 		bad_datapoints,
@@ -63,41 +65,33 @@
 end
 
 @testset "Similarity matrix features" begin
-	point = SVector{8, Float64}(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-	far_point = SVector{8, Float64}(10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-	data_points = [point, far_point]
-	params = [2.0, 3.0]
-	kp, _ = Hamster.get_sorted_Kernelpoints(data_points, ones(Int64, 2), params)
-    conf = get_empty_config()
-    set_value!(conf, "verbosity", 0)
+	point = SVector{9, Float64}(zeros(9))
+	far_point = SVector{9, Float64}(10.0, zeros(8)...)
+	conf = get_empty_config()
+	set_value!(conf, "verbosity", 0)
+	kp, _ = Hamster.get_sorted_Kernelpoints([point, far_point], ones(Int64, 2), [2.0, 3.0], conf)
+	# One structure with one lattice vector: the matrix elements (1, 1) and (1, 2) with the descriptors of the two points
 	descriptor = sparse([1, 1], [1, 2], [point, far_point], 1, 2)
-	sim_mat = Hamster.get_kernel_features([[descriptor]], kp, 0.1, 0.01, conf = conf)
-
-	@test sim_mat isa Hamster.SimMat
-	@test sim_mat.feature_shape == ([(1, 1)], 2)
-	@test sim_mat.sim_params == 0.1
-	@test length(sim_mat.feature_vec) == 1
-	@test sim_mat.feature_vec[1][1][2] == 2
-	features = sim_mat.feature_vec[1][1][1]
-	@test features[1][1][1] ≈ 1.0
-	@test features[1][2] == (1, 1, (0,))
-	@test features[2][1][2] ≈ 1.0
-	@test features[2][2] == (1, 2, (0,))
-
-	@test Hamster.exp_sim2(point, point, σ=0.1) ≈ 1.0
-	@test Hamster.exp_sim_all([point, far_point], point, σ=0.1)[1] ≈ 1.0
-	@test Hamster.exp_sim_all([point, far_point], point, σ=0.1)[2] < 0.01
-
-	bad_point = SVector{8, Float64}(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-	bad_descriptor = sparse([1], [1], [bad_point], 1, 1)
-	bad_kp = Hamster.get_sorted_Kernelpoints([SVector{8, Float64}(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)], Int64[1], [1.0])
-	with_logger(NullLogger()) do
-		@test_throws TaskFailedException Hamster.get_kernel_features([[bad_descriptor]], bad_kp[1], 0.1, 0.01; key_dims=Int64[1])
+	sms = Hamster.get_kernel_features([[descriptor]], kp, 0.1, 0.01, conf=conf)
+	sm = sms isa Hamster.SimMat ? sms : only(sms)
+	@test sm isa Hamster.SimMat
+	@test sm.sim_params == 0.1
+	@test Hamster.nentries(sm) == 2
+	# Every descriptor has similarity 1 to its own data point; the other point (another key, far away) is not stored
+	block = only(sm.blocks)
+	for m in 1:Hamster.nentries(block)
+		entries = block.ptr[m]:block.ptr[m+1]-1
+		@test length(entries) == 1
+		d = kp.datapoints[Int(block.idx[first(entries)])]
+		@test d == (Int(block.js[m]) == 1 ? point : far_point)
+		@test block.val[first(entries)] ≈ 1.0
 	end
+	@test Hamster.exp_sim(point, point, σ=0.1) ≈ 1.0
+	@test Hamster.exp_sim(point, far_point, σ=0.1) < 0.01
 end
 
 @testset "Similarity matrix consistency" begin
-	points = [SVector{8, Float64}(zeros(8))]
+	points = [SVector{9, Float64}(zeros(9))]
 	with_logger(NullLogger()) do
 		@test Hamster.check_consistency(points, [1.0], verbose=false)
 		@test !Hamster.check_consistency(points, [1.0, 2.0], verbose=false)

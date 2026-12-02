@@ -21,7 +21,7 @@ mutable struct TBModel{G, P}
 end
 
 TBModel(hs, params::Vector{Float64}, param_labels, params_per_strc::Vector{Vector{Int64}}, update::Vector{Bool}) =
-    TBModel(hs, params, param_labels, params_per_strc, update, fill("missing", length(hs)))
+    TBModel(hs, params, param_labels, params_per_strc, update, fill("missing", length(params_per_strc)))
 
 """
     TBModel(strc::Structure, basis::Basis, conf=get_empty_config(); update_tb, initas)

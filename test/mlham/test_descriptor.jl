@@ -92,11 +92,12 @@ end
     @test descriptors isa Vector{SparseMatrixCSC{SVector{9, Float64}, Int64}}
 
     # Test 4: test descriptor sampler
-    X = rand(3, 1000)
+    # The descriptors (9 dimensions) with the weight of every descriptor in the last row
+    X = vcat(rand(9, 1000), ones(1, 1000))
     num_cluster = 10; num_points = 100
     Xout = Hamster.sample_structure_descriptors(X, Ncluster=num_cluster, Npoints=num_points)
     @test length(Xout) == num_points
-    @test length(Xout[1]) == 3
+    @test length(Xout[1]) == 9
 
     # Test 5: test orthogonality
     # Different atoms → always false
