@@ -56,3 +56,27 @@ end
         end
     end
 end
+
+@testset "MPI: universal fit with two ranks" begin
+    @isdefined(universal_fit_config) || include("universal_helpers.jl")
+    mktempdir() do dir
+        finished, exitcode, output = run_with_two_ranks("fit", dir)
+        @test finished && exitcode == 0
+        exitcode == 0 || println(output)
+        @test !occursin("will be idle", read(joinpath(dir, "fit1", "hamster.out"), String))
+
+        # The same fit on one rank: the structures are distributed over the ranks, the losses are the same
+        mkdir(joinpath(dir, "single"))
+        L_single = cd(joinpath(dir, "single")) do
+            write_universal_strc_file_configs("strc.h5", nconf=2)
+            write_universal_eig_file("eig.h5", nconf=2, band_edges=true)
+            Hamster.main(comm, universal_fit_config("strc.h5", "eig.h5"), rank=rank).L_train
+        end
+        L_two = h5read(joinpath(dir, "fit1", "hamster_out.h5"), "L_train")
+        @test L_two ≈ L_single rtol=1e-6
+
+        # Shuffled mini-batches (two batches per rank): all batches of all iterations have a loss
+        L_batches = h5read(joinpath(dir, "fit2", "hamster_out.h5"), "L_train")
+        @test size(L_batches) == (2, 3) && all(isfinite, L_batches) && all(>(0), L_batches)
+    end
+end

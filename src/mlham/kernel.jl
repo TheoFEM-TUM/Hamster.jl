@@ -611,6 +611,9 @@ function read_ml_params(conf=get_empty_config(); filename=get_ml_filename(conf),
         end
     end
     N = isempty(rows) ? 0 : length(rows[1])
+    N == 0 || N == ML_DESCRIPTOR_DIM ||
+        error("The data points in $filename have $N dimensions, but the ML descriptor has $ML_DESCRIPTOR_DIM (overlap type, " *
+              "atomic numbers, distance, angles, environment): the file was written with another version of the descriptor.")
     data_points = [SVector{N, Float64}(row) for row in rows]
     return zero_params ? zeros(length(params)) : params, data_points
 end

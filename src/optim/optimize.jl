@@ -83,6 +83,22 @@ function optimize_model!(ham_train, ham_val, optim, dl, prof, comm, conf=get_emp
 end
 
 """
+    learning_rate(iter, Niter; lr, lr_min, warmup_ratio) -> Float64
+
+Learning rate of iteration `iter` of `Niter`: an exponential warm-up from `lr_min / 100` to `lr` during the first
+`warmup_ratio * Niter` iterations (at least one), followed by a cosine decay from `lr` to `lr_min`.
+"""
+function learning_rate(iter, Niter; lr, lr_min, warmup_ratio)
+    warmup = max(1.0, warmup_ratio * Niter)
+    if iter < warmup
+        lr_start = lr_min * 0.01
+        return lr_start * (lr / lr_start)^(iter / warmup)
+    end
+    progress = Niter > warmup ? (iter - warmup) / (Niter - warmup) : 0.0
+    return lr_min + 0.5 * (lr - lr_min) * (1 + cos(π * progress))
+end
+
+"""
     uses_offsets(optim, conf) -> Bool
 
 Whether the losses of the fit subtract energy offsets (`offset = true` and per-structure losses, see `Losses`), such that
@@ -229,17 +245,7 @@ function train_step!(ham_train, indices, optim, train_data, prof, iter, batch_id
         println("-------------Iter $iter : offset freeze------------")
     end
 
-    warmup = max(1.0, warmup_ratio * optim.Niter)
-    if iter < warmup
-        lr_start = lr_min * 0.01
-        x = iter / warmup
-        optim.adam.eta = lr_start * (lr / lr_start)^x
-        #optim.adam.eta = lr * iter / warmup
-    else
-        progress = (iter - warmup) / (optim.Niter - warmup)
-        optim.adam.eta =
-            lr_min + 0.5 * (lr - lr_min) * (1 + cos(π * progress))
-    end
+    optim.adam.eta = learning_rate(iter, optim.Niter, lr=lr, lr_min=lr_min, warmup_ratio=warmup_ratio)
     lr_log = optim.adam.eta
 
     # The device path keeps the linear maps of all structures, so the SimMats are only needed for real-space data
