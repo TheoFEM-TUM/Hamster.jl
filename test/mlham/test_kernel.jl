@@ -106,6 +106,13 @@ end
     basis = Basis(strc, conf)
     model = TBModel([strc], [basis], comm, conf)
 
+    # Precalculated similarity matrices (default) and similarities evaluated on the fly (sim_mat = false)
+    precalced = HamiltonianKernel([strc], [basis], model, comm, conf)
+    @test precalced isa Hamster.HamiltonianKernelPrecalced
+    Hk = get_hamiltonian(get_hr(precalced, Hamster.Dense(), 1), strc.Rs, zeros(3, 1))
+    @test abs(sum(Hk[1] .- Hermitian(Hk[1]))) < 1e-7
+
+    set_value!(conf, "sim_mat", "ML", false)
     kernel = HamiltonianKernel([strc], [basis], model, comm, conf)
     Hr = get_hr(kernel, Hamster.Dense(), 1)
     Hk = get_hamiltonian(Hr, strc.Rs, zeros(3, 1))
@@ -139,7 +146,7 @@ end
         kernel = HamiltonianKernel([1.0, 2.0], [SVector(0.1, 0.2), SVector(0.3, 0.4)], 0.2, [], false)
         write_params(kernel, fitted, filename=file)
         header = Hamster.read_ml_header(file)
-        @test Set(keys(header)) == Set(Hamster.ML_HEADER_TAGS)
+        @test Set(keys(header)) == Set(lowercase.(Hamster.ML_HEADER_TAGS))
         @test header["key_dims"] == "1 3" && header["strc_scale"] == "0.7"
 
         # Settings not in the ML block are taken from the file

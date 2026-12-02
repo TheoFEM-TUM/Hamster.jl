@@ -1,0 +1,763 @@
+
+Welcome to
+===========================================================================
+||   _   _                             _                         _   _   ||
+||  | | | |   __ _   _ __ ___    ___  | |_    ___   _ __        (_) | |  ||
+||  | |_| |  / _` | | '_ ` _ \  / __| | __|  / _ \ | '__|       | | | |  ||
+||  |  _  | | (_| | | | | | | | \__ \ | |_  |  __/ | |     _    | | | |  ||
+||  |_| |_|  \__,_| |_| |_| |_| |___/  \__|  \___| |_|    (_)  _/ | |_|  ||
+||                                                            |__/       ||
+===========================================================================
+Hamiltonian-learning
+    Approach for Multiscale Simulations 
+        using a Transferable and Efficient Representation.
+
+
+Starting Hamster run on 2026-12-02 at 13:27:51.357.
+  Hamster is running on host(s): "theofem-HP-EliteBook"
+  Linear algebra (BLAS/LAPACK): OpenBLAS (libopenblas64_.so)
+================================================================================
+  Parallelization Summary
+--------------------------------------------------------------------------------
+      num_nodes:                         1                                 
+      num_gpus:                          0                                 
+      nhamster:                          1                                 
+      nstrc_per_hamster:                 1                                 
+      nstrc_per_node:                    1                                 
+      julia_num_threads:                 2                                 
+      threads_per_kpoint:                auto                              
+================================================================================
+
+The following input parameters are used:
+
+================================================================================
+  Options
+--------------------------------------------------------------------------------
+    current_components = xyz                                                                  # Which Cartesian
+                                                                                                components of the
+                                                                                                current operator to
+                                                                                                compute and write,
+                                                                                                any combination of
+                                                                                                'x', 'y', 'z' (e.g.
+                                                                                                "x" or "xz").
+                                                                                                Defaults to all
+                                                                                                three.
+    current_file = ham.h5                                                                     # File where current
+                                                                                                operator is stored.
+    h5_deflate = 0                                                                            # Deflate compression
+                                                                                                level used for HDF5
+                                                                                                datasets. Valid
+                                                                                                values are 0-9,
+                                                                                                where 0 disables
+                                                                                                compression, 1 gives
+                                                                                                the fastest
+                                                                                                compression, and 9
+                                                                                                gives the highest
+                                                                                                compression effort.
+    ham_file = ham.h5                                                                         # File where
+                                                                                                Hamiltonians are
+                                                                                                stored.
+    load_model = false                                                                        # Load model from
+                                                                                                model_file at
+                                                                                                startup, overwriting
+                                                                                                config tags with
+                                                                                                stored values.
+    model_file = model.h5                                                                     # Path to HDF5 file
+                                                                                                for saving/loading
+                                                                                                complete model state
+                                                                                                (parameters +
+                                                                                                hyperparameters).
+    save_model = false                                                                        # Export model
+                                                                                                parameters, settings
+                                                                                                and radial tables to
+                                                                                                model_file after
+                                                                                                initialization or,
+                                                                                                in a fit, after the
+                                                                                                final optimization
+                                                                                                step.
+    save_vecs = false                                                                         # Whether eigenvectors
+                                                                                                are stored.
+    verbosity = 0                                                                             # Controls output
+                                                                                                verbosity
+                                                                                                (0=minimal,
+                                                                                                1=normal, 2=verbose,
+                                                                                                3=debug).
+    write_current = false                                                                     # Whether to write
+                                                                                                current operator.
+    write_hk = false                                                                          # Whether to write
+                                                                                                k-space
+                                                                                                Hamiltonians.
+    write_hr = false                                                                          # Whether to write
+                                                                                                real-space
+                                                                                                Hamiltonians.
+                                                                                                Defaults to true if
+                                                                                                write_current=true.
+    grid_size = 7.0                                                                           # size of the grid
+                                                                                                cells of the
+                                                                                                neighbor search;
+                                                                                                must be at least
+                                                                                                rcut.
+    poscar = POSCAR                                                                           # path to POSCAR file
+                                                                                                to define base
+                                                                                                system.
+    rcut = 7                                                                                  # Distance beyond
+                                                                                                which all
+                                                                                                interactions are
+                                                                                                neglected.
+    rcut_tol = 1.0                                                                            # offset (zero point)
+                                                                                                of the cutoff
+                                                                                                function w.r.t.
+                                                                                                `rcut`.
+    Rmax = 1                                                                                  # maximum magnitude of
+                                                                                                translation vectors
+                                                                                                used for periodic
+                                                                                                boundaty conditions
+                                                                                                (default: determined
+                                                                                                by rcut).
+    system = unknown                                                                          # name of the system
+    systems =                                                                                 # systems (groups of
+                                                                                                the HDF5 structure
+                                                                                                file in universal
+                                                                                                mode) that are used,
+                                                                                                e.g. `systems =
+                                                                                                CsPbBr3 CsPbI3`;
+                                                                                                default: all systems
+                                                                                                of the file.
+    interpolate_rllm = true                                                                   # force interpolation
+                                                                                                of rllm.
+    itp_Ninit = 20                                                                            # number of initial
+                                                                                                interpolation
+                                                                                                points.
+    itp_Nmax = 300                                                                            # maximum number of
+                                                                                                interpolation
+                                                                                                points.
+    itp_tol = 1.0e-5                                                                          # convergence
+                                                                                                criterion for
+                                                                                                interpolation.
+    itp_xmax = 9.0                                                                            # maximum x value for
+                                                                                                interpolation.
+    itp_xmin = 0.0                                                                            # minimum x value for
+                                                                                                interpolation.
+    load_rllm = true                                                                          # read rllm data from
+                                                                                                a file.
+    onsite = true                                                                             # use separate
+                                                                                                parameters for
+                                                                                                onsite matrix
+                                                                                                elements.
+    rllm_file = /home/kaiwenchen/Master/Hamster.jl/test/calc/test_files/rllm_universal.dat    # path to the file
+                                                                                                with the distance
+                                                                                                dependence of the
+                                                                                                matrix elements
+                                                                                                (rllm).
+    sepNN = false                                                                             # use separate
+                                                                                                parameters for
+                                                                                                nearest-neighbor
+                                                                                                interactions (NN1)
+                                                                                                and the farther
+                                                                                                shells (NN2). Bonds
+                                                                                                up to the midpoint
+                                                                                                between the first
+                                                                                                two neighbor shells
+                                                                                                of the reference
+                                                                                                structure count as
+                                                                                                nearest neighbors,
+                                                                                                also when they are
+                                                                                                distorted. This can
+                                                                                                improve accuracy,
+                                                                                                however, may at the
+                                                                                                same time affect
+                                                                                                transferability
+                                                                                                negatively.
+    ewald = false                                                                             # electrostatic
+                                                                                                on-site model (also
+                                                                                                switched on by an
+                                                                                                Ewald block).
+    init_params = ones                                                                        # TB parameter
+                                                                                                initialization
+                                                                                                (file, ones, zeros,
+                                                                                                rand).
+    only_sample = false                                                                       # only sample the data
+                                                                                                points (kernel
+                                                                                                vectors) of the ML
+                                                                                                model and stop;
+                                                                                                ideally run on a
+                                                                                                single rank.
+    seed = none                                                                               # seed of the random
+                                                                                                number generator
+                                                                                                (plus the MPI rank);
+                                                                                                without it, runs are
+                                                                                                not reproducible.
+    soc = false                                                                               # spin-orbit coupling
+                                                                                                model (also switched
+                                                                                                on by a SOC block).
+    sp_mode = true                                                                            # sparse matrices for
+                                                                                                Hᴿ and the gradients
+                                                                                                of fits (not for Hᵏ
+                                                                                                and the
+                                                                                                diagonalization, see
+                                                                                                sp_diag).
+    sp_tol = 1.0e-10                                                                          # tolerance for value
+                                                                                                to be considered
+                                                                                                zero.
+    target_directory = missing                                                                # directory with fixed
+                                                                                                TB parameters per
+                                                                                                system
+                                                                                                (DATA/<system>/LOPTICS/params.dat,
+                                                                                                universal mode);
+                                                                                                missing: all systems
+                                                                                                share the fitted
+                                                                                                parameters.
+    tb_model = true                                                                           # build TB model.
+    eig_target = 0.0                                                                          # target energy when
+                                                                                                using sparse
+                                                                                                eigensolver.
+    eigsolver = shift-invert                                                                  # sparse eigensolver
+                                                                                                when `sp_diag=true`:
+                                                                                                shift-invert
+                                                                                                (factorization,
+                                                                                                Arpack/cuDSS),
+                                                                                                krylov-schur
+                                                                                                (KrylovKit) or
+                                                                                                chebyshev
+                                                                                                (Chebyshev-filtered
+                                                                                                subspace iteration,
+                                                                                                only matrix-vector
+                                                                                                products, threaded
+                                                                                                and on GPUs).
+                                                                                                Formerly
+                                                                                                `diag_method`.
+    kpoints = gamma                                                                           # file/method for
+                                                                                                defining k-points:
+                                                                                                gamma, EIGENVAL, a
+                                                                                                VASP KPOINTS file
+                                                                                                (any file name
+                                                                                                containing KPOINTS:
+                                                                                                explicit list, line
+                                                                                                mode or
+                                                                                                Gamma/Monkhorst-Pack
+                                                                                                grid; with several
+                                                                                                systems, all systems
+                                                                                                use these k-points)
+                                                                                                or filename.h5
+                                                                                                (dataset kpoints,
+                                                                                                <system>/kpoints
+                                                                                                with several
+                                                                                                systems).
+    neig = 6                                                                                  # number of
+                                                                                                eigenvalues when
+                                                                                                using sparse
+                                                                                                eigensolver.
+    skip_diag = false                                                                         # if true, no
+                                                                                                eigenvalues are
+                                                                                                computed.
+    sp_diag = false                                                                           # sparse Hᵏ and sparse
+                                                                                                eigensolvers (only
+                                                                                                some eigenvalues,
+                                                                                                see eigsolver, neig
+                                                                                                and eig_target); not
+                                                                                                in fits.
+    device = cpu                                                                              # Compute device for
+                                                                                                building,
+                                                                                                diagonalizing and
+                                                                                                differentiating
+                                                                                                Hamiltonians (cpu,
+                                                                                                gpu). `gpu` requires
+                                                                                                `using CUDA` (and
+                                                                                                `using CUDSS` for
+                                                                                                the shift-invert
+                                                                                                eigensolver); each
+                                                                                                MPI rank binds to
+                                                                                                one GPU of its node.
+    nhamster = 1                                                                              # number of Hamster
+                                                                                                processes for
+                                                                                                parallel tasks.
+    threads_per_kpoint = auto                                                                 # threads per k-point
+                                                                                                in all loops over
+                                                                                                k-points (H(k),
+                                                                                                diagonalization, fit
+                                                                                                gradient, exact
+                                                                                                DOS): n threads per
+                                                                                                k-point and nthreads
+                                                                                                ÷ n k-points at a
+                                                                                                time, or auto (all
+                                                                                                threads per k-point
+                                                                                                for dense
+                                                                                                Hamiltonians with at
+                                                                                                least 1000 orbitals,
+                                                                                                otherwise the
+                                                                                                k-points in
+                                                                                                parallel).
+    dos =                                                                                     # post-processing of a
+                                                                                                standard run: any
+                                                                                                combination of dos
+                                                                                                (total DOS), pdos
+                                                                                                (projected DOS),
+                                                                                                cohp (crystal
+                                                                                                orbital Hamilton
+                                                                                                populations) and
+                                                                                                jdos (joint DOS,
+                                                                                                needs nelec), or all
+                                                                                                (dos, pdos and
+                                                                                                cohp), e.g. `dos =
+                                                                                                pdos cohp`. Results
+                                                                                                are written to
+                                                                                                dos.h5; further
+                                                                                                settings in the DOS
+                                                                                                block.
+================================================================================
+
+================================================================================
+  Supercell
+--------------------------------------------------------------------------------
+    config_inds = none                                                                        # configurations to
+                                                                                                use: a file with
+                                                                                                configuration
+                                                                                                indices (.dat, or
+                                                                                                .h5 with
+                                                                                                <system>/train_config_inds,
+                                                                                                e.g. hamster_out.h5
+                                                                                                of a fit), or a list
+                                                                                                of indices.
+    filter_config_inds = false                                                                # standard runs only
+                                                                                                sample
+                                                                                                configurations that
+                                                                                                are neither in
+                                                                                                config_inds nor in
+                                                                                                val_config_inds
+                                                                                                (e.g. to evaluate a
+                                                                                                fitted model on
+                                                                                                unseen
+                                                                                                configurations).
+    nbatch = 1                                                                                # number of batches to
+                                                                                                split the data set.
+    Nconf = 1                                                                                 # number of sample
+                                                                                                configuration.
+    Nconf_max = 1                                                                             # maximum
+                                                                                                configuration index
+                                                                                                for sample.
+    Nconf_min = 1                                                                             # minimum
+                                                                                                configuration index
+                                                                                                for sample.
+    pc_weight = 0.0                                                                           # weight of the
+                                                                                                primitive-cell
+                                                                                                systems (groups
+                                                                                                <system>_PC of the
+                                                                                                universal structure
+                                                                                                file) relative to
+                                                                                                one supercell
+                                                                                                configuration,
+                                                                                                multiplied by Nconf;
+                                                                                                0: no primitive
+                                                                                                cells, > 100000 /
+                                                                                                Nconf: only
+                                                                                                primitive cells.
+    pc_weight_val = 0.0                                                                       # pc_weight of the
+                                                                                                validation set.
+    poscar = SC_POSCAR                                                                        # path to the POSCAR
+                                                                                                of the supercell
+                                                                                                (the reference
+                                                                                                structure of the
+                                                                                                trajectory).
+    strc_format = auto                                                                        # layout of the system
+                                                                                                groups of an HDF5
+                                                                                                structure file in
+                                                                                                universal mode:
+                                                                                                positions (positions
+                                                                                                and lattice per
+                                                                                                configuration, the
+                                                                                                first configuration
+                                                                                                is the reference),
+                                                                                                configs (configs, a
+                                                                                                reference structure
+                                                                                                rs_atom and one
+                                                                                                lattice) or auto
+                                                                                                (configs if the
+                                                                                                group has configs
+                                                                                                and rs_atom, else
+                                                                                                positions).
+    val_config_inds = none                                                                    # validation
+                                                                                                configurations: a
+                                                                                                file with
+                                                                                                configuration
+                                                                                                indices (.dat, or
+                                                                                                .h5 with
+                                                                                                <system>/val_config_inds),
+                                                                                                or a list of
+                                                                                                indices. With a
+                                                                                                separate validation
+                                                                                                set (val_ratio = 0,
+                                                                                                e.g. XDATCAR_val),
+                                                                                                the indices refer to
+                                                                                                the validation
+                                                                                                structure file.
+    xdatcar = /home/kaiwenchen/Master/Hamster.jl/test/calc/test_files/strc_file.h5            # path to the
+                                                                                                trajectory: a VASP
+                                                                                                XDATCAR or an HDF5
+                                                                                                file with positions
+                                                                                                (3 × atoms ×
+                                                                                                structures) and
+                                                                                                optionally lattice
+                                                                                                (3 × 3 ×
+                                                                                                structures); in
+                                                                                                universal mode an
+                                                                                                HDF5 file with one
+                                                                                                group per system
+                                                                                                (layout:
+                                                                                                strc_format).
+    xdatcar_val = none                                                                        # structure file of
+                                                                                                the validation set
+                                                                                                (val_ratio = 0), in
+                                                                                                the format of
+                                                                                                xdatcar; none: the
+                                                                                                validation
+                                                                                                structures are taken
+                                                                                                from xdatcar.
+================================================================================
+
+================================================================================
+  Optimizer
+--------------------------------------------------------------------------------
+    data_unit = eV                                                                            # energy unit of
+                                                                                                train_data and
+                                                                                                val_data (eV,
+                                                                                                Hartree, Ry; not
+                                                                                                case sensitive); the
+                                                                                                energies are
+                                                                                                converted to eV when
+                                                                                                they are read.
+    eig_fit = true                                                                            # fit to eigenvalue
+                                                                                                data; at the moment
+                                                                                                only the default of
+                                                                                                eig_val (the
+                                                                                                training data is
+                                                                                                chosen by hr_fit).
+    hr_fit = false                                                                            # switches to fitting
+                                                                                                the model to
+                                                                                                Hamiltonian data: a
+                                                                                                Wannier90 `hr.dat`
+                                                                                                file (the H(R) are
+                                                                                                divided by the
+                                                                                                degeneracies of R,
+                                                                                                as in the Fourier
+                                                                                                sum of Wannier90) or
+                                                                                                an HDF5 file with
+                                                                                                the datasets `Hr`
+                                                                                                and `Rs`.
+    train_data = /home/kaiwenchen/Master/Hamster.jl/test/calc/test_files/eig_file.h5          # path to the training
+                                                                                                data: a VASP
+                                                                                                EIGENVAL (pc mode)
+                                                                                                or an HDF5 file with
+                                                                                                eigenvalues and
+                                                                                                kpoints (pc or md
+                                                                                                mode).
+    train_mode = universal                                                                    # type of training
+                                                                                                data: pc (primitive
+                                                                                                cell), md
+                                                                                                (supercells),
+                                                                                                universal or mixed
+                                                                                                (not case
+                                                                                                sensitive).
+    onsite_shift = step                                                                       # when the diagonal
+                                                                                                onsite parameters
+                                                                                                are shifted by minus
+                                                                                                the mean energy
+                                                                                                offset across
+                                                                                                systems (only with
+                                                                                                offset = true):
+                                                                                                after every update
+                                                                                                step (step), once at
+                                                                                                the end of the
+                                                                                                optimization (end)
+                                                                                                or never (none).
+    update_tb = true                                                                          # update the TB
+                                                                                                parameters in a fit:
+                                                                                                true, false, or a
+                                                                                                list of parameter
+                                                                                                indices (in the
+                                                                                                order of
+                                                                                                params.dat).
+    auto_band_weights = true                                                                  # weight the bands
+                                                                                                automatically from
+                                                                                                the valence band
+                                                                                                maximum N_VBM of the
+                                                                                                eigenvalue data:
+                                                                                                weight 1 for the
+                                                                                                valence bands and
+                                                                                                the first conduction
+                                                                                                bands, 0.1 for the
+                                                                                                higher conduction
+                                                                                                bands and the core
+                                                                                                bands (N_core_min),
+                                                                                                band_edge_weight for
+                                                                                                the band edges.
+                                                                                                Needs N_VBM in the
+                                                                                                data, otherwise wE
+                                                                                                is used.
+    auto_bandmin = true                                                                       # determine the lowest
+                                                                                                fitted band
+                                                                                                (bandmin) from the
+                                                                                                electrons in the
+                                                                                                non-chemical
+                                                                                                (semicore) orbitals
+                                                                                                of the POTCAR
+                                                                                                (get_band_min).
+    auto_kpoint_weights = true                                                                # weight all k-points
+                                                                                                with 2 and the
+                                                                                                k-points of the band
+                                                                                                edges (with N_VBM in
+                                                                                                the eigenvalue data)
+                                                                                                with 5 instead of
+                                                                                                the weights wk.
+    band_edge_weight = max(0.25 Σ wE, 5)                                                      # loss weight of the
+                                                                                                valence band maximum
+                                                                                                and the conduction
+                                                                                                band minimum bands
+                                                                                                (needs N_VBM in the
+                                                                                                eigenvalue data),
+                                                                                                independent of
+                                                                                                auto_band_weights; 1
+                                                                                                for no extra weight.
+    bandinclude =                                                                             # indices of
+                                                                                                additional bands to
+                                                                                                be included in the
+                                                                                                fit.
+    bandmin = 1                                                                               # lowest band index to
+                                                                                                include in
+                                                                                                optimization.
+    bandmultiplicity = 1                                                                      # Factor used to scale
+                                                                                                reference-cell band
+                                                                                                indices, including
+                                                                                                `bandmin` and
+                                                                                                `bandinclude`, for
+                                                                                                supercell
+                                                                                                calculations.
+    gap_weight = 1.0                                                                          # extra weight of the
+                                                                                                two eigenvalues of
+                                                                                                the band gap
+                                                                                                (valence band
+                                                                                                maximum and
+                                                                                                conduction band
+                                                                                                minimum at their
+                                                                                                k-points; needs
+                                                                                                N_VBM in the
+                                                                                                eigenvalue data).
+    wE = 1 for all bands                                                                      # weight of each band
+                                                                                                in the loss; single
+                                                                                                bands or ranges can
+                                                                                                be set with
+                                                                                                wE_<band> or
+                                                                                                wE_<first>-<last>
+                                                                                                (e.g. wE_3 = 2,
+                                                                                                wE_10-20 = 0.5).
+                                                                                                Ignored if the
+                                                                                                training structures
+                                                                                                differ in the number
+                                                                                                of bands;
+                                                                                                per-structure
+                                                                                                weights can be given
+                                                                                                as a weights dataset
+                                                                                                in the HDF5
+                                                                                                eigenvalue file.
+    wk = 1 for all k-points                                                                   # weight of each
+                                                                                                k-point in the loss;
+                                                                                                single k-points or
+                                                                                                ranges can be set
+                                                                                                with wk_<k> or
+                                                                                                wk_<first>-<last>
+                                                                                                (e.g. wk_1 = 5).
+    barrier = 0.0                                                                             # parameter magnitude
+                                                                                                where regularization
+                                                                                                kicks in.
+    lambda = 0.0                                                                              # regularization
+                                                                                                constant
+    loss = MAE                                                                                # loss function for
+                                                                                                optimization (MAE,
+                                                                                                MSE).
+    lr = 0.3                                                                                  # learning rate for
+                                                                                                gradient descent.
+    lr_min = 0.3                                                                              # final learning rate
+                                                                                                when using learning
+                                                                                                rate decay if
+                                                                                                lr≠lr_min.
+    lr_warmup = 1.0e-5                                                                        # learning rate at the
+                                                                                                start of the warm-up
+                                                                                                (warmup_ratio).
+    lreg = 2                                                                                  # norm for
+                                                                                                regularization
+                                                                                                (1=L1, 2=L2).
+    ls_weight = true                                                                          # weight the error of
+                                                                                                each eigenvalue by
+                                                                                                its size relative to
+                                                                                                the mean error of
+                                                                                                its band over the
+                                                                                                k-points (|Δε| /
+                                                                                                mean_k |Δε|), such
+                                                                                                that badly fitted
+                                                                                                eigenvalues get more
+                                                                                                weight; false: only
+                                                                                                band and k-point
+                                                                                                weights.
+    min_delta = 0.0                                                                           # added to the
+                                                                                                absolute eigenvalue
+                                                                                                errors |Δε| before
+                                                                                                the relative error
+                                                                                                weights of ls_weight
+                                                                                                are computed.
+    niter = 200                                                                               # number of gradient
+                                                                                                descent steps.
+    offset = true                                                                             # subtract an energy
+                                                                                                offset (TB minus
+                                                                                                reference, shared
+                                                                                                per system, see
+                                                                                                offset_mode) from
+                                                                                                the eigenvalue
+                                                                                                errors of every
+                                                                                                structure, i.e., fit
+                                                                                                the band structures
+                                                                                                up to a constant.
+    offset_mode = system                                                                      # structures that
+                                                                                                share an energy
+                                                                                                offset: system (all
+                                                                                                structures of a
+                                                                                                system; the
+                                                                                                primitive cell
+                                                                                                system <name>_PC
+                                                                                                shares the offset of
+                                                                                                <name>), one (one
+                                                                                                offset for all
+                                                                                                systems), individual
+                                                                                                (every structure its
+                                                                                                own offset,
+                                                                                                recomputed in every
+                                                                                                evaluation).
+    offset_step = 200                                                                         # iteration after
+                                                                                                which the energy
+                                                                                                offsets are frozen.
+    shuffle_batches = false                                                                   # shuffle the training
+                                                                                                structures of each
+                                                                                                MPI rank before they
+                                                                                                are split into
+                                                                                                nbatch batches in
+                                                                                                every iteration
+                                                                                                (stochastic
+                                                                                                mini-batches; set
+                                                                                                seed for
+                                                                                                reproducible
+                                                                                                batches); false: the
+                                                                                                same consecutive
+                                                                                                batches in every
+                                                                                                iteration.
+    system_ls_weight = true                                                                   # weight the loss of
+                                                                                                each structure by
+                                                                                                its loss relative to
+                                                                                                the
+                                                                                                (pc_weight-weighted)
+                                                                                                mean loss over all
+                                                                                                structures, such
+                                                                                                that badly fitted
+                                                                                                structures get more
+                                                                                                weight; false: the
+                                                                                                structures are
+                                                                                                weighted only by
+                                                                                                their pc_weight.
+    warmup_ratio = 0.0                                                                        # fraction of niter
+                                                                                                with an exponential
+                                                                                                warm-up of the
+                                                                                                learning rate (from
+                                                                                                lr_min / 100 to lr),
+                                                                                                followed by a cosine
+                                                                                                decay from lr to
+                                                                                                lr_min.
+    weighted_offset = true                                                                    # average the energy
+                                                                                                offset of a
+                                                                                                structure with the
+                                                                                                band and k-point
+                                                                                                weights of the loss;
+                                                                                                false: plain mean
+                                                                                                difference over all
+                                                                                                bands and k-points.
+    early_stopping = 0                                                                        # patience (in
+                                                                                                iterations) of early
+                                                                                                stopping: the fit
+                                                                                                stops if the
+                                                                                                validation metric
+                                                                                                (early_stopping_metric)
+                                                                                                has not improved for
+                                                                                                early_stopping
+                                                                                                iterations. Requires
+                                                                                                validate; the metric
+                                                                                                is only evaluated
+                                                                                                every valeachiter
+                                                                                                iterations. 0: off.
+    early_stopping_metric = loss                                                              # validation metric of
+                                                                                                early stopping: the
+                                                                                                validation loss
+                                                                                                (loss), the mean
+                                                                                                absolute error of
+                                                                                                the eigenvalues
+                                                                                                (mae) or the band
+                                                                                                gap error (bg); not
+                                                                                                case sensitive.
+    eig_val = true                                                                            # validate with
+                                                                                                eigenvalue data.
+    restore_best = false                                                                      # with early stopping,
+                                                                                                restore the
+                                                                                                parameters with the
+                                                                                                best validation
+                                                                                                metric at the end of
+                                                                                                the fit (also if it
+                                                                                                did not stop early);
+                                                                                                false: keep the
+                                                                                                parameters of the
+                                                                                                last iteration.
+    val_bandmin = 1                                                                           # lowest band index to
+                                                                                                include in
+                                                                                                validation set.
+    val_data = EIGENVAL                                                                       # path to the
+                                                                                                validation data
+                                                                                                (same formats as
+                                                                                                train_data).
+    val_mode = universal                                                                      # type of validation
+                                                                                                data (pc, md,
+                                                                                                universal, mixed;
+                                                                                                not case sensitive).
+    val_ratio = 0.0                                                                           # ratio between
+                                                                                                validation and
+                                                                                                training set size
+                                                                                                when the validation
+                                                                                                structures are taken
+                                                                                                from the training
+                                                                                                structure file
+                                                                                                (disjoint from the
+                                                                                                training
+                                                                                                structures). 0: the
+                                                                                                validation
+                                                                                                structures are
+                                                                                                sampled separately
+                                                                                                (Nconf per system,
+                                                                                                from XDATCAR_val of
+                                                                                                the Supercell block
+                                                                                                if given, with
+                                                                                                val_data), e.g.
+                                                                                                val_ratio = 0.2 for
+                                                                                                a split of the
+                                                                                                training file.
+    val_weights = false                                                                       # if true, same
+                                                                                                weights are used for
+                                                                                                training and
+                                                                                                validation (wE, wk
+                                                                                                and the weights
+                                                                                                dataset of the
+                                                                                                validation data).
+    valeachiter = 1                                                                           # iteration interval
+                                                                                                for validation.
+    validate = false                                                                          # validate the model
+                                                                                                during the fit
+                                                                                                (usually set
+                                                                                                automatically).
+    printeachbatch = false                                                                    # profiler prints
+                                                                                                after each batch.
+    printeachiter = 1                                                                         # iteration interval
+                                                                                                for profiler prints.
+================================================================================
+

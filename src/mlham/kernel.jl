@@ -62,7 +62,11 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
     strcs = nothing
     bases = nothing
     GC.gc()
-    if get_init_mode(get_ml_init_params(conf)) != :file && data_points === nothing
+    if get_load_model(conf)
+        # Parameters and data points of a model file (load_model)
+        params, data_points = model_ml_parameters(conf)
+        weights = ones(Int, length(data_points))
+    elseif get_init_mode(get_ml_init_params(conf)) != :file && data_points === nothing
         Npoints_local = floor(Int64, Npoints / nranks)
         Ncluster_local = floor(Int64, Ncluster / nranks)
         #Ncluster_local = Ncluster
@@ -321,7 +325,7 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
     else
         weights = ones(Int, length(data_points))
     end
-    params, data_points = init_ml_params!(data_points, conf)
+    get_load_model(conf) || ((params, data_points) = init_ml_params!(data_points, conf))
     # mode = expand puts the data points of the old model in front of the new ones
     length(weights) < length(data_points) && (weights = vcat(ones(Int, length(data_points) - length(weights)), weights))
 
