@@ -15,13 +15,19 @@ struct DeviceContext{D, L}
     param_cache :: Dict{Int64, Tuple{Vector{Float64}, Any}}
 end
 
-function DeviceContext(device, models, strcs, bases, conf=get_empty_config(); soc=get_soc(conf))
-    # The host arrays of the structures are built in parallel, the transfers to the device one after another
-    hosts = tmap(eachindex(strcs)) do index
-        Nε = soc ? 2 * length(bases[index]) : length(bases[index])
-        host_linear_map(models, index, Nε, size(strcs[index].Rs, 2), soc=soc)
+function DeviceContext(device, models, strcs, bases, conf=get_empty_config(); soc=get_soc(conf), nbatch=get_nbatch(conf))
+    # The host arrays of the structures are built in parallel, the transfers to the device one after another.
+    # With nbatch > 1, the SimMats of the kernel models are only loaded for one batch of structures at a time.
+    batches = map(chunks(eachindex(strcs), n=nbatch)) do indices
+        nbatch > 1 && foreach(model -> model isa HamiltonianKernelPrecalced && load_simmats!(model, indices), models)
+        hosts = tmap(indices) do index
+            Nε = soc ? 2 * length(bases[index]) : length(bases[index])
+            host_linear_map(models, index, Nε, size(strcs[index].Rs, 2), soc=soc)
+        end
+        nbatch > 1 && foreach(model -> model isa HamiltonianKernelPrecalced && unload_simmats!(model, indices), models)
+        return [DeviceLinearMap(host, device) for host in hosts]
     end
-    maps = [DeviceLinearMap(host, device) for host in hosts]
+    maps = reduce(vcat, batches, init=DeviceLinearMap[])
     return DeviceContext(device, maps, get_neig(conf), get_eig_target(conf), get_eigsolver(conf),
         Dict{Tuple{Int64, UInt64}, Any}(), Dict{Int64, Tuple{Vector{Float64}, Any}}())
 end
@@ -63,6 +69,10 @@ function accumulate_hr!(hr, block::DeviceSparseBlock, p)
     launch_kernel!(csr_matvec_add_kernel!, hr, length(hr), block.rowptr, block.colval, block.nzval, p)
 end
 
+function accumulate_hr!(hr, block::DeviceConstantBlock, p)
+    launch_kernel!(constant_hr_kernel!, hr, length(block.rows), block.rows, block.vals)
+end
+
 function accumulate_hr!(hr, block::DeviceKernelBlock, p)
     launch_kernel!(gaussian_kernel_hr_kernel!, hr, length(block.rows), block.rows, block.X, block.D, p, block.γ)
 end
@@ -76,6 +86,8 @@ function parameter_gradient(block::DeviceSparseBlock, G)
     g = similar(G, Float64, block.nparams)
     launch_kernel!(csr_real_matvec_kernel!, g, block.nparams, block.t_rowptr, block.t_colval, block.t_nzval, G)
 end
+
+parameter_gradient(block::DeviceConstantBlock, G) = zeros(block.nparams)
 
 function parameter_gradient(block::DeviceKernelBlock, G)
     g = similar(G, Float64, block.nparams)
@@ -223,18 +235,39 @@ function get_device_param_gradient(ham, index, vs, dL_dE, phase)
     return DeviceParamGradient(grads)
 end
 
-function device_forward(ham, index, loss, data::EigData)
+"""
+    device_diagonalize(ham, index, ks)
+
+Build and diagonalize the Hamiltonians of structure `index` at the k-points `ks` on the device. Returns the eigenvalues
+(host), the eigenvectors (device) and the phase factors (device) that are needed for the gradient.
+"""
+function device_diagonalize(ham, index, ks)
     ctx = ham.device_ctx
-    Hk, phase = get_device_hamiltonian(ham, index, data.kp)
+    Hk, phase = get_device_hamiltonian(ham, index, ks)
     Neig = ham.sp_diag isa Sparse ? ctx.neig : Hk.Nε
     Es, vs = device_eigen(Hk, ham.sp_diag, Neig=Neig, target=ctx.target, method=ctx.method)
-    L_train = loss(Es, data)
-    return L_train, (Es, vs, phase)
+    return Es, vs, phase
 end
 
-function device_backward(ham, index, loss, data::EigData, cache)
+function device_forward(ham, index, data::EigData, l::Loss)
+    Es, vs, phase = device_diagonalize(ham, index, data.kp)
+    offset = calc_offset(l, data.Es, Es)
+    return (Es, vs, phase), offset
+end
+
+function device_forward(ham, index, loss, data::EigData)
+    Es, vs, phase = device_diagonalize(ham, index, data.kp)
+    L_train = loss(Es, data)
+    L_train_MAE = forward_MAE(loss, Es, data.Es)
+    L_train_BG = forward_BG(loss, Es, data.Es)
+    return L_train, (Es, vs, phase), L_train_MAE, L_train_BG
+end
+
+device_backward(ham, index, loss, data::EigData, cache) = device_backward(1.0, ham, index, loss, data, cache)
+
+function device_backward(L_train_weight, ham, index, loss, data::EigData, cache)
     Es, vs, phase = cache
-    dL_dE = backward(loss, Es, data)
+    dL_dE = backward(loss, Es, data) .* L_train_weight
     return get_device_param_gradient(ham, index, vs, dL_dE, phase)
 end
 
@@ -255,7 +288,11 @@ over the batch; other gradients (w.r.t. the real-space Hamiltonian) are passed o
 """
 model_gradient_input(dL_dHr, model_index) = dL_dHr
 function model_gradient_input(dL_dHr::AbstractVector{DeviceParamGradient}, model_index)
-    return RawModelGradient(sum(g -> g.grads[model_index], dL_dHr))
+    grad = copy(first(dL_dHr).grads[model_index])
+    for n in 2:length(dL_dHr)
+        grad .+= dL_dHr[n].grads[model_index]
+    end
+    return RawModelGradient(grad)
 end
 
 function get_model_gradient(model::TBModel, indices, reg, g::RawModelGradient; soc=false)

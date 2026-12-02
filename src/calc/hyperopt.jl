@@ -16,12 +16,15 @@ the result in `prof` (on rank 0) and `L_fit`.
 - `config_inds`: training and validation configuration indices of all candidates (from
   `get_config_inds_for_systems`); `nothing` samples them in the fit.
 
+- `metric`: objective of the hyperparameter optimization (`loss`, `mae` or `bg`, see `get_hyperopt_loss`).
+
 # Returns
-- `Float64`: the score of the candidate (on all ranks): the lowest validation loss of the fit if `validate = true`,
-  else the lowest training loss.
+- `Float64`: the score of the candidate (on all ranks): the lowest validation `metric` of the fit if `validate = true`,
+  else the lowest training `metric`; `Inf` if the fit crashed (the error is logged and the optimization continues).
 """
 function hyper_optimize(params, labels, tags, prof, L_fit, iter, comm, conf; config_inds=nothing, rank=0, nranks=1,
-                        verbosity=get_verbosity(conf), validate=get_validate(conf), valeachiter=get_valeachiter(conf))::Float64
+                        verbosity=get_verbosity(conf), validate=get_validate(conf), valeachiter=get_valeachiter(conf),
+                        metric=get_hyperopt_metric(conf))::Float64
     if rank == 0 && verbosity > 0; println("========================================"); end # coverage: ignore
 
     param_values = Float64[params[Symbol(label)] for label in labels]
@@ -36,14 +39,31 @@ function hyper_optimize(params, labels, tags, prof, L_fit, iter, comm, conf; con
     end
 
     begin_time = MPI.Wtime()
-    prof_opt = Hamster.run_calculation(Val{:optimization}(), comm, conf, rank=rank, nranks=nranks, write_output=false,
-                                       config_inds=config_inds)
+    # A crashing trial (e.g., unstable hyperparameters or running out of memory) is scored with Inf instead of aborting
+    # the whole hyperparameter optimization. An interrupt (Ctrl-C) still aborts.
+    prof_opt, failure = try
+        (Hamster.run_calculation(Val{:optimization}(), comm, conf, rank=rank, nranks=nranks, write_output=false,
+                                 config_inds=config_inds), nothing)
+    catch err
+        err isa InterruptException && rethrow()
+        (nothing, (err, catch_backtrace()))
+    end
     prof.timings[1, iter] = MPI.Wtime() - begin_time
 
-    L_train_min = minimum(prof_opt.L_train)
-    validated = prof_opt.L_val[1:valeachiter*(length(prof_opt.L_val) ÷ valeachiter)]
-    L_val_min = validate ? (isempty(validated) ? Inf : minimum(validated)) : 0.
-    score = MPI.bcast(validate ? L_val_min : L_train_min, comm, root=0)
+    # All ranks have to agree on whether the trial failed; only the first failing rank reports the error
+    Nranks = MPI.Comm_size(comm)
+    first_failed = MPI.Allreduce(isnothing(failure) ? Nranks : rank, min, comm)
+    if first_failed < Nranks
+        if rank == first_failed; @error "Hyperopt trial $iter crashed on rank $rank and is scored with Inf." exception=failure; end
+        L_train_min, L_val_min, score = Inf, Inf, Inf
+        GC.gc() # free the memory of the crashed run, e.g., after running out of memory
+    else
+        # The losses are only reduced onto rank 0, so the objective is evaluated there and shared with all ranks
+        L_train_min = get_hyperopt_loss(prof_opt, "loss", validate=false)
+        L_val_min = validate ? get_hyperopt_loss(prof_opt, "loss", validate=true, valeachiter=valeachiter) : 0.
+        score = MPI.bcast(rank == 0 ? get_hyperopt_loss(prof_opt, metric, validate=validate, valeachiter=valeachiter) : nothing, comm, root=0)
+        if rank == 0 && !isfinite(score); @warn "No $(validate ? "validation" : "training") $metric was recorded for this trial (check valeachiter and niter)."; end
+    end
     L_fit[iter] = L_train_min
     prof.L_val[iter] = L_val_min
     prof.L_train[1, iter] = score
@@ -54,7 +74,7 @@ function hyper_optimize(params, labels, tags, prof, L_fit, iter, comm, conf; con
             @printf("  Final training loss: %.6f\n", L_train_min)
             validate && @printf("  Final validation loss: %.6f\n", L_val_min)
         end
-        println("Candidate $iter / $(size(prof.L_train, 2)) | $(validate ? "Validation" : "Training") loss: $score | Time: $(prof.timings[1, iter]) s")
+        println("Candidate $iter / $(size(prof.L_train, 2)) | $(validate ? "Validation" : "Training") $metric: $score | Time: $(prof.timings[1, iter]) s")
         for (label, param_value) in zip(labels, param_values)
             println("   $label = $param_value")
         end
@@ -63,6 +83,29 @@ function hyper_optimize(params, labels, tags, prof, L_fit, iter, comm, conf; con
     end
     # COV_EXCL_STOP
     return score
+end
+
+"""
+    get_hyperopt_loss(prof, metric="loss"; validate=false, valeachiter=1) -> Float64
+
+The lowest value of the hyperparameter optimization objective `metric` in the `HamsterProfiler` `prof` of a fit: the
+loss function of the fit (`loss`), the mean absolute error of the eigenvalues (`mae`) or the band gap error (`bg`), of
+the validation set (only the iterations with a validation step, every `valeachiter`) if `validate`, else of the training
+set. Iterations without a value (zero, e.g. after early stopping, or NaN) are skipped; `Inf` if there is none.
+"""
+function get_hyperopt_loss(prof, metric="loss"; validate=false, valeachiter=1)::Float64
+    Ls = if metric == "loss"
+        validate ? prof.L_val : prof.L_train
+    elseif metric == "mae"
+        validate ? prof.L_val_MAE : prof.L_train_MAE
+    elseif metric == "bg"
+        validate ? prof.L_val_BG : prof.L_train_BG
+    else
+        error("Unknown HyperOpt metric $metric (loss, MAE or BG).")
+    end
+    validate && (Ls = Ls[1:valeachiter*(length(Ls) ÷ valeachiter)])
+    recorded = filter(L -> !iszero(L) && !isnan(L), vec(Ls))
+    return isempty(recorded) ? Inf : minimum(recorded)
 end
 
 """
@@ -224,7 +267,8 @@ It supports random search, grid search, and Tree-Parzen Estimator (TPE; Bayesian
 """
 function run_calculation(::Val{:hyper_optimization}, comm, conf; rank=0, nranks=1, verbosity=get_verbosity(conf), 
             params=get_hyperopt_params(conf), lowerbounds=get_hyperopt_lowerbounds(conf), upperbounds=get_hyperopt_upperbounds(conf),
-            stepsizes=get_hyperopt_stepsizes(conf), mode=get_hyperopt_mode(conf), Niter=get_hyperopt_niter(conf))
+            stepsizes=get_hyperopt_stepsizes(conf), mode=get_hyperopt_mode(conf), Niter=get_hyperopt_niter(conf),
+            log_modes=get_hyperopt_log_modes(conf), metric=get_hyperopt_metric(conf), validate=get_validate(conf))
 
     check_hyperopt_settings(params, lowerbounds, upperbounds, stepsizes, mode)
     tags = hyperopt_tag.(params)
@@ -243,8 +287,11 @@ function run_calculation(::Val{:hyper_optimization}, comm, conf; rank=0, nranks=
     config_inds = split_depends_on(tags) ? nothing :
                   get_config_inds_for_systems(get_systems(conf), comm, conf, rank=rank, write_output=true, optimize=true)
 
-    evaluate(param_dict, iter) = hyper_optimize(param_dict, params, tags, prof, L_fit, iter, comm, conf,
-                                                config_inds=config_inds, rank=rank, nranks=nranks, verbosity=verbosity)
+    # Parameters on a logarithmic scale (log_modes = log): the bounds and steps are decimal logarithms of the values
+    scale(label, value) = log_modes[findfirst(==(String(label)), params)] == "log" ? 10.0^value : value
+    evaluate(param_dict, iter) = hyper_optimize(Dict(k => scale(k, v) for (k, v) in param_dict), params, tags, prof, L_fit, iter,
+                                                comm, conf, config_inds=config_inds, rank=rank, nranks=nranks, verbosity=verbosity,
+                                                validate=validate, metric=metric)
     if mode == "tpe"
         space = Dict(Symbol(param)=>HP.QuantUniform(Symbol(param), l, u, δ) for (param, l, u, δ) in zip(params, lowerbounds, upperbounds, stepsizes))
         TreeParzen.Graph.checkspace(space)
@@ -268,10 +315,16 @@ function run_calculation(::Val{:hyper_optimization}, comm, conf; rank=0, nranks=
     if rank == 0 && verbosity > 0; println("========================================"); end
 
     Lmin, indmin = findmin(prof.L_train[1, :])
+    Nfailed = count(isinf, prof.L_train[1, :])
+    if rank == 0 && Nfailed > 0; @warn "$Nfailed of $Niter hyperopt trials failed and were scored with Inf."; end
     # COV_EXCL_START
     if rank == 0 && verbosity > 0
         println("Final status:")
-        println("  Minimal loss: $Lmin")
+        if isinf(Lmin)
+            println("  All trials failed.")
+        else
+            println("  Minimal $(validate ? "validation" : "training") $metric: $Lmin")
+        end
         for (index, param) in enumerate(params)
             println("   $param = $(prof.param_values[index, indmin])")
         end

@@ -8,6 +8,8 @@ A mutable struct representing a tight-binding model.
 - `parameter_labels::Vector`: A vector containing the label for each parameter.
 - `V::Vector{Float64}`: A vector containing the model's parameters.
 - `update::Bool`: A boolean flag indicating whether the model's parameters `V` should be updated during optimization or kept fixed.
+- `subdirs::Vector{String}`: Per structure, a directory with a `params.dat` whose parameters are used for the structure
+  instead of the parameters of the model (fixed parameters of a system, see `target_directory`), or `"missing"`.
 """
 mutable struct TBModel{G, P}
     hs :: G
@@ -15,7 +17,11 @@ mutable struct TBModel{G, P}
     param_labels :: Vector{P}
     params_per_strc :: Vector{Vector{Int64}}
     update :: Vector{Bool}
+    subdirs :: Vector{String}
 end
+
+TBModel(hs, params::Vector{Float64}, param_labels, params_per_strc::Vector{Vector{Int64}}, update::Vector{Bool}) =
+    TBModel(hs, params, param_labels, params_per_strc, update, fill("missing", length(hs)))
 
 """
     TBModel(strc::Structure, basis::Basis, conf=get_empty_config(); update_tb, initas)
@@ -40,6 +46,17 @@ function TBModel(strc::Structure, basis::Basis, conf=get_empty_config(); update_
     return model
 end
 
+"""
+    TBModel(h, basis, dir::String, conf=get_empty_config(); update_tb=get_update_tb(conf, nparams(basis)))
+
+TB model of a single structure with the geometry tensor `h` whose parameters are read from `dir/params.dat` (see
+`get_hr(::TBModel, mode, index)`).
+"""
+function TBModel(h, basis::Basis, dir::String, conf=get_empty_config(); update_tb=get_update_tb(conf, nparams(basis)))
+    Nparams = length(basis.parameters)
+    return TBModel(h, ones(Nparams), basis.parameters, [collect(1:Nparams)], update_tb, [dir])
+end
+
 function TBModel(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, conf=get_empty_config();
                 rank=0,
                 nranks=1,
@@ -47,9 +64,11 @@ function TBModel(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, conf=ge
                 filename = get_rllm_file(conf),
                 initas=get_init_params(conf),
                 label="",
-                write_summary=true)
-                
-    if get_load_rllm(conf) == false
+                write_summary=true,
+                rllm_type="train")
+
+    # The validation set uses the distance dependences of the training set (rllm_type = "val")
+    if get_load_rllm(conf) == false && rllm_type == "train"
         rllm_file = get_rllm_file(conf)
         if isfile(rllm_file) && rank == 0; rm(rllm_file); end
         precalc_rllm(bases, conf, rank=rank, nranks=nranks, comm=comm)
@@ -134,8 +153,46 @@ end
 get_hr(model::TBModel, V, mode; apply_soc=false) = get_hr(model.hs, V, mode, apply_soc=apply_soc)
 get_hr(model::TBModel, mode; apply_soc=false) = get_hr(model, model.params, mode, apply_soc=apply_soc)
 function get_hr(model::TBModel, mode, index::Int64; apply_soc=false)
-    params = get_params_for_strc(model, index)
-    return get_hr(model.hs[index], params, mode, apply_soc=apply_soc)
+    if model.subdirs[index] == "missing"
+        params = get_params_for_strc(model, index)
+        return get_hr(model.hs[index], params, mode, apply_soc=apply_soc)
+    else
+        # Fixed parameters of the structure from the params.dat of its directory
+        _, parameter_values, _, _, _ = read_params(joinpath(model.subdirs[index], "params.dat"))
+        return get_hr(model.hs[index], parameter_values, mode, apply_soc=apply_soc)
+    end
+end
+
+"""
+    TBModel(models::Vector{TBModel}, bases, comm, conf=get_empty_config(); rank=0, nranks=1, update_tb=get_update_tb(conf, nparams(bases[1])))
+
+Combine the single-structure TB models `models` (e.g. with fixed parameters from their directories) into one model with
+the parameters of all of them (gathered over the ranks of `comm`).
+"""
+function TBModel(models::Vector{TBModel}, bases::Vector{<:Basis}, comm, conf=get_empty_config();
+                rank=0,
+                nranks=1,
+                update_tb=get_update_tb(conf, nparams(bases[1])))
+    hs = [model.hs for model in models]
+    subdirs = [model.subdirs[1] for model in models]
+    param_labels_local = unique(Iterators.flatten([model.param_labels for model in models]))
+    param_labels = MPI.gather(param_labels_local, comm, root=0)
+    if rank == 0
+        param_labels = unique(Iterators.flatten(param_labels))
+        nparams = length(param_labels)
+    else
+        param_labels = Vector{ParameterLabel}()
+        nparams = 0
+    end
+    nparams = MPI.Bcast(nparams, 0, comm)
+    if rank ≠ 0
+        resize!(param_labels, nparams)
+    end
+    MPI.Bcast!(param_labels, comm, root=0)
+    MPI.Barrier(comm)
+    update_tb = all(update_tb) ? fill(true, nparams) : fill(false, nparams)
+    params_per_strc = [[findfirst(p->p==param, param_labels) for param in model.param_labels] for model in models]
+    return TBModel(hs, ones(nparams), param_labels, params_per_strc, update_tb, subdirs)
 end
 
 """
@@ -284,6 +341,20 @@ Retrieve the parameters associated with a `TBModel`.
 - The parameters stored in the `params` field of the given `TBModel` instance.
 """
 get_params(model::TBModel) = model.params
+get_params_labels(model::TBModel) = model.param_labels
+
+"""
+    set_params!(model::TBModel, other_params, other_param_labels)
+
+Set the parameters of `model` whose labels are in `other_param_labels` to the corresponding values of `other_params`.
+"""
+function set_params!(model::TBModel, other_params, other_param_labels)
+    for (v1, model_param) in enumerate(model.param_labels), (v2, other_param) in enumerate(other_param_labels)
+        if model_param == other_param
+            model.params[v1] = other_params[v2]
+        end
+    end
+end
 
 """
     write_params(model::TBModel, conf=get_empty_config())

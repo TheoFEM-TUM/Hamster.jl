@@ -56,8 +56,11 @@ end
 
     prof = Hamster.main(comm, conf, rank=rank)
     Es_dft = h5read(joinpath(path, "eigenval.h5"), "eigenvalues")
-    Es_tb = read_from_file("Es.dat")
-    inds = h5read("hamster_out.h5", "config_inds")
+    Es_tb = h5read("eval_eigenval.h5", "eigenvalues")
+    inds = h5read("eval_eigenval.h5", "config_inds")
+    @test sort(inds) == sort(h5read("hamster_out.h5", "config_inds"))
+    # The eigenvalues are also collected in Es.dat (along the last dimension, in the order of the configurations)
+    @test size(read_from_file("Es.dat"))[end] == length(inds)
     for (i, ind) in enumerate(inds)
         @test mean(abs.(Es_dft[:, :, ind] .- Es_tb[:, :, i])) < 0.3
 
@@ -81,7 +84,7 @@ end
         @test all([size(Cz[R]) == size(Hr[R]) for R in eachindex(Hr)])
     end
 
-    rm("hamster.out"); rm("hamster_out.h5"); rm("Es.dat"); rm("ham.h5")
+    rm("hamster.out"); rm("hamster_out.h5"); rm("Es.dat"); rm("ham.h5"); rm("eval_eigenval.h5")
 end
 @testset "Temporary folder of a run" begin
     path = joinpath(@__DIR__, "test_files")

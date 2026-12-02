@@ -44,3 +44,10 @@ function get_sp_diag(conf::Config)::Union{Sparse, Dense}
     end
 end
 @configtag sp_diag Bool false "sparse Hᵏ and sparse eigensolvers (only some eigenvalues, see eigsolver, neig and eig_target); not in fits." getter=:custom value=(conf -> get_sp_diag(conf) isa Sparse) default_doc="false (with skip_diag = true: same as sp_mode)" category="diagonalization" see_also=["eigsolver", "neig", "eig_target"]
+
+#     target_directory=missing
+#
+# The `target_directory` tag sets a directory with a subdirectory `DATA/<system>/LOPTICS` per system (universal mode) that
+# contains a `params.dat` with fixed TB parameters of the system. The TB matrix elements of these systems are then built
+# from their own parameters and are not fitted. By default (`missing`), all systems share the parameters of the model.
+@configtag target_directory String "missing" "directory with fixed TB parameters per system (DATA/<system>/LOPTICS/params.dat, universal mode); missing: all systems share the fitted parameters." category="model"

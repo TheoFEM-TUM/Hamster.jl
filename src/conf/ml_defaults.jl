@@ -16,9 +16,28 @@
 @configtag apply_distortion Bool false "whether distortions are considered in descriptor." "ML" category="descriptor"
 @configtag apply_distance_distortion Bool false "whether distortions (distance only) are considered in descriptor." "ML" category="descriptor"
 @configtag apply_orthogonality Bool false "enforce orthogonality of atomic orbitals of different l, m (r=0)" "ML" category="descriptor"
-@configtag sim_mat Bool false "precalc similarity matrix of ML descriptors." "ML" category="precomputed similarities" see_also=["sim_tol"]
+@configtag sim_mat Bool true "precalculate the similarity matrices of the ML descriptors to the data points of the same key (HamiltonianKernelPrecalced, entries below sim_tol dropped); false: the similarities to all data points are evaluated on the fly (HamiltonianKernel), which needs less memory but more time." "ML" category="precomputed similarities" see_also=["sim_tol", "key_dims"]
 @configtag sim_tol Float64 0.01 "cutoff tolerance for similarity matrix." "ML" category="precomputed similarities"
-@configtag key_dims Vector{Int64} Int64[] "Which descriptor dimensions to be used as descriptor keys. Only use discrete dimensions!" "ML" category="descriptor"
+@configtag key_dims Vector{Int64} [1, 2, 3] "descriptor dimensions that form the key of a descriptor (only discrete dimensions: 1 overlap type, 2 and 3 the atomic numbers); data points are sampled per key and only descriptors with the same key are compared. 0: no keys." "ML" getter=:custom value=(conf -> get_ml_key_dims(conf)) category="descriptor"
+
+"""
+    key_dims=1 2 3
+
+The `key_dims` tag sets the descriptor dimensions that form the key of a descriptor (1: overlap type of the orbital pair,
+2 and 3: atomic numbers). Only use discrete dimensions. `key_dims = 0` switches the keys off.
+"""
+function get_ml_key_dims(conf::Config)::Vector{Int64}
+    key_dims = conf("key_dims", "ML")
+    if key_dims == "default"
+        return Int64[1, 2, 3]
+    elseif key_dims == 0 || key_dims == "0"
+        return Int64[]
+    elseif key_dims isa Vector
+        return key_dims
+    else
+        return [Int64(key_dims)]
+    end
+end
 
 function decide_ml_update(conf::Config)::Bool
     if haskey(conf, "Optimizer") && haskey(conf, "ML")
@@ -27,3 +46,37 @@ function decide_ml_update(conf::Config)::Bool
         return false
     end
 end
+
+# ====================
+# Descriptor scales and data point sampling (per descriptor key)
+# ====================
+@configtag Z_scale Float64 1.0 "scaling factor of the atomic numbers in the descriptor." "ML" category="descriptor" see_also=["R_scale", "overlap_scale"]
+@configtag R_scale Float64 1.0 "scaling factor of the distance in the descriptor." "ML" category="descriptor"
+@configtag overlap_scale Float64 1.0 "scaling factor of the overlap type (orbital pair) in the descriptor." "ML" category="descriptor"
+@configtag sample_strat String "cluster" "strategy for sampling the data points: cluster (k-means per rank), single_rank (all descriptors on rank 0), cluster_single (per structure) or split (per descriptor key, the keys distributed over the ranks)." "ML" category="data points" values=["cluster", "single_rank", "cluster_single", "split"] see_also=["npoints", "ncluster", "key_dims"]
+@configtag kernel_strat String "Sampling" "clustering of the descriptors of a key before the data points are drawn: Sampling, Coreset, Lloyd, Elkan, Hamerly (k-means variants)." "ML" category="data points" values=["Sampling", "Sample", "Coreset", "Lloyd", "Elkan", "Hamerly"]
+@configtag sample_norm Bool false "standardize the descriptors (zero mean, unit variance per dimension) before clustering and sampling." "ML" category="data points"
+@configtag weight_factor Float64 -1.0 "exponent f of the weight N_strc^f of the descriptors of a structure with N_strc descriptors in the sampling (−1: every structure contributes equally)." "ML" category="data points"
+@configtag kernel_chunk_size Int64 50000 "number of descriptors per chunk in the evaluation of the kernel." "ML" category="data points"
+@configtag alpha Float64 0.5 "share of the variance of the descriptors of a key (vs. their number) that sets the number of clusters of the key (sample_strat = split)." "ML" category="data points" see_also=["nc_min", "nc_max", "n_ratio"]
+@configtag nc_min Float64 -1 "minimum number of clusters per descriptor key (≤ 0: none)." "ML" category="data points"
+@configtag nc_max Float64 -1 "maximum number of clusters per descriptor key (≤ 0: none)." "ML" category="data points"
+@configtag n_ratio Float64 0 "data points per cluster of a key; < 1: npoints / ncluster." "ML" category="data points"
+@configtag zero_params Bool false "set the ML parameters read from init_params to zero (keep only the data points)." "ML" category="parameters"
+
+"""
+    ML_DESCRIPTOR_DIM
+
+Number of entries of an ML descriptor vector: overlap type, the two atomic numbers, distance, the angle between the
+orbital axes, the two angles of the orbitals to the bond and the two environment entries.
+"""
+const ML_DESCRIPTOR_DIM = 9
+
+"""
+    get_dim_weights(conf) -> Vector{Float64}
+
+Weights of the 9 descriptor dimensions (overlap type, Z₁, Z₂, distance, φ, θ₁, θ₂ and the two environment entries) in
+the clustering of the data points.
+"""
+get_dim_weights(conf::Config)::Vector{Float64} = [get_ml_overlap_scale(conf), get_ml_Z_scale(conf), get_ml_Z_scale(conf), get_ml_R_scale(conf),
+    get_ml_strc_scale(conf), get_ml_strc_scale(conf), get_ml_strc_scale(conf), get_ml_env_scale(conf), get_ml_env_scale(conf)]

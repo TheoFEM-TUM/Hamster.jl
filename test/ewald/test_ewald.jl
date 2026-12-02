@@ -858,3 +858,53 @@ end
         end
     end
 end
+
+@testset "Ewald mean potentials in the parameter file (mean_params)" begin
+    conf = get_empty_config()
+    set_value!(conf, "orbitals", "Cs", "s")
+    set_value!(conf, "orbitals", "Pb", "s px py pz")
+    set_value!(conf, "orbitals", "Br", "px py pz")
+    set_value!(conf, "qeff", "Cs", 1)
+    set_value!(conf, "qeff", "Pb", 2)
+    set_value!(conf, "qeff", "Br", -1)
+    set_value!(conf, "poscar", joinpath(@__DIR__, "..", "model", "test_files/POSCAR_cspbbr3_distorted"))
+    set_value!(conf, "load_rllm", true)
+    set_value!(conf, "rllm_file", joinpath(@__DIR__, "..", "model", "test_files/rllm_cspbbr3.dat"))
+    set_value!(conf, "rcut", 5.5)
+    set_value!(conf, "verbosity", 0)
+    strc = Structure(conf)
+    basis = Basis(strc, conf)
+    tb_parameters, tb_values = read_params(joinpath(@__DIR__, "..", "model", "test_files/params.dat"))
+
+    cd(mktempdir()) do
+        model = EwaldOnsites([strc], [basis], comm, conf, write_summary=false)
+        elements = Hamster.number_to_element.(model.species)
+
+        # The means of the charge potentials are written to the header of every parameter file
+        write_params(tb_parameters, tb_values, [], [], conf, filename="params")
+        write_params(model, conf)
+        header = read_params("params.dat")[5]
+        @test all(parse(Float64, header["ewald_mean_$element"]) == m for (element, m) in zip(elements, model.charge_means))
+
+        # mean_params centers the potentials with the means of the file (e.g. of the training set)
+        shift = [0.1, 0.2, 0.3][1:length(elements)]
+        means(n) = [(element, m) for (element, m) in zip(elements[1:n], (model.charge_means .+ shift)[1:n])]
+        write_params(tb_parameters, tb_values, [], [], conf, filename="params",
+                     ewald_settings=merge(Hamster.ewald_settings(conf), (mean=means(length(elements)),)))
+        set_value!(conf, "mean_params", "Ewald", "params.dat")
+        shifted = EwaldOnsites([strc], [basis], comm, conf, write_summary=false)
+        @test shifted.charge_means ≈ model.charge_means .+ shift
+        for (i, type) in enumerate(model.types_per_strc[1])
+            @test shifted.potentials[1][i] ≈ model.potentials[1][i] - shift[findfirst(==(type), model.species)]
+        end
+
+        # Species missing in the file keep the mean over the current structures
+        write_params(tb_parameters, tb_values, [], [], conf, filename="params",
+                     ewald_settings=merge(Hamster.ewald_settings(conf), (mean=means(length(elements) - 1),)))
+        partial = @test_logs (:warn, r"No Ewald mean potential") EwaldOnsites([strc], [basis], comm, conf, write_summary=false)
+        @test partial.charge_means ≈ model.charge_means .+ [shift[1:end-1]; 0.0]
+
+        # Only with centering = global
+        @test_throws r"mean_params .* requires centering = global" EwaldOnsites([strc], [basis], comm, conf, centering="structure", write_summary=false)
+    end
+end

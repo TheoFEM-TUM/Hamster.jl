@@ -221,9 +221,9 @@ end
     conf = get_empty_config()
     set_value!(conf, "lr", "Optimizer", 0.1)
     optim = Hamster.GDOptimizer(0, 0, conf)
-    @test optim.loss.data_weights && !optim.val_loss.data_weights
+    @test optim.losses[1].data_weights && !optim.val_losses[1].data_weights
     set_value!(conf, "val_weights", "Optimizer", true)
-    @test Hamster.GDOptimizer(0, 0, conf).val_loss.data_weights
+    @test Hamster.GDOptimizer(0, 0, conf).val_losses[1].data_weights
 end
 
 @testset "Note on the weights of the eigenvalue data" begin
@@ -238,4 +238,86 @@ end
             @test occursin("validation data: not used (val_weights = false)", read("hamster.out", String))
         end
     end
+end
+
+@testset "ls_weight switches the eigenvalue error weighting" begin
+    Nε, Nk, N_VBM = 4, 5, 2
+    y, ŷ = rand(Nε, Nk), rand(Nε, Nk)
+    wE, wk = rand(Nε) .+ 0.5, ones(Nk)
+    weighted = Loss(copy(wE), copy(wk), 2, 0.0, false, 1.0, "individual", N_VBM, 0.0, 1.0)
+    unweighted = Loss(copy(wE), copy(wk), 2, 0.0, false, 1.0, "individual", N_VBM, 0.0, 1.0, ls_weight=false)
+    @test weighted.ls_weight && !unweighted.ls_weight
+
+    # Without ls_weight, the loss is the plain band/k-point weighted loss (gap_weight = 1)
+    Δy = y - ŷ
+    Δy = Δy .- Hamster.calc_offset(unweighted, ŷ, y)
+    @test Hamster.forward(unweighted, y, ŷ) ≈ wE' * (Δy .^ 2) * wk / (sum(wE) * sum(wk))
+    @test Hamster.backward(unweighted, y, ŷ) ≈ 2 .* Δy .* (wE * wk') ./ (sum(wE) * sum(wk))
+
+    # With ls_weight, each error is additionally weighted by its size relative to the mean error of its band
+    w = abs.(Δy) ./ vec(mean(abs.(Δy), dims=2))
+    @test Hamster.forward(weighted, y, ŷ) ≈ wE' * (Δy .^ 2 .* w) * wk / (sum(wE) * sum(wk))
+
+    # The config tags: ls_weight for the eigenvalues, system_ls_weight for the structures (both default to true)
+    conf = get_empty_config()
+    @test Hamster.get_ls_weight(conf) && Hamster.get_system_ls_weight(conf)
+    set_value!(conf, "ls_weight", "Optimizer", false)
+    @test !Hamster.get_ls_weight(conf) && Hamster.get_system_ls_weight(conf)
+    losses = Hamster.Losses([Nε], [Nk], Nε * Nk, [N_VBM], [0], [1], ["sys"], conf)
+    @test !losses[1].ls_weight
+end
+
+@testset "Per-structure losses with and without band edges (N_VBM)" begin
+    Nε, Nk = 6, 5
+    y, ŷ = rand(Nε, Nk), rand(Nε, Nk)
+    conf = get_empty_config()
+    set_value!(conf, "lr", "Optimizer", 0.1)
+
+    # Without N_VBM (0, e.g. data from an EIGENVAL file), the loss is the classic loss with the weights of the config,
+    # if the branch features (offsets, error weights) are switched off
+    for (key, value) in (("offset", false), ("ls_weight", false), ("system_ls_weight", false))
+        set_value!(conf, key, "Optimizer", value)
+    end
+    set_value!(conf, "wE", "Optimizer", "1 2 3 4 5 6")
+    loss = Hamster.Losses([Nε], [Nk], Nk, [0], [0], [1], ["sys"], conf, weights=true)[1]
+    classic = Loss(Nε, Nk, conf)
+    @test loss.wE == classic.wE && loss.wk == classic.wk
+    @test loss(y, ŷ) ≈ classic(y, ŷ)
+    @test Hamster.backward(loss, y, ŷ) ≈ Hamster.backward(classic, y, ŷ)
+    @test isnan(Hamster.forward_BG(loss, y, ŷ))
+    # Weights of the config that do not fit a structure are replaced by ones
+    @test Hamster.Losses([Nε + 1], [Nk], Nk, [0], [0], [1], ["sys"], conf, weights=true)[1].wE == ones(Nε + 1)
+    @test Hamster.Losses([Nε], [Nk], Nk, [0], [0], [1], ["sys"], conf, weights=false)[1].wE == ones(Nε)
+
+    # With N_VBM, automatic band weights (1 up to some bands above the gap, 0.1 above) and band edge weights
+    N_VBM = 3
+    conf = get_empty_config()
+    set_value!(conf, "lr", "Optimizer", 0.1)
+    edges = Hamster.Losses([Nε], [Nk], Nk, [N_VBM], [1], [1], ["sys"], conf)[1]
+    @test edges.N_VBM == N_VBM && Hamster.has_band_edges(edges, ŷ)
+    @test edges.wE[1] == 0.1                                                    # core band (N_core_min = 1)
+    @test edges.wE[N_VBM:N_VBM+1] == fill(Hamster.get_band_edge_weight(conf, edges.wE), 2)
+    @test edges.wE[end] == 0.1
+    @test edges.wk == 2 .* ones(Nk)
+    @test Hamster.forward_BG(edges, y, ŷ) ≥ 0
+    @test isfinite(edges(y, ŷ))
+    # The k-points of the band edges get weight 5 (automatic k-point weights)
+    @test sort(edges.wk)[end] == 5 && count(==(1), edges.wk) ≥ Nk - 2
+
+    # Data weights multiply the error weights also with band edges
+    data = Hamster.EigData(rand(3, Nk), ŷ, ones(Nε, Nk))
+    @test edges(y, data) ≈ edges(y, ŷ)
+    @test Hamster.without_data_weights(edges).data_weights == false && edges.data_weights
+end
+
+@testset "Error weights without errors" begin
+    # A band without error gets weight zero (no NaN from 0 / 0), so a perfect fit has zero loss and gradient
+    loss = Loss(ones(3), ones(4), 2)
+    loss.ls_weight = true
+    y = rand(3, 4)
+    @test loss(y, y) == 0
+    @test all(iszero, Hamster.backward(loss, y, y))
+    @test Hamster.structure_weights([0.0, 0.0], [1.0, 2.0], 0.0, 3.0, true) == [1.0, 2.0]
+    @test Hamster.structure_weights([1.0, 3.0], [1.0, 1.0], 4.0, 2.0, true) ≈ [0.5, 1.5]
+    @test Hamster.structure_weights([1.0, 3.0], [1.0, 1.0], 4.0, 2.0, false) == [1.0, 1.0]
 end

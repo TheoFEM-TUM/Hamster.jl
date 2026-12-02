@@ -11,7 +11,7 @@ struct EffectiveHamiltonian{T, S1, S2, IT, DC}
     device_ctx :: DC
 end
 
-function EffectiveHamiltonian(strcs, bases, comm, conf=get_empty_conf(); 
+function EffectiveHamiltonian(strcs, bases, comm, conf=get_empty_config(); 
                               tb_model=get_tb_model(conf), 
                               ml_model=get_ml_model(conf),
                               ewald=get_ewald(conf), 
@@ -28,7 +28,10 @@ function EffectiveHamiltonian(strcs, bases, comm, conf=get_empty_conf();
                               label="",
                               write_summary=true,
                               training=false,
-                              sparse_iterators=true)
+                              sparse_iterators=true,
+                              subdirs=nothing,
+                              rllm_type="train",
+                              simmat_prefix="simmat_train")
 
     if isempty(strcs) && isempty(bases)
         return EffectiveHamiltonian(0, Nothing[], String[], Dense(), Dense(), 1e-10, Tuple{Int64, Int64, Int64}[], false, [zeros(3, 1)], nothing)
@@ -51,7 +54,15 @@ function EffectiveHamiltonian(strcs, bases, comm, conf=get_empty_conf();
     if tb_model
         if rank == 0 && verbosity > 1; println("   Getting TB model..."); end
         begin_time = MPI.Wtime()
-        models = (models..., TBModel(strcs, bases, comm, conf, rank=rank, nranks=nranks, label=label, write_summary=write_summary))
+        if isnothing(subdirs) || all(==("missing"), subdirs)
+            models = (models..., TBModel(strcs, bases, comm, conf, rank=rank, nranks=nranks, label=label, write_summary=write_summary,
+                                         rllm_type=rllm_type))
+        else
+            # Systems with their own parameters (params.dat in their directory, see target_directory)
+            hs = get_geometry_tensors(strcs, bases, subdirs, conf, comm=comm, rank=rank, nranks=nranks)
+            tb_models = TBModel[TBModel(h, basis, dir, conf) for (basis, h, dir) in zip(bases, hs, subdirs)]
+            models = (models..., TBModel(tb_models, bases, comm, conf, rank=rank, nranks=nranks))
+        end
         tb_time = MPI.Wtime() - begin_time
         if rank == 0 && verbosity > 1; println("    TB time: $tb_time s"); end
     end
@@ -59,8 +70,8 @@ function EffectiveHamiltonian(strcs, bases, comm, conf=get_empty_conf();
         if rank == 0 && verbosity > 1; println("   Getting ML model..."); end
         begin_time = MPI.Wtime()
         isnothing(ml_data_points) && apply_ml_settings!(conf)
-        kernel = HamiltonianKernel(strcs, bases, models[1], comm, conf, rank=rank, nranks=nranks, data_points=ml_data_points,
-                                   label=label, write_summary=write_summary)
+        kernel = HamiltonianKernel(strcs, bases, models[1], comm, conf, ml_data_points, rank=rank, nranks=nranks,
+                                   simmat_prefix=simmat_prefix, label=label, write_summary=write_summary)
         models = (models..., kernel)
         ml_time = MPI.Wtime() - begin_time
         if rank == 0 && verbosity > 1; println("    ML time: $ml_time s"); end

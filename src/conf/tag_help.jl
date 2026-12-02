@@ -20,6 +20,8 @@ const CONFIG_BLOCKS = [
      ["model", "electrostatics"]),
     ("DOS", "DOS, PDOS, COHP and JDOS post-processing of a standard run (switched on by the dos tag in Options).",
      ["quantities", "method", "energy grid and broadening", "electrons", "JDOS", "output"]),
+    ("Unfold", "Band unfolding of the supercells of a standard run onto a primitive cell (switched on by the block).",
+     ["structure", "method", "energy grid", "output"]),
     ("atom", "Settings per atom species, in blocks `begin atom <element>` (e.g. `begin atom Pb`).",
      ["basis", "electrostatics"]),
 ]

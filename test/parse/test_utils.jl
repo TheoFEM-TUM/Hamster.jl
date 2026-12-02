@@ -94,27 +94,37 @@ end
     @test out == "\nWelcome to\n===========================================================================\n||   _   _                             _                         _   _   ||\n||  | | | |   __ _   _ __ ___    ___  | |_    ___   _ __        (_) | |  ||\n||  | |_| |  / _` | | '_ ` _ \\  / __| | __|  / _ \\ | '__|       | | | |  ||\n||  |  _  | | (_| | | | | | | | \\__ \\ | |_  |  __/ | |     _    | | | |  ||\n||  |_| |_|  \\__,_| |_| |_| |_| |___/  \\__|  \\___| |_|    (_)  _/ | |_|  ||\n||                                                            |__/       ||\n===========================================================================\nHamiltonian-learning\n    Approach for Multiscale Simulations \n        using a Transferable and Efficient Representation.\n\n\n"
 end
 
-@testset "Collapse output files" begin
-    path = joinpath(@__DIR__, "test_files")
-    Es2_1 = rand(2, 2)
-    Es2_2 = rand(2, 2)
-    write_to_file(Es2_1, joinpath(path, "Es21")); write_to_file(Es2_2, joinpath(path, "Es22"))
-    Hamster.collapse_files_with("Es2", location=path)
-    @test isfile("Es2.dat")
-    Es2 = read_from_file("Es2.dat")
-    @test Es2[:, :, 1] == Es2_1
-    @test Es2[:, :, 2] == Es2_2
-    rm("Es2.dat"); rm(joinpath(path, "Es21.dat")); rm(joinpath(path, "Es22.dat"))
+@testset "Eigen output file" begin
+    mktempdir() do dir
+        file = joinpath(dir, "eval_eigenval.h5")
 
-    Es3_1 = rand(2, 2, 2)
-    Es3_2 = rand(2, 2, 2)
-    write_to_file(Es3_1, joinpath(path, "Es31")); write_to_file(Es3_2, joinpath(path, "Es32"))
-    Hamster.collapse_files_with("Es3", location=path)
-    @test isfile("Es3.dat")
-    Es3 = read_from_file("Es3.dat")
-    @test Es3[:, :, :, 1] == Es3_1
-    @test Es3[:, :, :, 2] == Es3_2
-    rm("Es3.dat"); rm(joinpath(path, "Es31.dat")); rm(joinpath(path, "Es32.dat"))
+        # Test 1: Named systems, configurations are appended in the order they are written
+        Es_A7, Es_A2, Es_B1 = rand(2, 3), rand(2, 3), rand(4, 3)
+        vs_A7, vs_A2, vs_B1 = rand(ComplexF64, 2, 2, 3), rand(ComplexF64, 2, 2, 3), rand(ComplexF64, 4, 4, 3)
+        Hamster.append_eigen_output(Es_A7, vs_A7, "Cs_A", 7, filename=file, save_vecs=true)
+        Hamster.append_eigen_output(Es_B1, vs_B1, "B", 1, filename=file, save_vecs=true)
+        Hamster.append_eigen_output(Es_A2, vs_A2, "Cs_A", 2, filename=file, save_vecs=true)
+        h5open(file, "r") do f
+            @test sort(keys(f)) == ["B", "Cs_A"]
+            @test read(f["Cs_A/config_inds"]) == [7, 2]
+            @test read(f["Cs_A/eigenvalues"]) == cat(Es_A7, Es_A2, dims=3)
+            @test read(f["Cs_A/eigenvectors"]) == cat(vs_A7, vs_A2, dims=4)
+            @test read(f["B/config_inds"]) == [1]
+            @test read(f["B/eigenvalues"]) == reshape(Es_B1, 4, 3, 1)
+            @test read(f["B/eigenvectors"]) == reshape(vs_B1, 4, 4, 3, 1)
+        end
+        rm(file)
+
+        # Test 2: Unnamed system is written to the file root, eigenvectors only if save_vecs
+        Es_3, Es_5 = rand(2, 3), rand(2, 3)
+        Hamster.append_eigen_output(Es_3, zeros(ComplexF64, 1, 1, 1), "", 3, filename=file)
+        Hamster.append_eigen_output(Es_5, zeros(ComplexF64, 1, 1, 1), "", 5, filename=file)
+        h5open(file, "r") do f
+            @test sort(keys(f)) == ["config_inds", "eigenvalues"]
+            @test read(f["config_inds"]) == [3, 5]
+            @test read(f["eigenvalues"]) == cat(Es_3, Es_5, dims=3)
+        end
+    end
 end
 
 @testset "parse_lines_as_array tests" begin
