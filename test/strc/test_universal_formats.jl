@@ -54,7 +54,8 @@ end
         @test lattice_c ≈ lattice_p[:, :, 1] && size(lattice_p, 3) == size(configs_p, 3)
         @test configs_p[:, :, 2:end] ≈ configs_c
 
-        # The number of configurations caps Nconf in both layouts
+        # The number of configurations caps Nconf in both layouts (universal fits need HDF5 data, not read here)
+        set_value!(conf_p, "train_data", "Optimizer", joinpath(dir, "data.h5"))
         set_value!(conf_p, "Nconf", "Supercell", 50); set_value!(conf_p, "Nconf_max", "Supercell", 50)
         train_inds, _ = Hamster.get_config_inds_for_systems(["CsBaBr_3", "CsBaCl_3"], comm, conf_p)
         @test all(length(train_inds[system]) == 11 for system in ("CsBaBr_3", "CsBaCl_3"))
@@ -136,10 +137,10 @@ end
             f["train_config_inds"] = [1, 4]
             f["A/train_config_inds"] = [2, 3]
         end
-        @test Hamster.read_config_inds("A", inds_file, "train_config_inds") == [2, 3]
-        @test Hamster.read_config_inds("B", inds_file, "train_config_inds") == [1, 4]
-        @test Hamster.read_config_inds("", inds_file, "train_config_inds") == [1, 4]
-        @test Hamster.read_config_inds("B", inds_file, "val_config_inds", missing_ok=true) == Int64[]
-        @test_throws r"no configuration indices B/val_config_inds" Hamster.read_config_inds("B", inds_file, "val_config_inds")
+        @test Hamster.read_config_inds(inds_file, "config_inds", "train_config_inds", system="A") == [2, 3]
+        @test Hamster.read_config_inds(inds_file, "config_inds", "train_config_inds", system="B") == [1, 4]
+        @test Hamster.read_config_inds(inds_file, "config_inds", "train_config_inds") == [1, 4]
+        @test Hamster.read_config_inds(inds_file, "val_config_inds", "val_config_inds", system="B", missing_ok=true) == Int64[]
+        @test_throws r"no dataset val_config_inds \(and no dataset B/val_config_inds\)" Hamster.read_config_inds(inds_file, "val_config_inds", "val_config_inds", system="B")
     end
 end

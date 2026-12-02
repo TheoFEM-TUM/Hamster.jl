@@ -376,6 +376,9 @@ end
     set_value!(conf, "val_config_inds", "Supercell", inds_file)
     set_value!(conf, "train_mode", "Optimizer", "universal")
     set_value!(conf, "val_mode", "Optimizer", "universal")
+    for tag in ("train_data", "val_data")                   # universal fits need HDF5 data (not read here)
+        set_value!(conf, tag, "Optimizer", joinpath(dirname(inds_file), "data.h5"))
+    end
     @test Hamster.separate_val_structures(conf) && Hamster.get_validate(conf)
     val_inds = cd(mktempdir()) do
         inds = Hamster.separate_val_config_inds(conf, MPI.COMM_WORLD, write_output=true)
