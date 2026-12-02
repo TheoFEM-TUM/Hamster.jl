@@ -98,6 +98,11 @@ end
     Xout = Hamster.sample_structure_descriptors(X, Ncluster=num_cluster, Npoints=num_points)
     @test length(Xout) == num_points
     @test length(Xout[1]) == 9
+    # The sampling is deterministic and leaves the random numbers of the caller unchanged (seed tag)
+    Hamster.Random.seed!(7); r_ref = rand(3)
+    Hamster.Random.seed!(7); Xout_2 = Hamster.sample_structure_descriptors(X, Ncluster=num_cluster, Npoints=num_points)
+    @test rand(3) == r_ref
+    @test Xout_2 == Xout
 
     # Test 5: test orthogonality
     # Different atoms → always false

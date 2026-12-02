@@ -503,6 +503,8 @@ end
 
 function sample_structure_descriptors(descriptors_w; Ncluster=1, Npoints=1, alpha=0.5, ml_sampling="random", dim_weights=nothing, kernel_strat = "Sampling", sample_norm = false)
     #d × n
+    # Deterministic sampling (seed 1234) that leaves the random numbers of the caller unchanged (seed tag)
+    rng_state = copy(Random.default_rng())
     Random.seed!(1234)
     weights = descriptors_w[end, :]
     unique_descriptors = descriptors_w[1:end-1, :]
@@ -619,11 +621,13 @@ function sample_structure_descriptors(descriptors_w; Ncluster=1, Npoints=1, alph
         selected_indices = unique(selected_indices)
     end
     selected_indices = Npoints >= Np ? collect(1:Np) : selected_indices
-    Random.seed!()
+    copy!(Random.default_rng(), rng_state)
     return SVector{size(unique_descriptors, 1), Float64}[SVector{size(unique_descriptors, 1)}(unique_descriptors[:, index]) for index in selected_indices]
 end
 
 function sample_structure_descriptors_random(descriptors; Npoints=1)
+    # Deterministic sampling (seed 1234) that leaves the random numbers of the caller unchanged (seed tag)
+    rng_state = copy(Random.default_rng())
     Random.seed!(1234)
 
     total_points = size(descriptors, 2)
@@ -631,7 +635,7 @@ function sample_structure_descriptors_random(descriptors; Npoints=1)
 
     selected_indices = sample(1:total_points, Npoints; replace=false)
 
-    Random.seed!()
+    copy!(Random.default_rng(), rng_state)
 
     return SVector{size(descriptors, 1), Float64}[
         SVector{size(descriptors, 1)}(descriptors[:, i]) 
