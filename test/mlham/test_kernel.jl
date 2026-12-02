@@ -143,7 +143,7 @@ end
                              ("key_dims", "1 3"))
             set_value!(fitted, key, "ML", value)
         end
-        kernel = HamiltonianKernel([1.0, 2.0], [SVector(0.1, 0.2), SVector(0.3, 0.4)], 0.2, [], false)
+        kernel = HamiltonianKernel([1.0, 2.0], [SVector{9}(fill(0.1, 9)), SVector{9}(fill(0.3, 9))], 0.2, [], false)
         write_params(kernel, fitted, filename=file)
         header = Hamster.read_ml_header(file)
         @test Set(keys(header)) == Set(lowercase.(Hamster.ML_HEADER_TAGS))
@@ -166,7 +166,7 @@ end
 
         # Files with the header of earlier versions keep the defaults for the missing settings
         write(file * "_old.dat", "begin unknown\n  rcut = 5.5\n  sim_params = 0.2\n  env_scale = 1.0\n" *
-                                 "  apply_distortion = false\n  apply_orthogonality = false\nend\n\n1.0 0.1 0.2\n")
+                                 "  apply_distortion = false\n  apply_orthogonality = false\nend\n\n1.0 " * join(fill("0.1", 9), " ") * "\n")
         old = get_empty_config()
         set_value!(old, "init_params", "ML", file * "_old.dat")
         Hamster.apply_ml_settings!(old)
