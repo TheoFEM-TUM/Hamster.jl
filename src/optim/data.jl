@@ -133,6 +133,18 @@ function get_neig_and_nk(data::AbstractVector, comm=nothing)
     return length(shapes) == 1 ? shapes[1] : (0, 0)
 end
 
+"""
+    get_neig_and_nk_per_structure(data) -> (Nε_all, Nk_all)
+
+The number of eigenvalues (bands) and k-points of every structure of the eigenvalue data `data` (vectors; empty for
+Hamiltonian data).
+"""
+function get_neig_and_nk_per_structure(data::AbstractVector)
+    Nε_all = Int64[d isa EigData ? size(d.Es, 1) : 0 for d in data]
+    Nk_all = Int64[d isa EigData ? size(d.kp, 2) : 0 for d in data]
+    return Nε_all, Nk_all
+end
+
 function get_band_indices(bandmin, Nε, bandinclude, bandmultiplicity; mode="pc")
     band_factor = mode == "pc" ? 1 : bandmultiplicity
     included = reduce(
@@ -194,7 +206,8 @@ function read_eigenvalue_data_from_path(path, inds, band_indices, Nε; system=""
             if kp isa Matrix{Float64}
                 return [EigData(kp, Es[band_indices, :, n], w(n)) for n in inds_]
             elseif kp isa Array{Float64, 3}
-                return [EigData(kp[:, :, n], Es[band_indices, :, n], w(n)) for n in inds_]
+                # One set of k-points (3 × Nk × 1) for all structures, or one per structure
+                return [EigData(kp[:, :, size(kp, 3) > 1 ? n : 1], Es[band_indices, :, n], w(n)) for n in inds_]
             end
         end
     else

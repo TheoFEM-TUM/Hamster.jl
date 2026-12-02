@@ -17,6 +17,18 @@ end
 SparseTerms(T, nparams) = SparseTerms(NTuple{3, Int64}[], Int64[], T[], nparams)
 
 """
+    ConstantTerms(keys, vals, nparams)
+
+Host representation of a model contribution `Hr[R][i, j] += vals[n]` with `keys[n] = (R, i, j)` that does not depend on
+the parameters of the model (e.g., a TB model whose parameters for a structure are read from the `params.dat` of its subdirectory).
+"""
+struct ConstantTerms{T}
+    keys :: Vector{NTuple{3, Int64}}
+    vals :: Vector{T}
+    nparams :: Int64
+end
+
+"""
     GaussianKernelTerms(keys, X, D, σ)
 
 Host representation of the Gaussian kernel model `Hr[R][i, j] = Σ_n params[n] * exp(-|X[:, t] - D[:, n]|² / 2σ²)` with `keys[t] = (R, i, j)`.
@@ -44,11 +56,24 @@ end
 """
     linear_terms(model, index; soc=false)
 
-Return the linear terms (`SparseTerms` or `GaussianKernelTerms`) of `model` for the structure `index`, such that the sum of
+Return the linear terms (`SparseTerms`, `ConstantTerms` or `GaussianKernelTerms`) of `model` for the structure `index`, such that the sum of
 all terms reproduces `get_hr(model, mode, index, apply_soc=soc)`.
 """
 function linear_terms(model::TBModel, index; soc=false)
     h = model.hs[index]
+    if model.subdirs[index] ≠ "missing"
+        # The parameters of this structure are fixed and read from file (see `get_hr(::TBModel, mode, index)`)
+        _, parameter_values, _, _, _ = read_params(joinpath(model.subdirs[index], "params.dat"))
+        keys = NTuple{3, Int64}[]; vals = Float64[]
+        for R in axes(h, 2), v in axes(h, 1)
+            for (i, j, val) in zip(findnz(h[v, R])...)
+                for key in spin_keys(R, i, j, soc)
+                    push!(keys, key); push!(vals, val * parameter_values[v])
+                end
+            end
+        end
+        return ConstantTerms(keys, vals, length(model.params))
+    end
     global_params = model.params_per_strc[index]
     terms = SparseTerms(Float64, length(model.params))
     for R in axes(h, 2), v in axes(h, 1)
@@ -80,16 +105,12 @@ function linear_terms(kernel::HamiltonianKernel, index; soc=false)
 end
 
 function linear_terms(kernel::HamiltonianKernelPrecalced, index; soc=false)
-    desc_vec = kernel.sm.feature_vec[index]
-    key_ranges = kernel.kp.key_ranges
     terms = SparseTerms(Float64, length(kernel.params))
-    for R in eachindex(desc_vec)
-        features, nnz_ham = desc_vec[R]
-        for m in 1:nnz_ham
-            feature, (i, j, key) = features[m]
-            param_range = key_ranges[key]
-            for (n, val) in zip(findnz(feature)...)
-                push_term!(terms, R, i, j, param_range[n], val, soc=soc)
+    for (R, block) in enumerate(kernel.sms[index].blocks)
+        for m in 1:nentries(block)
+            i, j = Int(block.is[m]), Int(block.js[m])
+            for q in block.ptr[m]:block.ptr[m+1]-1
+                push_term!(terms, R, i, j, Int(block.idx[q]), Float64(block.val[q]), soc=soc)
             end
         end
     end
@@ -154,6 +175,18 @@ struct DeviceSparseBlock{IV, V}
     t_rowptr :: IV
     t_colval :: IV
     t_nzval :: V
+end
+
+"""
+    DeviceConstantBlock
+
+Device representation of `ConstantTerms` of model `model_index`: `hr[rows[t]] += vals[t]`.
+"""
+struct DeviceConstantBlock{IV, V}
+    model_index :: Int64
+    nparams :: Int64
+    rows :: IV
+    vals :: V
 end
 
 """
@@ -232,9 +265,13 @@ function host_linear_map(models, index, Nε, NR; soc=false)
             A = sparse(rows, terms.cols, terms.vals, Nent, terms.nparams)
             At = copy(transpose(A))          # no duplicate (entry, parameter) pairs, so this equals sparse(cols, rows, vals)
             (m=m, nparams=terms.nparams, A=A, At=At)
-        else
+        elseif terms isa GaussianKernelTerms
             allunique(rows) || error("Kernel model contains duplicate matrix elements.")
             (m=m, nparams=size(terms.D, 2), rows=rows, X=terms.X, D=terms.D, γ=1 / (2 * terms.σ^2))
+        else
+            # Sum the contributions to the same entry, such that every entry is written by one work item
+            v = sparsevec(rows, terms.vals, Nent)
+            (m=m, nparams=terms.nparams, rows=v.nzind, vals=v.nzval)
         end
     end
 
@@ -282,8 +319,10 @@ function DeviceLinearMap(host::NamedTuple, device)
             # The CSC arrays of At (A) are the CSR arrays of A (At)
             DeviceSparseBlock(b.m, b.nparams, dev(b.At.colptr), dev(b.At.rowval), to_device(device, T.(b.At.nzval)),
                 dev(b.A.colptr), dev(b.A.rowval), to_device(device, T.(b.A.nzval)))
-        else
+        elseif haskey(b, :X)
             DeviceKernelBlock(b.m, b.nparams, dev(b.rows), to_device(device, b.X), to_device(device, b.D), b.γ)
+        else
+            DeviceConstantBlock(b.m, b.nparams, dev(b.rows), to_device(device, ComplexF64.(b.vals)))
         end
     end
     return DeviceLinearMap(host.Nε, host.NR, dev(host.I), dev(host.J), dev(host.Ridx), blocks, dev(host.hk_rowptr),

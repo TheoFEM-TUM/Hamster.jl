@@ -92,6 +92,13 @@ Pages = ["out/dos.jl"]
 Filter = x -> !(x in [Hamster.compute_dos, Hamster.orbital_labels, Hamster.DOSSettings])
 ```
 
+# Band unfolding
+
+```@autodocs
+Modules = [Hamster]
+Pages = ["out/unfold.jl"]
+```
+
 # Device (GPU)
 
 ```@autodocs

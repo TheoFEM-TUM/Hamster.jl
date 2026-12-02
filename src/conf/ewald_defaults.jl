@@ -46,3 +46,11 @@ end
 @configtag centering String "default" "species means subtracted from the potentials: global (the mean of each species over all structures of a run) or structure (the means of each structure, so that the onsite corrections of a structure do not depend on the other structures and a potential offset that differs between structures, e.g. of the slab or cluster terms, drops out)." "Ewald" category="electrostatics" getter=:custom default_doc="structure if slab_axis > 0 or cluster, else global" see_also=["slab_axis", "cluster"]
 @configtag site_rcut Float64 2.0 "search radius (Å) for the bonded neighbour of the site-dependent charges qeff_<element> of the atom blocks; at most rcut of the Options block." "Ewald" category="electrostatics" see_also=["qeff"]
 @configtag check_params Bool true "take method, rcut, alpha and qeff from the header of the parameter file if they are not set, stop if they differ (false: use the config)." "Ewald" category="model"
+#     mean_params=default
+#
+# The `mean_params` tag in the `Ewald` block sets a parameter file with the per-species mean potentials of the charges
+# (`ewald_mean_<element>` header lines, written with every fit), e.g. the `params.dat` of a fit. The site potentials are
+# then centered with these means (`centering = global`), such that the Ewald onsites of a structure do not depend on which
+# other structures are in the run (e.g. use the training means for validation or standard runs). By default, the means are
+# computed over all structures of the run.
+@configtag mean_params String "default" "parameter file with the species means of the charge potentials (ewald_mean_<element> header lines, written with every fit), e.g. params.dat of the training run: centers the potentials with these means (centering = global) so that the onsites do not depend on the other structures of the run; default: the means over the structures of the run." "Ewald" category="electrostatics" default_doc="none: the means over the structures of the run" see_also=["centering", "init_params"]

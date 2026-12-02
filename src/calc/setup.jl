@@ -39,14 +39,15 @@ end
 
 Load the local structures (`local_inds`: configuration indices per system), build their bases and the
 `EffectiveHamiltonian`; further keyword arguments are passed to `EffectiveHamiltonian`. With `reindex = true`,
-`local_inds` of a system with fewer structures than requested is reset to `1:n`.
+`local_inds` of a system with fewer structures than requested is reset to `1:n`. With `is_val = true`, the structures
+are read from the validation structure file (`xdatcar_val`) if there is one.
 """
 function build_hamiltonian(conf, comm, local_inds; mode, Rs=zeros(3, 1), reindex=false, rank=0, nranks=1,
-                           verbosity=get_verbosity(conf), kwargs...)
+                           verbosity=get_verbosity(conf), is_val=false, kwargs...)
     if rank == 0 && verbosity > 1; println("Getting structures..."); end
     begin_time = MPI.Wtime()
     strcs = mapreduce(vcat, local_inds, init=Structure[]) do (system, inds)
-        system_strcs = get_structures(conf, config_indices=inds, Rs=Rs, mode=mode, system=system)
+        system_strcs = get_structures(conf, config_indices=inds, Rs=Rs, mode=mode, system=system, is_val=is_val)
         if reindex && length(system_strcs) < length(inds)
             local_inds[system] = collect(1:length(system_strcs))
         end

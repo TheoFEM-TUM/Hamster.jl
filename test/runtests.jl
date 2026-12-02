@@ -15,6 +15,7 @@ if test_all || test_only == "Parse"
         include("parse/test_utils.jl")
         include("parse/test_poscar.jl")
         include("parse/test_xdatcar_eigenval.jl")
+        include("parse/test_kpoints.jl")
         include("parse/test_wannier90.jl")
         include("parse/test_commandline.jl")
         include("parse/test_executable.jl")
@@ -39,7 +40,9 @@ if test_all || test_only == "Structure"
         include("strc/test_sk_transform.jl")
         include("strc//test_structure.jl")
         include("strc/test_methods.jl")
+        include("strc/test_nn_cutoffs.jl")
         include("strc/test_supercell.jl")
+        include("strc/test_universal_formats.jl")
         include("strc/test_nn_cutoffs.jl")
     end
 end
@@ -114,6 +117,7 @@ end
 if test_all || test_only == "out"
     @testset "out" begin
         include("out/test_model_summary.jl")
+        include("out/test_unfold.jl")
     end
 end
 

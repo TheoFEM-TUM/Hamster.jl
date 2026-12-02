@@ -162,6 +162,16 @@ The grid cells of the unit cell in `n` chunks.
 """
 grid_cell_chunks(point_grid::PointGrid; n=4 * Threads.nthreads()) = chunks(collect(point_grid.dict0), n=max(1, min(n, length(point_grid.dict0))))
 
+
+function group_by_R(points, NR)
+    grouped = [Tuple{Int,Int}[] for _ in 1:NR]
+
+    for (i, j, R) in points
+        push!(grouped[R], (i, j))
+    end
+
+    return grouped
+end
 """
     iterate_nn_grid_points(grid_point, point_grid::PointGrid)
 

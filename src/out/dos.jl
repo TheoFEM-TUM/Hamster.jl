@@ -294,9 +294,10 @@ end
 `Y = H X` for a Hermitian sparse matrix `H` and the vectors stored as the columns of `transpose(X)`, i.e., `X` is
 Nvec × Nε, so that the entries of all vectors for one orbital are contiguous. Since `H = Hᴴ`, column `j` of `H` gives
 the entries `j` of the products, so the columns are distributed over the threads without write conflicts, and `H` is
-read once for all vectors.
+read once for all vectors. The threads are distributed as in all loops over k-points (`threads_per_kpoint`); `ntasks`
+is accepted for compatibility and not used.
 """
-function hermitian_mul!(Y, H::SparseMatrixCSC, X)
+function hermitian_mul!(Y, H::SparseMatrixCSC, X; ntasks=nothing)
     rows, vals = rowvals(H), nonzeros(H)
     inner_tforeach(1:size(H, 2), chunks_per_task=4) do cols
         for j in cols
@@ -312,7 +313,7 @@ function hermitian_mul!(Y, H::SparseMatrixCSC, X)
     return Y
 end
 
-hermitian_mul(H::SparseMatrixCSC, v::AbstractVector) = vec(hermitian_mul!(similar(v, 1, length(v)), H, reshape(v, 1, :)))
+hermitian_mul(H::SparseMatrixCSC, v::AbstractVector; ntasks=nothing) = vec(hermitian_mul!(similar(v, 1, length(v)), H, reshape(v, 1, :)))
 
 """
     kpm_moments(H̃, Hoff, members, pairs, M, Nvec; seed=1234)

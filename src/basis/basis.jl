@@ -93,12 +93,16 @@ A pair of ions is included if its distance is within `rcut` for the reference po
 function get_geometry_tensor(strc, basis, conf=get_empty_config();
                              file=nothing,
                              comm=nothing,
+                             rllm_dict=nothing,
+                             rank=0,
+                             nranks=1,
+                             rllm_type="train",
                              npar=Threads.nthreads(),
                              rcut=get_rcut(conf),
                              sp_tol=get_sp_tol(conf),
                              rcut_tol=get_rcut_tol(conf))
     Ts = frac_to_cart(strc.Rs, strc.lattice)
-    lookup = geometry_tensor_lookup(strc, basis, conf, file=file, comm=comm)
+    lookup = geometry_tensor_lookup(strc, basis, conf, file=file, comm=comm, rllm_dict=rllm_dict)
     nn_cutoffs = get_nn_cutoffs(strc.ions, Ts, strc.point_grid, conf)
     onsite, sepNN = get_onsite(conf), get_sepNN(conf)
 
@@ -139,9 +143,9 @@ structure:
 - `contributing_overlaps`: see `get_contributing_overlaps`;
 - `oc_dicts`, `mode_dicts`: see `get_oc_and_mode_dicts`.
 """
-function geometry_tensor_lookup(strc, basis, conf; file=nothing, comm=nothing)
+function geometry_tensor_lookup(strc, basis, conf; file=nothing, comm=nothing, rllm_dict=nothing)
     ion_types = get_ion_types(strc.ions)
-    rllm_dict = get_rllm_from_file(basis.overlaps, conf, comm=comm, file=file)
+    rllm_dict = isnothing(rllm_dict) ? get_rllm_from_file(basis.overlaps, conf, comm=comm, file=file) : rllm_dict
     overlap_labels = [me_to_overlap_label(overlap.type) for overlap in basis.overlaps]
     oc_dicts, mode_dicts = get_oc_and_mode_dicts(basis.overlaps, strc.ions)
     return (ion_types = ion_types,
@@ -529,3 +533,27 @@ function get_bonds(strc, basis, conf=get_empty_config();
 end
 
 get_unique_overlaps(bases) = unique(vcat([basis.overlaps for basis in bases]...))
+
+"""
+    get_geometry_tensor(strc, basis, subdir::String, conf=get_empty_config(); comm=nothing, rank=0, nranks=1, kwargs...)
+
+Geometry tensor of a structure whose distance dependences are read from (or interpolated into) the rllm file of the
+directory `subdir` (systems with their own parameters, see `target_directory`).
+"""
+function get_geometry_tensor(strc, basis, subdir::String, conf=get_empty_config(); comm=nothing, rank=0, nranks=1, kwargs...)
+    rllm_dict = get_rllm(basis.overlaps, conf, rllm_file=joinpath(subdir, get_rllm_file(conf)), comm=comm, rank=rank, nranks=nranks)
+    return get_geometry_tensor(strc, basis, conf; comm=comm, rllm_dict=rllm_dict, kwargs...)
+end
+
+"""
+    get_geometry_tensors(strcs, bases, subdirs, conf=get_empty_config(); comm=nothing, rank=0, nranks=1, verbosity=get_verbosity(conf))
+
+Geometry tensors of the structures `strcs`, each with the rllm file of its directory in `subdirs`.
+"""
+function get_geometry_tensors(strcs, bases, subdirs::Vector{String}, conf=get_empty_config();
+                              comm=nothing, rank=0, nranks=1, verbosity=get_verbosity(conf))
+    return map(zip(strcs, bases, subdirs)) do (strc, basis, subdir)
+        if verbosity > 1; println("Rank $rank: Getting geometry tensor for structure in subdir: ", subdir); end
+        get_geometry_tensor(strc, basis, subdir, conf, comm=comm, rank=rank, nranks=nranks)
+    end
+end
