@@ -46,7 +46,7 @@ end
 begin Supercell
     poscar             = SC_POSCAR
     xdatcar            = XDATCAR  # XDATCAR or .h5 file with structures
-    # xdatcar_val      = XDATCAR_val   # default: none
+    # val_xdatcar      = XDATCAR_val   # validation trajectory, default: none (validation from xdatcar)
     Nconf              = 1        # (docstrings say 10, code uses 1)
     Nconf_min          = 1
     Nconf_max          = 1

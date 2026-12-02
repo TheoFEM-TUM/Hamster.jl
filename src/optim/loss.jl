@@ -169,7 +169,7 @@ Energy offset (TB minus reference) of one structure. If `l.weighted_offset` is t
 the band weights `wE` and k-point weights `wk`; otherwise it is the plain mean difference.
 """
 function calc_offset(l::Loss, data_Es, Es)
-    (l.weighted_offset && !isempty(l.wE)) || return mean(Es - data_Es)
+    (l.weighted_offset && !isempty(l.wE) && !isempty(l.wk)) || return mean(Es - data_Es)
     return 1/(sum(l.wE) * sum(l.wk)) * (l.wE' * (Es - data_Es) * l.wk)
 end
 
@@ -183,17 +183,14 @@ has_band_edges(l::Loss, ŷ) = 0 < l.N_VBM < size(ŷ, 1)
 """
     shifted_errors(l::Loss, y, ŷ; offset=l.offset, offset_flag=l.offset_flag)
 
-The errors `y - ŷ` minus the energy offset: the offset of the structure itself for `l.system = "individual"`, otherwise
-`offset` if `offset_flag`.
+The errors `y - ŷ` minus the energy offset if `offset_flag` (the `offset` tag): the offset of the structure itself
+for `l.system = "individual"` (`offset_mode = individual`), otherwise `offset`. Without `offset_flag`, the errors are
+returned unchanged.
 """
 function shifted_errors(l::Loss, y, ŷ; offset=l.offset, offset_flag=l.offset_flag)
     Δy = y - ŷ
-    if offset_flag && l.system != "individual"
-        Δy = Δy .- offset
-    elseif l.system == "individual"
-        Δy = Δy .- calc_offset(l, ŷ, y)
-    end
-    return Δy
+    offset_flag || return Δy
+    return l.system == "individual" ? Δy .- calc_offset(l, ŷ, y) : Δy .- offset
 end
 
 """

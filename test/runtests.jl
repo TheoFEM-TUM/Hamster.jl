@@ -44,6 +44,8 @@ if test_all || test_only == "Structure"
         include("strc/test_supercell.jl")
         include("strc/test_universal_formats.jl")
         include("strc/test_nn_cutoffs.jl")
+        include("strc/test_rcut_pair_selection.jl")
+        include("strc/test_pair_rcut.jl")
     end
 end
 
@@ -118,6 +120,7 @@ if test_all || test_only == "out"
     @testset "out" begin
         include("out/test_model_summary.jl")
         include("out/test_unfold.jl")
+        include("out/test_output.jl")
     end
 end
 

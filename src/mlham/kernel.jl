@@ -443,6 +443,27 @@ function copy_params!(receiving_model::HamiltonianKernel, sending_model::Hamilto
 end
 
 """
+    write_ml_header(io, conf)
+
+Write the header (`begin` ... `end`) of an ML parameter file: the settings of `ML_HEADER_TAGS`, `rcut_pair_selection`
+and the pair cutoffs `rcut_<A>_<B>` of the Options block (read back by `apply_ml_settings!` and `check_ml_settings`).
+"""
+function write_ml_header(io, conf)
+    println(io, "begin ", get_system(conf))
+    for key in ML_HEADER_TAGS
+        value = ml_setting(conf, key)
+        text = value isa AbstractVector ? (isempty(value) ? "0" : join(value, " ")) : string(value)
+        println(io, "  $key = ", text)
+    end
+    println(io, "  rcut_pair_selection = ", get_rcut_pair_selection(conf))
+    for ((a, b), value) in sort(collect(get_pair_rcuts(conf)))
+        println(io, "  rcut_$(a)_$(b) = ", value)
+    end
+    println(io, "end")
+    println(io, "")
+end
+
+"""
     write_params(kernel::HamiltonianKernel, conf=get_empty_config(); filename=get_ml_filename(conf))
 
 Writes the parameters and data points of a HamiltonianKernel object to `filename.dat`, with the settings of the ML model
@@ -487,14 +508,7 @@ Write the ML parameter file `filename`: a header with the settings `ML_HEADER_TA
 """
 function write_ml_params_file(filename, params, data_points, conf)
     open(filename, "w") do file
-        println(file, "begin ", get_system(conf))
-        for key in ML_HEADER_TAGS
-            value = ml_setting(conf, key)
-            text = value isa AbstractVector ? (isempty(value) ? "0" : join(value, " ")) : string(value)
-            println(file, "  $key = ", text)
-        end
-        println(file, "end")
-        println(file, "")
+        write_ml_header(file, conf)
         for n in eachindex(params)
             print(file, params[n])
             for data_point in data_points[n]
@@ -547,11 +561,29 @@ end
     check_ml_settings(conf, filename)
 
 Throw an error if a setting in the header of the ML parameter file `filename` (see `ML_HEADER_TAGS`) differs from the
-value in `conf`. Not checked in hyperparameter optimizations (`HyperOpt` block), which vary the settings.
+value in `conf`, or if `rcut_pair_selection` or a pair cutoff `rcut_<A>_<B>` differs (`reference` and no pair cutoffs
+for files without them; not taken from the file, as the structures are built before the ML model). Not checked in
+hyperparameter optimizations (`HyperOpt` block), which vary the settings.
 """
 function check_ml_settings(conf, filename)
     haskey(conf, "HyperOpt") && return nothing
-    for (key, text) in read_ml_header(filename)
+    header = read_ml_header(filename)
+    fitted = get(header, "rcut_pair_selection", "reference")
+    fitted == get_rcut_pair_selection(conf) ||
+        error("The ML model in $filename was fitted with rcut_pair_selection = $fitted; set it in the Options block.")
+    # pair cutoffs rcut_<A>_<B> of the Options block, as seen by the ML descriptor (at most the ML rcut)
+    ml_rcut = get_ml_rcut(conf)
+    fitted_pairs = Dict(pair_rcut_elements(key) => parse(Float64, text) for (key, text) in header
+                        if !isnothing(pair_rcut_elements(key)))
+    conf_pairs = get_pair_rcuts(conf)
+    for pair in sort(collect(union(keys(fitted_pairs), keys(conf_pairs))))
+        fitted_value = min(get(fitted_pairs, pair, ml_rcut), ml_rcut)
+        conf_value = min(get(conf_pairs, pair, ml_rcut), ml_rcut)
+        isapprox(fitted_value, conf_value, rtol=1e-10) ||
+            error("The ML model in $filename was fitted with the cutoff $fitted_value of the pair $(pair[1])-$(pair[2]), " *
+                  "but it is $conf_value with the config file; set rcut_$(pair[1])_$(pair[2]) as in the fit.")
+    end
+    for (key, text) in header
         key = something(findfirst(k -> lowercase(k) == key, ML_HEADER_TAGS), 0)
         key == 0 && continue
         key = ML_HEADER_TAGS[key]
@@ -700,7 +732,7 @@ function get_model_gradient(kernel::HamiltonianKernel, indices, reg, dL_dHr; soc
     dparams = zeros(length(kernel.params))
     if kernel.update
         # Collect the descriptors and the gradient w.r.t. their matrix elements once (instead of once per parameter)
-        hins = eltype(eltype(kernel.structure_descriptors[first(indices)]))[]
+        hins = eltype(eltype(first(kernel.structure_descriptors)))[]
         gs = Float64[]
         for (bi, index) in enumerate(indices)
             h_env = kernel.structure_descriptors[index]

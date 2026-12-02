@@ -191,11 +191,11 @@ end
     # Weights that can not be applied are reported
     d1 = Hamster.EigData(rand(3, 5), rand(3, 5))
     d2 = Hamster.EigData(rand(3, 6), rand(3, 6))
-    @test_logs (:warn, r"training structures differ") Hamster.weight_warning(Hamster.DataLoader([d1, d2], [d1]), 0, 0, false, conf, write_output=false)
-    @test_logs Hamster.weight_warning(Hamster.DataLoader([d1], [d1]), 3, 5, false, conf, write_output=false)
+    @test_logs (:warn, r"training structures differ") Hamster.weight_warning(Hamster.DataLoader([d1, d2], [d1]), 0, 0, false, conf)
+    @test_logs Hamster.weight_warning(Hamster.DataLoader([d1], [d1]), 3, 5, false, conf)
     set_value!(conf, "val_weights", "Optimizer", true)
     set_value!(conf, "validate", "Optimizer", true)
-    @test_logs (:warn, r"not used for validation") Hamster.weight_warning(Hamster.DataLoader([d1], [d2]), 3, 5, false, conf, write_output=false)
+    @test_logs (:warn, r"not used for validation") Hamster.weight_warning(Hamster.DataLoader([d1], [d2]), 3, 5, false, conf)
 end
 
 @testset "Weights of the eigenvalue data" begin
@@ -244,8 +244,8 @@ end
     Nε, Nk, N_VBM = 4, 5, 2
     y, ŷ = rand(Nε, Nk), rand(Nε, Nk)
     wE, wk = rand(Nε) .+ 0.5, ones(Nk)
-    weighted = Loss(copy(wE), copy(wk), 2, 0.0, false, 1.0, "individual", N_VBM, 0.0, 1.0)
-    unweighted = Loss(copy(wE), copy(wk), 2, 0.0, false, 1.0, "individual", N_VBM, 0.0, 1.0, ls_weight=false)
+    weighted = Loss(copy(wE), copy(wk), 2, 0.0, true, 1.0, "individual", N_VBM, 0.0, 1.0)
+    unweighted = Loss(copy(wE), copy(wk), 2, 0.0, true, 1.0, "individual", N_VBM, 0.0, 1.0, ls_weight=false)
     @test weighted.ls_weight && !unweighted.ls_weight
 
     # Without ls_weight, the loss is the plain band/k-point weighted loss (gap_weight = 1)
@@ -320,4 +320,56 @@ end
     @test Hamster.structure_weights([0.0, 0.0], [1.0, 2.0], 0.0, 3.0, true) == [1.0, 2.0]
     @test Hamster.structure_weights([1.0, 3.0], [1.0, 1.0], 4.0, 2.0, true) ≈ [0.5, 1.5]
     @test Hamster.structure_weights([1.0, 3.0], [1.0, 1.0], 4.0, 2.0, false) == [1.0, 1.0]
+end
+
+@testset "Energy offset in the loss" begin
+    y, ŷ = rand(4, 3), rand(4, 3)
+    wE, wk = rand(4), rand(3)
+
+    # The offset tags: off by default
+    conf = get_empty_config()
+    @test Hamster.get_offset(conf) == false
+    @test Hamster.get_offset_mode(conf) == "system"
+    @test Hamster.get_weighted_offset(conf) == true
+    @test Hamster.get_onsite_shift(conf) == "none"
+    set_value!(conf, "niter", "Optimizer", 7)
+    @test Hamster.get_offset_step(conf) == 7
+    @test !Hamster.Losses([4], [3], 12, [0], [0], [1], ["A"], conf)[1].offset_flag
+
+    # Per-structure loss: (wE, wk, n, offset, offset_flag, pc_weight, system, N_VBM, min_delta, gap_weight)
+    loss(offset_flag, system; kw...) = Loss(copy(wE), copy(wk), 1, 0.0, offset_flag, 1.0, system, 0, 0.0, 1.0; ls_weight=false, kw...)
+    plain = Loss(copy(wE), copy(wk), 1)
+
+    # offset_mode = individual: a constant shift of the reference eigenvalues costs nothing in the loss
+    l_ind = loss(true, "individual")
+    for c in (0.0, 1.7, -2.3)
+        @test Hamster.forward(l_ind, y, ŷ .+ c) ≈ Hamster.forward(l_ind, y, ŷ)
+    end
+    l_ind_u = loss(true, "individual", weighted_offset=false)
+    @test Hamster.calc_offset(l_ind_u, ŷ, y) ≈ mean(y - ŷ)
+    @test Hamster.forward(l_ind_u, y, ŷ .+ 1.7) ≈ Hamster.forward(l_ind_u, y, ŷ)
+    # ... but only with offset = true: without it, the loss is the plain loss for any offset_mode
+    l_off = loss(false, "individual")
+    @test Hamster.forward(l_off, y, ŷ) ≈ Hamster.forward(plain, y, ŷ)
+    @test Hamster.backward(l_off, y, ŷ) ≈ Hamster.backward(plain, y, ŷ)
+    @test Hamster.forward(loss(false, "A"), y, ŷ, offset=0.5) ≈ Hamster.forward(plain, y, ŷ)
+
+    # offset_mode = system / one: the given (per-system) offset is subtracted
+    l_sys = loss(true, "A")
+    @test Hamster.forward(l_sys, y, ŷ, offset=0.5) ≈ 1 / (sum(wE) * sum(wk)) * (wE' * abs.(y - ŷ .- 0.5) * wk)
+    @test Hamster.decide_system("CsPbBr3_PC", "system") == "CsPbBr3"
+    @test Hamster.decide_system("CsPbBr3", "one") == "one_system"
+    @test Hamster.decide_system("CsPbBr3", "individual") == "individual"
+
+    # Gradient with a frozen offset matches finite differences
+    for n in (1, 2)
+        l = Loss(copy(wE), copy(wk), n, 0.0, true, 1.0, "A", 0, 0.0, 1.0; ls_weight=false)
+        @test Hamster.backward(l, y, ŷ; offset=0.3) ≈
+              FiniteDiff.finite_difference_gradient(y -> Hamster.forward(l, y, ŷ; offset=0.3), y)
+    end
+
+    # average_system_offsets: the per-system mean over all MPI ranks
+    avg = Hamster.average_system_offsets([("A", Float64(rank + 1)), ("B", 2.0 * (rank + 1))], comm, rank=rank)
+    @test avg["A"] ≈ mean(Float64.(1:nranks))
+    @test avg["B"] ≈ 2 * mean(Float64.(1:nranks))
 end

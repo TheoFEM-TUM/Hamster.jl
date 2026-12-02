@@ -59,11 +59,7 @@ function run_calculation(::Val{:standard}, comm, conf::Config; rank=0, nranks=1,
         active_rank = MPI.Comm_rank(comm_active)
         active_size = MPI.Comm_size(comm_active)
         systems = get_systems(conf)
-        if rank == 0 && verbosity > 0 && systems ≠ [""]
-            println("Number of systems: ", length(systems), ", number of ranks: $nranks")
-        end
-        # Several systems in an HDF5 file (one group each): universal mode
-        mode = haskey(conf, "Supercell") ? (systems == [""] ? "md" : "universal") : "pc"
+        mode = has_trajectory(conf) ? (systems != [""] ? "universal" : "md") : "pc"
         ham, strcs, bases = build_hamiltonian(conf, comm_active, local_inds, mode=mode, rank=active_rank, nranks=active_size,
                                               verbosity=verbosity, sparse_iterators=false, simmat_prefix="simmat_standard")
 

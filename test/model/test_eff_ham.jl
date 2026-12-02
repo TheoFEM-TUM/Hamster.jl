@@ -69,7 +69,7 @@ end
     # structures distributed differently over the ranks), so the parameters must be copied by element, not by position
     ewald(labels, params) = Hamster.EwaldOnsites(params, [(UInt8(l), -1) for l in labels], UInt8.(labels), UInt8[],
                                                  Vector{Float64}[], Matrix{Float64}[], Vector{UInt8}[], Vector{Int64}[],
-                                                 Vector{Int64}[], zeros(Int64, 2, 0), true, false, zeros(length(labels)))
+                                                 Vector{Int64}[], zeros(Int64, 2, 0), true, false, zeros(length(labels)), "first_order")
     soc(labels, params) = Hamster.SOCModel(params, UInt8.(labels), Vector{Vector{UInt8}}(), Hamster.OrderedDict{UInt8, Matrix{Float64}}(),
                                            zeros(Int64, 2, 0), true)
     eff(models) = Hamster.EffectiveHamiltonian(0, models, String[], nothing, nothing, 0.0, nothing, false, Matrix{Float64}[], nothing)

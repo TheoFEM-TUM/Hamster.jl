@@ -1,6 +1,7 @@
 # Runs of test/calc/test_mpi.jl with two MPI ranks: julia mpi_run.jl <case> <folder>
 using Hamster, MPI, HDF5
 include(joinpath(@__DIR__, "..", "universal_helpers.jl"))
+include(joinpath(@__DIR__, "..", "fit_helpers.jl"))
 
 MPI.Init()
 comm = MPI.COMM_WORLD
@@ -13,6 +14,29 @@ if case == "abort"
     Hamster.abort_on_error(comm) do
         rank == 1 && error("test error on rank 1")
         MPI.Barrier(comm)
+    end
+elseif case == "valsplit"
+    cd(dir) do
+        conf = validated_md_fit_config(path)
+        Hamster.abort_on_error(comm) do
+            Hamster.main(comm, conf, rank=rank, nranks=nranks)
+        end
+    end
+elseif case == "nbatch"
+    cd(dir) do
+        conf = get_config(filename = joinpath(path, "hconf_md"))
+        set_value!(conf, "poscar", joinpath(path, "POSCAR_md"))
+        set_value!(conf, "poscar", "Supercell", joinpath(path, "POSCAR_md"))
+        set_value!(conf, "xdatcar", "Supercell", joinpath(path, "XDATCAR"))
+        set_value!(conf, "rllm_file", joinpath(path, "rllm.dat"))
+        set_value!(conf, "train_data", "Optimizer", joinpath(path, "eigenval.h5"))
+        set_value!(conf, "init_params", joinpath(path, "params.dat"))
+        set_value!(conf, "Nconf", "Supercell", 3)
+        set_value!(conf, "nbatch", "Supercell", 2)
+        set_value!(conf, "niter", "Optimizer", 2)
+        Hamster.abort_on_error(comm) do
+            Hamster.main(comm, conf, rank=rank, nranks=nranks)
+        end
     end
 elseif case == "runs"
     cd(joinpath(dir, "md")) do

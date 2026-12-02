@@ -84,8 +84,8 @@ end
     @test Hamster.get_config_index_sample("gaas_PC", conf; kw..., pc_weight=2.0)[1] == [1]
     @test length(Hamster.get_config_index_sample("gaas", conf; kw..., pc_weight=2.0)[1]) == 2
     @test Hamster.get_config_index_sample("gaas", conf; kw..., pc_weight=1e6)[1] == Int64[]
-    @test Hamster.get_val_config_index_sample("gaas_PC", conf; Nconf=2, Nconf_max=3, validate=true, pc_weight_val=2.0) == [1]
-    @test Hamster.get_val_config_index_sample("gaas_PC", conf; Nconf=2, Nconf_max=3, validate=true, pc_weight_val=0.0) == Int64[]
+    @test Hamster.get_config_index_sample("gaas_PC", conf; kw..., pc_weight_val=2.0)[2] == [1]
+    @test Hamster.get_config_index_sample("gaas_PC", conf; kw..., pc_weight_val=0.0)[2] == Int64[]
 
     # A universal fit with a supercell system and its primitive cell
     path = joinpath(@__DIR__, "test_files")
