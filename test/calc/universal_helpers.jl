@@ -35,3 +35,43 @@ function universal_standard_config(strc_file)
     set_value!(conf, "write_hr", true)
     return conf
 end
+
+"""
+    write_universal_strc_file_configs(strc_file; nconf=1)
+
+Write the structures of CsPbBr3 and GaAs as two systems to `strc_file` in the `configs` layout (`strc_format`): the
+reference structure `rs_atom`, one `lattice` and `nconf` configurations `configs` (all equal to the reference).
+"""
+function write_universal_strc_file_configs(strc_file; nconf=1)
+    path = joinpath(@__DIR__, "test_files")
+    h5open(strc_file, "cw") do f
+        for (name, file) in (("cspbbr3", "POSCAR_cspbbr3"), ("gaas", "POSCAR_gaas"))
+            poscar = Hamster.read_poscar(joinpath(path, file))
+            g = create_group(f, name)
+            g["rs_atom"] = poscar.rs_atom
+            g["configs"] = repeat(poscar.rs_atom, 1, 1, nconf)
+            g["lattice"] = poscar.lattice
+            g["atom_types"] = poscar.atom_types
+        end
+    end
+end
+
+"""
+    write_universal_eig_file(eig_file; nconf=1, band_edges=false)
+
+Write the eigenvalues of CsPbBr3 (from band 14 of the DFT data) and GaAs for `nconf` configurations each to `eig_file`;
+with `band_edges`, also the index of the valence band maximum among these bands (`N_VBM`: 9 and 4).
+"""
+function write_universal_eig_file(eig_file; nconf=1, band_edges=false)
+    path = joinpath(@__DIR__, "test_files")
+    kp_gaas, Es_gaas, _ = Hamster.read_eigenval(joinpath(path, "EIGENVAL_gaas"))
+    kp_cspbbr3, Es_cspbbr3, _ = Hamster.read_eigenval(joinpath(path, "EIGENVAL_cspbbr3"))
+    h5open(eig_file, "w") do f
+        for (name, kp, Es, N_VBM) in (("cspbbr3", kp_cspbbr3, Es_cspbbr3[14:end, :], 9), ("gaas", kp_gaas, Es_gaas, 4))
+            g = create_group(f, name)
+            g["kpoints"] = kp
+            g["eigenvalues"] = repeat(Es, 1, 1, nconf)
+            band_edges && (g["N_VBM"] = N_VBM)
+        end
+    end
+end
