@@ -385,6 +385,11 @@ end
     @test Hamster.mean_uncertainty(30.0, 9, 80.0, 72) ≈ 10
     @test Hamster.mean_uncertainty(NaN, 1, 80.0, 16) ≈ 20
     @test isnan(Hamster.mean_uncertainty(NaN, 1, 80.0, 1))
+    # Spread of the structure means within their systems (systems with one structure are left out)
+    @test Hamster.within_system_spread([1.0, 3.0], ["", ""]) ≈ 1
+    @test Hamster.within_system_spread([1.0, 3.0, 10.0, 12.0], ["A", "A", "B", "B"]) ≈ 1
+    @test Hamster.within_system_spread([1.0, 3.0, 10.0], ["A", "A", "B"]) ≈ 1
+    @test isnan(Hamster.within_system_spread([1.0, 10.0], ["A", "B"]))
 
     mktempdir() do dir
         cd(dir) do
@@ -403,6 +408,7 @@ end
             end
             @test count("real-space neighbor grid:    rebuilt", out) == 1
             @test occursin(r"σ_strc\s+δφ̄", out)
+            @test !occursin("σ_sys", out)
 
             wolf0 = EwaldOnsites([strc], [basis], comm, conf, method="wolf", rcut=10.0, alpha=0.3, write_summary=false)
             wolf3 = EwaldOnsites([strc], [basis], comm, conf, method="wolf", rcut=10.0, alpha=0.3, slab_axis=3, label="slab")
@@ -426,6 +432,15 @@ end
                          label="per structure")
             out = read("hamster.out", String)
             @test occursin(r"subtracted species mean φ̄:\s+per structure", out)
+
+            # Several systems: δφ̄ from the spread within the systems, the differences between them are systematic
+            in_system(s, system) = Structure(system, s.lattice, s.Rs, s.ions, s.point_grid)
+            EwaldOnsites([in_system(strc, "A"), in_system(strc2, "A"), in_system(strc2, "B")], [basis, basis, basis], comm, conf,
+                         method="wolf", rcut=10.0, alpha=0.3, label="systems")
+            out = split(read("hamster.out", String), "(systems)")[end]
+            @test occursin(r"σ_strc\s+σ_sys\s+δφ̄", out)
+            @test occursin("σ_sys: spread of the per-structure species means within their system", out)
+            @test occursin("mean_params = <params.dat of the training run>", out)
             @test Hamster.get_ewald_centering(conf) == "global"
             set_value!(conf, "slab_axis", "Ewald", 3)
             @test Hamster.get_ewald_centering(conf) == "structure"
@@ -941,6 +956,13 @@ end
         set_value!(conf, "mean_params", "Ewald", "params.dat")
         shifted = EwaldOnsites([strc], [basis], comm, conf, write_summary=false)
         @test shifted.charge_means ≈ model.charge_means .+ shift
+        # Means read from mean_params do not depend on the structures of the run: no uncertainty, no warning
+        touch("hamster.out")
+        @test_logs min_level=Logging.Warn EwaldOnsites([strc], [basis], comm, conf, label="fixed means")
+        out = read("hamster.out", String)
+        @test count(r" fixed\n", out) == length(elements)
+        @test occursin("(fixed: read from mean_params)", out)
+        rm("hamster.out")
         for (i, type) in enumerate(model.types_per_strc[1])
             @test shifted.potentials[1][i] ≈ model.potentials[1][i] - shift[findfirst(==(type), model.species)]
         end

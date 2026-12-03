@@ -165,13 +165,16 @@ function EwaldOnsites(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, co
         fixed_means = read_species_mean(species, mean_params, conf, verbose=rank == 0)
     end
     species_mean, structure_means, charge_means = center_potentials!(potentials, dipole_potentials, types_per_strc, species,
-                                                                     p, centering, comm, fixed_means=fixed_means)
+                                                                     p, centering, comm, fixed_means=fixed_means,
+                                                                     systems=[strc.system for strc in strcs])
+    # species whose means are read from mean_params do not depend on the structures of the run
+    fixed_species = isnothing(fixed_means) ? fill(false, length(species)) : .!isnan.(fixed_means)
 
     model = EwaldOnsites(params, coupling_labels, species, pol_labels, potentials, dipole_potentials, types_per_strc, norb_per_strc,
                          coupling_per_strc, Rs_info, update, update_polarizability, charge_means, induced_dipoles)
     has_sites = any(!isempty(get_site_qeff(conf, type)) for type in keys(conf.blocks))
     write_summary && write_model_summary(model, comm, conf, rank=rank, label=label, species=species, species_mean=species_mean,
-                                         structure_means=structure_means, method=method, rcut=rcut, alpha=α, alpha_auto=alpha == 0,
+                                         structure_means=structure_means, fixed_species=fixed_species, method=method, rcut=rcut, alpha=α, alpha_auto=alpha == 0,
                                          epsilon_inf=epsilon_inf,
                                          grid_rebuilt=grid_rebuilt && method == "ewald", slab_axis=slab_axis, slab_scale=slab_scale,
                                          cluster=cluster, charge_compensation=charge_compensation, centering=centering,
@@ -302,16 +305,18 @@ function ewald_coupling_labels(sites, coupling, comm; rank=0)
 end
 
 """
-    center_potentials!(potentials, dipole_potentials, types_per_strc, species, polarizabilities, centering, comm; fixed_means=nothing)
+    center_potentials!(potentials, dipole_potentials, types_per_strc, species, polarizabilities, centering, comm; fixed_means=nothing,
+                       systems=fill("", length(potentials)))
 
 Subtract the species means from the charge potentials and from every column of the dipole potentials: the means over
 all structures and ranks (`centering = global`) or of each structure (`structure`). Returns the species means of the
-total potential `φ + Φ p` over all structures, the per-structure species means `(species, mean)` of the total potential
-before centering (for the model summary) and the means that were subtracted from the charge potentials per species
+total potential `φ + Φ p` over all structures, the per-structure species means `(species, mean, system)` of the total
+potential before centering (`systems`: the system of each structure) (for the model summary) and the means that were subtracted from the charge potentials per species
 (`centering = global`). `fixed_means` (species means of the charge potentials, ordered as `species`, see
 `read_species_mean`) replace the means over the structures of the run (`centering = global`), except where they are NaN.
 """
-function center_potentials!(potentials, dipole_potentials, types_per_strc, species, polarizabilities, centering, comm; fixed_means=nothing)
+function center_potentials!(potentials, dipole_potentials, types_per_strc, species, polarizabilities, centering, comm; fixed_means=nothing,
+                            systems=fill("", length(potentials)))
     centering ∈ ("global", "structure") || error("centering = $centering: unknown, use global or structure.")
     index = Dict(t => i for (i, t) in enumerate(species))
     ncol = isempty(dipole_potentials) ? 0 : size(dipole_potentials[1], 2)
@@ -325,11 +330,11 @@ function center_potentials!(potentials, dipole_potentials, types_per_strc, speci
     end
     isnothing(fixed_means) || (column_means[1] = [isnan(f) ? c : f for (f, c) in zip(fixed_means, column_means[1])])
     species_mean = column_means[1] .+ sum((column_means[1+t] .* p for (t, p) in enumerate(polarizabilities[1:ncol])), init=zeros(length(species)))
-    structure_means = Tuple{UInt8, Float64}[]
+    structure_means = Tuple{UInt8, Float64, String}[]
     for n in eachindex(potentials)
         types = types_per_strc[n]
         total = potentials[n] .+ dipole_potentials[n] * polarizabilities[1:ncol]
-        append!(structure_means, [(type, mean(total[types .== type])) for type in unique(types)])
+        append!(structure_means, [(type, mean(total[types .== type]), systems[n]) for type in unique(types)])
         for (k, v) in enumerate([potentials[n], eachcol(dipole_potentials[n])...])
             means = Dict(type => mean(v[types .== type]) for type in unique(types))
             v .-= [centering == "structure" ? means[t] : column_means[k][index[t]] for t in types]
