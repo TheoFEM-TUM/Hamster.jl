@@ -272,7 +272,7 @@ function train_step!(ham_train, indices, optim, train_data, prof, iter, batch_id
     onsite_shift = get_onsite_shift(conf)
     )
 
-    if rank == 0 && offset_step == iter
+    if rank == 0 && offset_step == iter && verbosity > 0
         println("-------------Iter $iter : offset freeze------------")
     end
 

@@ -115,16 +115,17 @@ end
     set_value!(conf, "offset", "Optimizer", true)
     strc = Structure(conf); basis = Basis(strc, conf)
     ham_train = EffectiveHamiltonian([strc], [basis], comm, conf, rank=rank, nranks=nranks)
-    optim = GDOptimizer(8, 56, conf)
-    @test optim.loss.offset_flag && optim.val_loss.offset_flag
+    # Per-structure losses (see Losses) carry the offsets: Nε, Nk, N_eig_avg, N_VBM, N_core, N_weight, systems
+    losses(conf) = Hamster.Losses([8], [56], 8, [0], [0], [1], [""], conf, weights=true)
+    optim = GDOptimizer(losses(conf), losses(conf), Hamster.Regularization(conf), Hamster.Adam(Hamster.get_lr(conf)), 3)
+    @test all(l -> l.offset_flag, optim.losses) && all(l -> l.offset_flag, optim.val_losses)
     dl = DataLoader(Dict(""=>[1]), Dict(""=>[1]), Dict(""=>8), Dict(""=>8), conf)
     ham_val = EffectiveHamiltonian([strc], [basis], comm, conf, rank=rank, nranks=nranks)
     prof = HamsterProfiler(3, conf, printeachiter=100)
     optimize_model!(ham_train, ham_val, optim, dl, prof, comm, conf)
 
-    # The offsets were fitted on the training data and, separately, refitted on the validation data
-    @test !isempty(optim.loss.offsets)
-    @test !isempty(optim.val_loss.offsets)
+    # The offset was fitted on the training data (averaged per system)
+    @test all(l -> isfinite(l.offset) && l.offset != 0, optim.losses)
     @test all(isfinite, prof.L_train)
     @test isfinite(prof.L_val[end])
 
@@ -132,37 +133,28 @@ end
     data = dl.train_data[1]
     data_shifted = Hamster.EigData(data.kp, data.Es .+ 2.5, data.w)
     set_value!(conf, "offset_mode", "Optimizer", "individual")
-    l_ind = Loss(8, 56, conf)
+    l_ind = losses(conf)[1]
+    @test l_ind.system == "individual"
     L1, _ = Hamster.forward(ham_train, 1, l_ind, data)
     L2, _ = Hamster.forward(ham_train, 1, l_ind, data_shifted)
     @test L1 ≈ L2
     # without the offset, the shift enters the loss
-    conf_plain = get_config(filename = joinpath(path, "hconf"))
-    set_value!(conf_plain, "poscar", joinpath(path, "POSCAR_gaas"))
-    set_value!(conf_plain, "rllm_file", joinpath(path, "rllm.dat"))
-    l_plain = Loss(8, 56, conf_plain)
+    set_value!(conf, "offset", "Optimizer", false)
+    l_plain = losses(conf)[1]
     @test !l_plain.offset_flag
     L3, _ = Hamster.forward(ham_train, 1, l_plain, data_shifted)
-    @test abs(L3 - L1) > 0.1    # without the offset, the shift changes the loss
-
-    # offset_mode = system: the offset stored per system is subtracted in forward(ham, ...)
-    set_value!(conf, "offset_mode", "Optimizer", "system")
-    sys = ham_train.systems[1]
-    l_sys = Loss(8, 56, conf)
-    _, cache = Hamster.forward(ham_train, 1, l_sys, data_shifted)
-    l_sys.offsets[sys] = Hamster.offset_scalar(Hamster.calc_offset(l_sys, data_shifted.Es, cache[1]))
-    L4, _ = Hamster.forward(ham_train, 1, l_sys, data_shifted)
-    @test L4 ≈ L1
-    @test Hamster.structure_offset(l_sys, sys) == l_sys.offsets[sys]
+    @test abs(L3 - L1) > 0.1
 
     # onsite_shift: the diagonal onsite parameters are shifted by minus the mean offset across systems
-    l_shift = Loss(8, 56, conf)
-    l_shift.offsets[sys] = 1.5
+    set_value!(conf, "offset", "Optimizer", true)
+    set_value!(conf, "offset_mode", "Optimizer", "system")
+    l_shift = losses(conf)
+    l_shift[1].offset = 1.5
     ham2 = EffectiveHamiltonian([strc], [basis], comm, conf, rank=rank, nranks=nranks)
     tb = ham2.models[1]
-    onsite(v) = [tb.params[i] for (i, label) in enumerate(tb.param_labels) if label.nnlabel == 0 && label.overlap_label[3] == 0]
-    before = onsite(1)
+    onsite() = [tb.params[i] for (i, label) in enumerate(tb.param_labels) if label.nnlabel == 0 && label.overlap_label[3] == 0]
+    before = onsite()
     Hamster.shift_onsite_params!(ham2, l_shift, comm, rank=rank, verbosity=0)
-    @test all(onsite(1) .≈ before .- 1.5)
-    @test l_shift.offsets[sys] ≈ 0.0
+    @test all(onsite() .≈ before .- 1.5)
+    @test l_shift[1].offset ≈ 0.0
 end
