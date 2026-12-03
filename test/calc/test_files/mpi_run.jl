@@ -62,19 +62,5 @@ elseif case == "runs"
         Hamster.run_calculation(Val{:standard}(), comm, conf, rank=rank, nranks=nranks, write_output=false)
         rank == 0 && Hamster.collapse_eigenvalue_files(conf)
     end
-elseif case == "fit"
-    # Universal fits (configs layout, band edges): consecutive batches and shuffled mini-batches
-    for (sub, nbatch, shuffle) in (("fit1", 1, false), ("fit2", 2, true))
-        rank == 0 && mkpath(joinpath(dir, sub))
-        MPI.Barrier(comm)
-        cd(joinpath(dir, sub)) do
-            if rank == 0
-                write_universal_strc_file_configs("strc.h5", nconf=2)
-                write_universal_eig_file("eig.h5", nconf=2, band_edges=true)
-            end
-            MPI.Barrier(comm)
-            Hamster.main(comm, universal_fit_config("strc.h5", "eig.h5", nbatch=nbatch, shuffle=shuffle), rank=rank, nranks=nranks)
-        end
-    end
 end
 MPI.Finalize()

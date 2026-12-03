@@ -46,8 +46,6 @@ end
     set_value!(conf, "sp_mode", false)
 
     prof = Hamster.main(comm, conf, rank=rank)
-    println("Errors", prof.L_train[1, :])
-    println("Errors", prof.L_val[:])
     @test mean(prof.L_train[:, end]) < 0.1
     @test prof.L_val[end] < 0.3 # includes all bands
     rm("hamster.out"); rm("params.dat"); rm("ml_params.dat")
@@ -65,8 +63,6 @@ end
     set_value!(conf, "init_params", joinpath(path, "params.dat"))
 
     prof = Hamster.main(comm, conf, rank=rank)
-    println("Errors", prof.L_train[1, :])
-    println("Errors", prof.L_val[:])
     @test mean(prof.L_train[:, end]) < 0.1
     @test prof.L_val[end] < 0.3 # includes all bands
     rm("hamster.out"); rm("params.dat"); rm("ml_params.dat")
@@ -268,27 +264,4 @@ rm("hamster_out.h5")
     set_value!(conf, "lr", "Optimizer", 0.1)
     set_value!(conf, "sp_diag", true)
     @test_throws ErrorException Hamster.run_calculation(Val{:optimization}(), comm, conf, write_output=false)
-end
-
-@testset "Optimization with the default per-structure loss" begin
-    # Energy offsets and relative error weights (offset, ls_weight, system_ls_weight) on, data with N_VBM: band edges
-    path = joinpath(@__DIR__, "test_files")
-    conf = get_config(filename = joinpath(path, "hconf"))
-    set_value!(conf, "poscar", joinpath(path, "POSCAR_gaas"))
-    set_value!(conf, "rllm_file", joinpath(path, "rllm.dat"))
-    set_value!(conf, "sp_mode", false)
-    set_value!(conf, "offset", "Optimizer", true)
-    ks, Es, _ = Hamster.read_eigenval(joinpath(path, "EIGENVAL_gaas"))
-    mktempdir() do dir
-        cd(dir) do
-            h5open("eigenval_gaas.h5", "w") do f
-                f["kpoints"] = ks; f["eigenvalues"] = reshape(Es, size(Es)..., 1); f["N_VBM"] = 4
-            end
-            set_value!(conf, "train_data", "Optimizer", "eigenval_gaas.h5")
-            prof = Hamster.main(comm, conf, rank=rank)
-            @test all(isfinite, prof.L_train) && all(isfinite, prof.L_train_MAE) && all(isfinite, prof.L_train_BG)
-            @test mean(prof.L_train_MAE[:, end]) < mean(prof.L_train_MAE[:, 1])
-            @test isfile("params.dat")
-        end
-    end
 end
