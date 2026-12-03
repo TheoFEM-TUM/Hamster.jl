@@ -9,7 +9,7 @@ const CONFIG_BLOCKS = [
     ("Options", "General settings of every run.",
      ["input/output", "structure", "basis", "model", "diagonalization", "device and parallelization", "post-processing"]),
     ("Supercell", "Supercells and trajectories (e.g. MD snapshots); switches a standard run to supercell mode.",
-     ["structures"]),
+     ["structure"]),
     ("Optimizer", "Parameter fits; the presence of the block switches to an optimization run.",
      ["data", "parameters", "bands and weights", "loss and learning rate", "validation", "output"]),
     ("HyperOpt", "Hyperparameter optimization (together with an Optimizer block).", ["search"]),
@@ -102,6 +102,7 @@ function tag_help(io::IO, name)
         k > 1 && println(io)
         println(io, "$(tag.name)  ($(tag_location(tag)), $(tag_type(tag))), default: $(default_text(tag))")
         for line in wrap_text(tag.description, 100); println(io, "  ", line); end
+        isempty(tag.values) || println(io, "  Allowed values: $(join(tag.values, ", ")) (not case sensitive).")
         isempty(tag.category) || println(io, "  Category: $(tag.category).")
         isempty(tag.see_also) || println(io, "  See also: $(join(tag.see_also, ", ")).")
     end
@@ -154,6 +155,10 @@ end
 
 # Keys of the Optimizer block with an index (band or k-point weights such as wE_3, wE_10-20, wk_1)
 is_indexed_weight(key, block) = block == "Optimizer" && occursin(r"^w[ek]_[0-9]+(-[0-9]+)?$", lowercase(key))
+# Site-dependent charges qeff_<element> of the atom blocks
+is_site_charge(key, block) = block == "atom" && !isnothing(site_charge_element(key))
+# Cutoffs of element pairs rcut_<A>_<B> of the Options block
+is_pair_rcut(key, block) = block == "Options" && !isnothing(pair_rcut_elements(key))
 is_atom_block(name) = haskey(elements, Symbol(name))
 
 """
@@ -168,6 +173,8 @@ function check_config_tags(conf::Config)
     function check(key, block, shown_block)
         isempty(find_tags(key, block=block)) || return
         is_indexed_weight(key, block) && return
+        is_site_charge(key, block) && return
+        is_pair_rcut(key, block) && return
         elsewhere = find_tags(key)
         if !isempty(elsewhere)
             push!(messages, "Input tag \"$key\" has no effect in the $shown_block block; it belongs in the " *
@@ -191,6 +198,72 @@ function check_config_tags(conf::Config)
         end
     end
     return messages
+end
+
+const TYPE_TEXT = Dict(Float64 => "a number", Int64 => "an integer", Bool => "true or false",
+                       Vector{Float64} => "a list of numbers", Vector{Int64} => "a list of integers")
+
+"""
+    check_tag_value(tag, value) -> Union{String, Nothing}
+
+Why the value `value` (as written in the config) is not valid for `tag`: not of the type of the tag (as the getter
+converts it, see `Base.get(::Config, ...)`) or not one of its allowed values; `nothing` if it is valid.
+"""
+function check_tag_value(tag::ConfigTag, value)
+    T = tag_type(tag)
+    if !(T <: AbstractString)
+        converted = convert_value(value)
+        T <: AbstractVector && !(converted isa AbstractVector) && (converted = [converted])
+        valid = try convert(T, converted); true catch; false end
+        valid || return "\"$value\" is not $(get(TYPE_TEXT, T, string(T)))"
+    end
+    if !isempty(tag.values) && !any(v -> lowercase(v) == lowercase(strip(value)), tag.values)
+        return "\"$value\" is not one of " * join(tag.values, ", ")
+    end
+    return nothing
+end
+
+"""
+    check_config_values(conf) -> Vector{String}
+
+Messages for all tags in `conf` whose value is not valid (see `check_tag_value`), e.g. `rcut = 5,5` or
+`loss = RMSE`, and for invalid pair cutoffs `rcut_<A>_<B>` (see [`get_pair_rcuts`](@ref)). Unknown tags are reported by
+`check_config_tags`.
+"""
+function check_config_values(conf::Config)
+    messages = String[]
+    function check(key, value, block, shown_block)
+        for tag in find_tags(key, block=block)
+            reason = check_tag_value(tag, value)
+            isnothing(reason) || push!(messages, "$(tag.name) ($shown_block block): $reason.")
+        end
+    end
+    for (key, value) in conf.options
+        check(key, value, "Options", "Options")
+    end
+    for (name, block) in conf.blocks, (key, value) in block
+        is_atom_block(name) ? check(key, value, "atom", "atom $name") : check(key, value, name, name)
+    end
+    if any(key -> !isnothing(pair_rcut_elements(key)), keys(conf.options))
+        try
+            get_pair_rcuts(conf)                     # pair cutoffs rcut_<A>_<B>: numbers between 0 and rcut
+        catch err                                    # other errors: an invalid rcut, reported above
+            err isa ErrorException && push!(messages, err.msg)
+        end
+    end
+    return sort(messages)
+end
+
+"""
+    assert_valid_config(conf; source="the config")
+
+Throw an error that lists all invalid tag values of `conf` (see `check_config_values`).
+"""
+function assert_valid_config(conf::Config; source="the config")
+    messages = check_config_values(conf)
+    isempty(messages) && return nothing
+    error("Invalid input tag values in $source:\n  " * join(messages, "\n  ") *
+          "\nSee `hamster --tag <name>` or the list of input tags in the documentation.")
 end
 
 # ==============================================================================================================
@@ -233,6 +306,8 @@ function write_tag_docs(dir)
                     println(io, "### [`$(tag.name)`](@id $(anchor(tag)))\n")
                     println(io, "**Type:** `$(tag_type(tag))` | **Default:** $(default_text(tag))\n")
                     println(io, tag.description, "\n")
+                    isempty(tag.values) || println(io, "**Allowed values:** ", join(["`$v`" for v in tag.values], ", "),
+                                                   " (not case sensitive)\n")
                     if !isempty(tag.see_also)
                         links = map(tag.see_also) do name
                             target = find_tags(name, block=tag.block); target = isempty(target) ? find_tags(name) : target

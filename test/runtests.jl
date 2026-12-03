@@ -14,6 +14,7 @@ if test_all || test_only == "Parse"
     @testset "Parse" begin
         include("parse/test_utils.jl")
         include("parse/test_poscar.jl")
+        include("parse/test_xdatcar_eigenval.jl")
         include("parse/test_wannier90.jl")
         include("parse/test_commandline.jl")
         include("parse/test_executable.jl")
@@ -25,6 +26,7 @@ if test_all || test_only == "Config"
         include("conf/test_config.jl")
         include("conf/test_read_config.jl")
         include("conf/test_defaults.jl")
+        include("conf/test_model_io.jl")
     end
 end
 
@@ -38,6 +40,9 @@ if test_all || test_only == "Structure"
         include("strc//test_structure.jl")
         include("strc/test_methods.jl")
         include("strc/test_supercell.jl")
+        include("strc/test_nn_cutoffs.jl")
+        include("strc/test_rcut_pair_selection.jl")
+        include("strc/test_pair_rcut.jl")
     end
 end
 
@@ -61,11 +66,18 @@ end
 if test_all || test_only == "Model"
     @testset "Model" begin
         include("model/test_ham.jl")
+        include("model/test_chebyshev.jl")
         include("model/test_ham_grad.jl")
         include("model/test_model.jl")
-        include("model/test_ewald.jl")
         include("model/test_eff_ham.jl")
         include("model/test_ham_write.jl")
+        include("model/test_linear_scaling.jl")
+    end
+end
+
+if test_all || test_only == "Ewald"
+    @testset "Ewald" begin
+        include("ewald/test_ewald.jl")
     end
 end
 
@@ -104,6 +116,7 @@ end
 if test_all || test_only == "out"
     @testset "out" begin
         include("out/test_model_summary.jl")
+        include("out/test_output.jl")
     end
 end
 
@@ -119,6 +132,7 @@ if test_all || test_only == "calc"
         include("calc/test_standard.jl")
         include("calc/test_hyperopt.jl")
         include("calc/test_universal.jl")
+        include("calc/test_mpi.jl")
     end
 end
 

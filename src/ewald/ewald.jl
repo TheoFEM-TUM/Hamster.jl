@@ -24,6 +24,8 @@ energy components.
 - `include_short`: Include real-space contribution
 - `include_long`: Include reciprocal-space contribution (disabled for Wolf/Zahn by default)
 - `subtract_self`: Subtract Ewald self-interaction (disabled for Wolf/Zahn)
+- `long_range_scale`: Factor of the reciprocal-space contribution and the self-interaction correction, i.e. of the
+  potential of the Gaussian charge clouds of width 1/α (e.g. 1/ε∞ for a long range screened by the electrons)
 
 # Returns
 Named tuple with:
@@ -52,11 +54,13 @@ function ewald_sum(pos, q, lattice;
     method="ewald",
     include_short::Bool=true,
     include_long::Bool=!(method in ("zahn", "wolf")),
-    subtract_self::Bool=!(method in ("zahn", "wolf"))
+    subtract_self::Bool=!(method in ("zahn", "wolf")),
+    long_range_scale=1.0
 )
 
     @assert length(q) == length(pos) "length(q) must equal number of atoms"
-    @assert abs(sum(q)) < 1e-8 "Periodic PME requires a neutral cell unless you add a neutralizing background"
+    lowercase(method) ∈ ("wolf", "zahn") || abs(sum(q)) < 1e-8 ||
+        error("The Ewald sum (method = ewald) needs a neutral cell: the charges add up to $(sum(q)). Use method = wolf or zahn.")
 
     lattice_inv = inv(lattice)
     α = alpha == 0. ? (alpha_factor / rcut) : alpha
@@ -76,11 +80,11 @@ function ewald_sum(pos, q, lattice;
     sr_time = @elapsed Es = include_short ? ke * ewald_real!(phi_s, pos, q, Rs, lattice, point_grid, α, rcut, method=method)  : 0.0
     lr_time = @elapsed El = include_long  ? ke * ewald_recip!(phi_l, pos, q, lattice, lattice_inv, α, mesh_spacing)                     : 0.0
 
-    phi = ke .* (phi_s .+ phi_l)
+    phi = ke .* (phi_s .+ long_range_scale .* phi_l)
 
     Eself = 0.0
     if subtract_self
-        c = ke * α / sqrt(pi)
+        c = long_range_scale * ke * α / sqrt(pi)
         Eself = -c * sum(q .^ 2)
         phi .-= 2c .* q
     end
@@ -90,9 +94,9 @@ function ewald_sum(pos, q, lattice;
         potentials = phi,
         potentials_short = phi_s,
         potentials_long = phi_l,
-        energy = Es + El + Eself,
+        energy = Es + long_range_scale * El + Eself,
         energy_short = Es,
-        energy_long = El,
+        energy_long = long_range_scale * El,
         energy_self = Eself,
         grid_time = grid_time,
         time_short = sr_time,
@@ -110,7 +114,7 @@ center, so an image translated by T can only contain neighbors if |T| ≤ rcut +
 translations without neighbors, which do not change the sum.
 """
 function ewald_translation_vectors(pos, lattice, rcut)
-    Rs = get_translation_vectors(get_Rmax(lattice, rcut=rcut))
+    Rs = get_translation_vectors(get_Rmax(lattice, rcut=rcut, positions=reduce(hcat, pos)))
     center = sum(pos) / length(pos)
     ρ = maximum(r -> norm(r - center), pos)
     Ts = frac_to_cart(Rs, lattice)
@@ -160,8 +164,11 @@ The interaction kernel is selected via `method`:
     electrostatics without reciprocal-space contributions.
 
 - `"zahn"`:
-    Similar to Wolf, but may include additional corrections (e.g. linear/force
-    shifting) to improve smoothness and neutrality at the cutoff.
+    Damped shifted force (Zahn, Fennell and Gezelter)
+
+        erfc(α r) / r - erfc(α rcut) / rcut + (erfc(α rcut) / rcut² + 2α/√π exp(-α² rcut²) / rcut) (r - rcut)
+
+    Potential and force go to zero at `rcut`.
 """
 function ewald_real!(phi, pos, qs, Rs, lattice, point_grid, alpha, rcut; method="ewald")
 
@@ -201,7 +208,64 @@ function get_realspace_kernel(method)
 end
 ewald_kernel(r, α, rcut) = erfc(α * r) / r
 wolf_kernel(r, α, rcut) = ewald_kernel(r, α, rcut) - erfc(α * rcut) / rcut
-zahn_kernel(r, α, rcut) = ewald_kernel(r, α, rcut) - (erfc(α*rcut)/(rcut^2) + 2α/(√π)*exp(-(α*rcut)^2)/rcut)*(r - rcut)
+# damped shifted force (Fennell and Gezelter, J. Chem. Phys. 124, 234104 (2006)): value and derivative vanish at rcut
+zahn_kernel(r, α, rcut) = ewald_kernel(r, α, rcut) - erfc(α * rcut) / rcut +
+                          (erfc(α * rcut) / rcut^2 + 2α / √π * exp(-(α * rcut)^2) / rcut) * (r - rcut)
+
+"""
+    pme_green(box_inv, alpha, mesh)
+
+Reciprocal-space factors of the particle mesh Ewald sum on the FFT grid `mesh` (as in `ewald_recip!`): the Ewald
+Green's function divided by the squared spline factors of spreading and interpolation, `4π exp(-G²/4α²) / G² / b²`
+(0 for G = 0: tin-foil boundary conditions), and the three Cartesian components of the reciprocal lattice vectors G of
+the grid points, set to 0 at the Nyquist frequencies so that derivatives of real grids stay real.
+"""
+function pme_green(box_inv, alpha, mesh)
+    Nx, Ny, Nz = mesh
+    Gmat = SMatrix{3, 3}(2π * transpose(box_inv))
+    g1, g2, g3 = Gmat[:, 1], Gmat[:, 2], Gmat[:, 3]
+    p = 4
+    freq(i, N) = (i - 1 <= N ÷ 2) ? (i - 1) : (i - 1 - N)
+    nyquist(i, N) = iseven(N) && i - 1 == N ÷ 2
+    bx = [_sinc(π * freq(i, Nx) / Nx)^p for i in 1:Nx]
+    by = [_sinc(π * freq(j, Ny) / Ny)^p for j in 1:Ny]
+    bz = [_sinc(π * freq(k, Nz) / Nz)^p for k in 1:Nz]
+    inv_4α² = 1 / (4 * alpha^2)
+    green = zeros(Float64, Nx, Ny, Nz)
+    Gc = [zeros(Float64, Nx, Ny, Nz) for _ in 1:3]
+    tforeach(1:Nz) do k
+        for j in 1:Ny, i in 1:Nx
+            G = freq(i, Nx) * g1 + freq(j, Ny) * g2 + freq(k, Nz) * g3
+            G2 = dot(G, G)
+            b2 = (bx[i] * by[j] * bz[k])^2
+            (G2 < 1e-30 || b2 < 1e-28) && continue
+            green[i, j, k] = 4π * exp(-G2 * inv_4α²) / G2 / b2
+            (nyquist(i, Nx) || nyquist(j, Ny) || nyquist(k, Nz)) && continue
+            for c in 1:3; Gc[c][i, j, k] = G[c]; end
+        end
+    end
+    return green, Gc
+end
+
+"""
+    ewald_recip_field(pos, q, box, box_inv, green, Gc)
+
+Reciprocal-space part of the electric field (Gaussian units, e/Å²) of the charges `q` at the atoms, `E = -∇φ` of the
+reciprocal-space potential of `ewald_recip!`, with the factors `green` and `Gc` of `pme_green`: the charges are spread
+on the grid, `-i G φ(G)` is transformed back per Cartesian component and interpolated to the atoms. Without self term
+(the field of a Gaussian charge vanishes at its center).
+"""
+function ewald_recip_field(pos, q, box, box_inv, green, Gc)
+    rho = zeros(Float64, size(green))
+    _spread_bspline4!(rho, pos, q, box, box_inv)
+    return _recip_field_from_potential(fft(rho) .* green, pos, box_inv, Gc)
+end
+
+# field E = -∇φ of a reciprocal-space potential φ(G) = phi_k: -i G φ(G) per Cartesian component, interpolated to the atoms
+function _recip_field_from_potential(phi_k, pos, box_inv, Gc)
+    E = [_gather_bspline4(real(ifft(-im .* Gc[c] .* phi_k)), pos, box_inv) for c in 1:3]
+    return [SVector{3, Float64}(E[1][i], E[2][i], E[3][i]) for i in eachindex(pos)]
+end
 
 """
     ewald_recip!(phi, pos, q, box, box_inv, alpha, mesh_spacing)

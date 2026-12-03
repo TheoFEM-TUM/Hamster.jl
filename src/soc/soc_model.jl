@@ -60,7 +60,7 @@ function SOCModel(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, conf=g
     MPI.Bcast!(param_labels, comm, root=0)
     MPI.Barrier(comm)
 
-    params = init_soc_params(param_labels, conf)
+    params = init_soc_params(param_labels, conf, warn=rank==0)
     return SOCModel(params, param_labels, types_per_strc, soc_matrices_per_type, Rs_info, update_soc)
 end
 
@@ -116,17 +116,23 @@ Computes the gradient of loss w.r.t. the SOC model's parameters.
 - `dL_dHr`: Gradient of the loss w.r.t. the Hamiltonian matrix elements.
 
 # Returns:
-- `dparams`: A vector containing the gradient of the loss w.r.t. the model parameters.
+- `dparams`: A vector containing the gradient of the loss w.r.t. the model parameters (zero if the parameters are not
+  updated, also without the regularization term).
 """
 function get_model_gradient(soc_model::SOCModel, indices, reg, dL_dHr; soc=true)
     dparams = zeros(length(soc_model.params))
-    if soc_model.update
-        for (n, index) in enumerate(indices), param_index in eachindex(dparams)
-            iR0 = soc_model.Rs_info[2, index]
-            Msoc = BlockDiagonal([ifelse(check_param_type(soc_model, param_index, type), 1, 0) .* soc_model.matrices[type]
-                                for type in soc_model.types_per_strc[index]])
-            Msoc = convert_block_matrix_to_sparse(Msoc)
-            dparams[param_index] += real(sum(dL_dHr[n][iR0] .* Msoc))
+    soc_model.update || return dparams
+    for (n, index) in enumerate(indices)
+        dL_dHr0 = dL_dHr[n][soc_model.Rs_info[2, index]]
+        offset = 0
+        for type in soc_model.types_per_strc[index]
+            Msoc = soc_model.matrices[type]
+            block = offset+1:offset+size(Msoc, 1)
+            param_index = findfirst(==(type), soc_model.param_labels)
+            if !isnothing(param_index)
+                dparams[param_index] += real(sum_product(Msoc, dL_dHr0[block, block]))
+            end
+            offset += size(Msoc, 1)
         end
     end
     dparams_penal = backward(reg, soc_model.params)
@@ -141,28 +147,36 @@ Initializes spin-orbit coupling (SOC) parameters for a given set of ions based o
 # Arguments
 - `ions`: A collection of ion objects.
 - `conf`: (Optional) Configuration object used for consistency checks. Defaults to `get_empty_config()`.
-- `initas`: (Optional) Specifies the initialization method:
-  - `'z'`: Initializes all parameters to zero.
-  - `'o'`: Initializes all parameters to one.
-  - `'r'`: Initializes parameters with random values.
-  - File path or identifier: Reads SOC parameters from an external source.
+- `initas`: (Optional) Specifies the initialization method (see [`get_init_mode`](@ref)):
+  - `zeros`: Initializes all parameters to zero.
+  - `ones`: Initializes all parameters to one.
+  - `rand`: Initializes parameters with random values.
+  - File path: Reads SOC parameters from a parameter file. Elements of the file that are not in `ion_types` are
+    ignored; elements without an entry in the file start from zero (with a warning if `warn=true`).
 """
-function init_soc_params(ion_types, conf=get_empty_config(); initas=get_soc_init_params(conf))
+function init_soc_params(ion_types, conf=get_empty_config(); initas=get_soc_init_params(conf), warn=true)
+    get_load_model(conf) && return model_parameter_values(conf, "soc", string.(ion_types))
     Nparams = length(ion_types)
-    if initas[1] == 'z'
+    init_mode = get_init_mode(initas)
+    if init_mode == :zeros
         return zeros(Nparams)
-    elseif initas[1] == 'o'
+    elseif init_mode == :ones
         return ones(Nparams)
-    elseif initas[1] == 'r'
+    elseif init_mode == :rand
         return rand(Nparams)
     else
         params = zeros(Nparams)
         _, _, unique_ion_types, soc_params, conf_values = read_params(initas)
-        check_consistency(conf_values, conf)
-        for (n, type) in enumerate(element_to_number.(unique_ion_types))
-            params[findfirst(t->type==t, ion_types)] = soc_params[n]
+        check_consistency(conf_values, conf, params_file=initas)
+        file_types = element_to_number.(unique_ion_types)
+        for (n, type) in enumerate(file_types)
+            index = findfirst(t->type==t, ion_types)
+            isnothing(index) || (params[index] = soc_params[n])
         end
-
+        missing_types = filter(t -> t ∉ file_types, ion_types)
+        if warn && !isempty(missing_types)
+            @warn "No SOC parameter for $(join(number_to_element.(missing_types), ", ")) in $initas; it starts from zero."
+        end
         return params
     end
 end
@@ -227,8 +241,8 @@ Writes the parameters of a spin-orbit coupling (SOC) model to a file.
 - `conf`: Configuration settings (default: an empty configuration from `get_empty_config()`).
 """
 function write_params(soc_model::SOCModel, conf=get_empty_config())
-    parameters, parameter_values, _, _, conf_values, ewald_types, ewald_parameters = read_params("params.dat")
+    parameters, parameter_values, _, _, conf_values, ewald_types, ewald_parameters, pol_types, pol_parameters = read_params("params.dat")
     check_consistency(conf_values, conf)
     write_params(parameters, parameter_values, number_to_element.(soc_model.param_labels), soc_model.params, conf,
-                 ewald_types=ewald_types, ewald_parameters=ewald_parameters)
+                 ewald_types=ewald_types, ewald_parameters=ewald_parameters, pol_types=pol_types, pol_parameters=pol_parameters)
 end

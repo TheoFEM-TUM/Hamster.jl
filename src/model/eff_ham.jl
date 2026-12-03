@@ -28,12 +28,14 @@ function EffectiveHamiltonian(strcs, bases, comm, conf=get_empty_conf();
                               label="",
                               write_summary=true,
                               training=false,
+                              keep_rllm=false,
                               sparse_iterators=true)
 
     if isempty(strcs) && isempty(bases)
         return EffectiveHamiltonian(0, Nothing[], String[], Dense(), Dense(), 1e-10, Tuple{Int64, Int64, Int64}[], false, [zeros(3, 1)], nothing)
     end
 
+    check_model_species(strcs, conf)
     if rank == 0 && verbosity > 0; println("Building effective Hamiltonian model..."); end
     eff_ham_begin_time = MPI.Wtime() 
 
@@ -50,13 +52,15 @@ function EffectiveHamiltonian(strcs, bases, comm, conf=get_empty_conf();
     if tb_model
         if rank == 0 && verbosity > 1; println("   Getting TB model..."); end
         begin_time = MPI.Wtime()
-        models = (models..., TBModel(strcs, bases, comm, conf, rank=rank, nranks=nranks, label=label, write_summary=write_summary))
+        models = (models..., TBModel(strcs, bases, comm, conf, rank=rank, nranks=nranks, label=label, write_summary=write_summary,
+                                       keep_rllm=keep_rllm))
         tb_time = MPI.Wtime() - begin_time
         if rank == 0 && verbosity > 1; println("    TB time: $tb_time s"); end
     end
     if ml_model && tb_model
         if rank == 0 && verbosity > 1; println("   Getting ML model..."); end
         begin_time = MPI.Wtime()
+        isnothing(ml_data_points) && apply_ml_settings!(conf)
         kernel = HamiltonianKernel(strcs, bases, models[1], comm, conf, rank=rank, nranks=nranks, data_points=ml_data_points,
                                    label=label, write_summary=write_summary)
         models = (models..., kernel)
@@ -215,7 +219,8 @@ function get_ml_data_points(eff_ham, conf=get_empty_config(); tb_model=get_tb_mo
 end
 
 """
-    get_sparse_iterator(strc, basis, conf=get_empty_config(), rcut=get_rcut(conf))
+    get_sparse_iterator(strc, basis, conf=get_empty_config(), rcut=get_rcut(conf), rcut_tol=get_rcut_tol(conf);
+                        soc=get_soc(conf), rcut_pair_selection=get_rcut_pair_selection(conf))
 
 Constructs an iterator that generates sparse matrix indices for interactions within a specified cutoff radius.
 
@@ -223,22 +228,36 @@ Constructs an iterator that generates sparse matrix indices for interactions wit
 - `strc`: A structure object containing information about ions, positions, lattice, and grid points.
 - `basis`: A basis object, containing the orbitals associated with each ion.
 - `conf`: Configuration object, which contains relevant simulation parameters.
-- `rcut`: A cutoff radius, that defines the maximum distance for interactions to be included.
+- `rcut`: A cutoff radius, that defines the maximum distance for interactions to be included (pair cutoffs
+  `rcut_<A>_<B>` of `conf` up to `rcut`; pairs with cutoff 0 keep only on-site terms).
+- `rcut_tol`: Width of the smooth cutoff, see [`pair_in_cutoff`](@ref).
+- `rcut_pair_selection`: value of the `rcut_pair_selection` tag, see [`pair_in_cutoff`](@ref).
 
 # Returns
 - `indices`: A vector of vectors, where each sub-vector corresponds to a specific grid point (denoted by `R`) 
   and contains tuples `(i, j)` representing the sparse matrix indices for interactions within the cutoff radius.
 """
-function get_sparse_iterator(strc, basis, conf=get_empty_config(), rcut=get_rcut(conf); soc=get_soc(conf))
+function get_sparse_iterator(strc, basis, conf=get_empty_config(), rcut=get_rcut(conf), rcut_tol=get_rcut_tol(conf);
+                             soc=get_soc(conf), rcut_pair_selection=get_rcut_pair_selection(conf))
     Norb_per_ion = soc ? 2 .* length.(basis.orbitals) : length.(basis.orbitals)
     offset = cumsum(vcat(0, Norb_per_ion[1:end-1]))
     TRs = [SVector{3, Float64}(T) for T in eachcol(frac_to_cart(strc.Rs, strc.lattice))]
     NR = size(strc.Rs, 2)
+    rcuts = get_rcut_matrix(conf; rcut=rcut)
     parts = tmap(grid_cell_chunks(strc.point_grid)) do chunk
         indices = [Tuple{Int64, Int64}[] for _ in 1:NR]
         for (grid_point, inds) in chunk, nn_grid_point in nn_grid_points(grid_point, strc.point_grid.dictR),
             (jion, R) in strc.point_grid.dictR[nn_grid_point], iion in inds
-            normdiff(strc.ions[iion].pos, strc.ions[jion].pos - TRs[R]) ≤ rcut || continue
+            rcut_pair = rcuts[strc.ions[iion].type, strc.ions[jion].type]
+            r_ref = normdiff(strc.ions[iion].pos, strc.ions[jion].pos - TRs[R])
+            if iszero(rcut_pair)
+                iszero(r_ref) || continue
+            elseif rcut_pair_selection == "frame"
+                r_dist = normdiff(strc.ions[iion].pos - strc.ions[iion].dist, strc.ions[jion].pos - TRs[R] - strc.ions[jion].dist)
+                r_dist < rcut_pair + max(rcut_tol, 0.0) || continue
+            else
+                r_ref ≤ rcut_pair || continue
+            end
             for iorb in 1:Norb_per_ion[iion], jorb in 1:Norb_per_ion[jion]
                 push!(indices[R], (offset[iion] + iorb, offset[jion] + jorb))
             end

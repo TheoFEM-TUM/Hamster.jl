@@ -163,7 +163,7 @@ Interpolates an overlap and stores the resulting cubic spline in the overlap's `
 function interpolate_overlap(overlap, conf::Config)
     itper = AdaptiveInterpolator(conf)
     ns = Int64[get_n(conf, number_to_element(overlap.ion_label.types[i])) for i in 1:2]
-    αs = Float64[get_alpha(conf, number_to_element(overlap.ion_label.types[i])) for i in 1:2]
+    αs = [l -> get_alpha(conf, number_to_element(overlap.ion_label.types[i]), l) for i in 1:2]
     f(r) = distance_dependence(overlap.type, overlap.orbconfig, r, ns, αs)
     xs, ys = interpolate_f(itper, f)
     return CubicSpline(xs, ys)
@@ -179,7 +179,7 @@ Computes the distance-dependent interaction between two orbitals, based on their
 - `orbconfig::OrbitalConfiguration`: The configuration of the orbitals involved in the interaction, which determines the orbital angular momenta.
 - `r`: The distance between the two orbitals in the interaction.
 - `ns`: A vector containing the quantum numbers `n` for the two orbitals.
-- `αs`: A vector containing the exponential decay factors `α` for the two orbitals.
+- `αs`: A vector containing the exponential decay factors `α` for the two orbitals, or functions of the angular momentum `l` of the orbital that return `α` (orbital-specific `α`, see `get_alpha`).
 
 # Returns
 - The integral `I` of the overlap function between the two orbitals over the given distance `r`, modified by a sign factor if necessary.
@@ -191,10 +191,11 @@ integrand has cusps (exponential radial functions), and the cubature stops at an
 1e-6), well below the interpolation tolerance.
 """
 function distance_dependence(ME, orbconfig, r, ns, αs)::Float64
-    R₁ = ndict[ns[1]](αs[1]); R₂ = ndict[ns[2]](αs[2])
     param = string(ME)
     m = mdict_inv[param[3]]
     l₁, l₂ = typeof(orbconfig) == MirrOrb ? (ldict_inv[param[2]], ldict_inv[param[1]]) : (ldict_inv[param[1]], ldict_inv[param[2]])
+    α₁, α₂ = αs[1] isa Number ? αs[1] : αs[1](l₁), αs[2] isa Number ? αs[2] : αs[2](l₂)
+    R₁ = ndict[ns[1]](α₁); R₂ = ndict[ns[2]](α₂)
     sign = l₁ > l₂ ? (-1)^(l₁+l₂) : 1
     Y₁, Y₂ = get_spherical.([l₁, l₂], m)
     f = Overlap(Y₁, R₁, zeros(3), Y₂, R₂, [0., 0., r])
@@ -243,27 +244,62 @@ function save_rllm(rllm_dict, comm; filename="rllm.dat", rank=0, nranks=1)
     end
 end
 
+"""
+    rank_rllm_filename(rllm_file, rank)
+
+Temporary file in which `rank` stores its part of the rllm data during `precalc_rllm`. It is always an HDF5 file,
+also if `rllm_file` is a text file (`.dat`).
+"""
+rank_rllm_filename(rllm_file, rank) = get_rank_filename(splitext(rllm_file)[1] * ".h5", rank)
+
+"""
+    combine_local_rllm_files(filename, comm; rank=0, nranks=1)
+
+Merges the temporary rllm files of all ranks (see `rank_rllm_filename`) into `filename` (HDF5 or text format, by
+its extension) and deletes them. Entries already in `filename` are kept.
+"""
 function combine_local_rllm_files(filename, comm; rank=0, nranks=1)
-    for r in 0:nranks
-        rank_filename = get_rank_filename(filename, r)
-        if rank == 0 && isfile(rank_filename)
-            rllm_dict = Dict{String, Matrix}()
-            h5open(rank_filename, "r") do f1
-                for key in keys(f1)
-                    rllm_dict[key] = read(f1[key])
+    if rank == 0
+        rllm_data = Dict{String, Matrix{Float64}}()
+        for r in 0:nranks-1
+            rank_filename = rank_rllm_filename(filename, r)
+            isfile(rank_filename) || continue
+            h5open(rank_filename, "r") do file
+                for key in keys(file)
+                    rllm_data[key] = read(file[key])
                 end
             end
             rm(rank_filename)
-            h5open(filename, "cw") do f2
-                for (key, data) in rllm_dict
-                    if !haskey(f2, key)
-                        f2[key] = data
-                    end
-                end
+        end
+        isempty(rllm_data) || append_rllm(filename, rllm_data)
+    end
+    MPI.Barrier(comm)
+end
+
+"""
+    append_rllm(filename, rllm_data)
+
+Adds the rllm data `rllm_data` (overlap label => matrix with the columns x and y) to `filename` (HDF5 or text
+format, by its extension), except for overlaps that are already in the file.
+"""
+function append_rllm(filename, rllm_data)
+    if occursin(".h5", filename)
+        h5open(filename, "cw") do file
+            for (key, data) in rllm_data
+                haskey(file, key) || (file[key] = data)
+            end
+        end
+    else
+        existing = isfile(filename) ? Set(line[1] for line in split_lines(open_and_read(filename))[1:3:end]) : Set{String}()
+        open(filename, "a") do file
+            for (key, data) in rllm_data
+                key in existing && continue
+                println(file, key)
+                println(file, join("  " .* string.(data[:, 1])))
+                println(file, join("  " .* string.(data[:, 2])))
             end
         end
     end
-    MPI.Barrier(comm)
 end
 
 """
@@ -285,17 +321,20 @@ function read_rllm(
     file = nothing
 ) where {T}
 
-    if occursin(".h5", filename)
+    if occursin(".h5", filename) || !isnothing(file)
         if isnothing(file)
             file = h5open(filename, "r", comm)
             close_file = true
         else
             close_file = false
         end
+        radial_file = haskey(file, "model/rllm") ? file["model/rllm"] : file
         for overlap in overlaps
             overlap_str = string(overlap, apply_oc=true)
+            haskey(radial_file, overlap_str) ||
+                error("Radial table $overlap_str missing in $(HDF5.filename(file))")
 
-            data = read(file[overlap_str])  # force full read
+            data = read(radial_file[overlap_str])  # force full read
 
             rllm_dict[overlap_str] =
                 CubicSpline(data[:, 1], data[:, 2])
@@ -367,7 +406,7 @@ function precalc_rllm(bases, conf=get_empty_config();
     start = rank * chunk + 1; stop  = min((rank + 1) * chunk, noverlaps)
     local_unique_overlaps = unique_overlaps[start:stop]
 
-    rank_rllm_file = nranks > 1 ? get_rank_filename(rllm_file, rank) : rllm_file
+    rank_rllm_file = nranks > 1 ? rank_rllm_filename(rllm_file, rank) : rllm_file
     rllm_dict = Dict{String, CubicSpline{Float64}}()
     interpolate_overlaps!(rllm_dict, local_unique_overlaps, conf, verbosity=rank == 0 ? verbosity : 0)
     save_rllm(rllm_dict, comm, filename=rank_rllm_file, rank=rank, nranks=nranks)

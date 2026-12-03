@@ -1,7 +1,7 @@
 """
     update_tb=haskey(conf, "Optimizer")
 
-The `update_tb` tag determines whether/which parameters of the TB model are updated during the optimization. Defaults to `true` if an `Optimizer` block is provided.
+The `update_tb` tag determines whether/which parameters of the TB model are updated during the optimization: `true`, `false`, or a list of parameter indices in the order of `params.dat`. Defaults to `true` if an `Optimizer` block is provided.
 """
 function get_update_tb(conf::Config, NV)::Vector{Bool}
     update_tb = Vector{Bool}(undef, NV)
@@ -11,19 +11,29 @@ function get_update_tb(conf::Config, NV)::Vector{Bool}
         if conf("update_tb", "Optimizer") isa Bool
             update_tb .= conf("update_tb", "Optimizer") ? true : false
         else
-            update_tb .= map(index -> index ∈ conf("update_tb", "Optimizer"), eachindex(update_tb))
+            indices = conf("update_tb", "Optimizer")
+            for index in indices
+                1 ≤ index ≤ NV || error("update_tb: parameter index $index is out of range (the model has $NV TB parameters).")
+            end
+            update_tb .= map(index -> index ∈ indices, eachindex(update_tb))
         end
     end
     return update_tb
 end
 
-@configtag loss String "MAE" " loss function for optimization (MAE, MSE)." "Optimizer" category="loss and learning rate"
+@configtag loss String "MAE" " loss function for optimization (MAE, MSE)." "Optimizer" category="loss and learning rate" values=["MAE", "MSE"]
 @configtag lr Float64 0.1 "learning rate for gradient descent." "Optimizer" category="loss and learning rate" see_also=["lr_min"]
 @configtag lr_min Float64 get_lr(conf) "final learning rate when using learning rate decay if lr≠lr_min." "Optimizer" category="loss and learning rate" default_doc="same as lr (no decay)"
 @configtag niter Int64 1 "number of gradient descent steps." "Optimizer" category="loss and learning rate"
 @configtag lreg Int64 2 "norm for regularization (1=L1, 2=L2)." "Optimizer" category="loss and learning rate" see_also=["lambda", "barrier"]
 @configtag lambda Float64 0. "regularization constant" "Optimizer" category="loss and learning rate"
 @configtag barrier Float64 0. "parameter magnitude where regularization kicks in." "Optimizer" category="loss and learning rate"
+
+@configtag offset Bool false "subtract a fitted constant energy offset (model minus reference) from the eigenvalue errors of each structure in the loss, so that a rigid shift of the reference energy zero costs nothing in the fit; the absolute energy zero is then not fitted." "Optimizer" category="loss and learning rate" see_also=["offset_mode", "weighted_offset", "offset_step", "onsite_shift"]
+@configtag offset_mode String "system" "granularity of the energy offset (`offset = true`): one offset per system (`system`), a single offset for all structures (`one`), or one offset per structure, refitted on the fly (`individual`)." "Optimizer" category="loss and learning rate" values=["system", "one", "individual"] see_also=["offset"]
+@configtag weighted_offset Bool true "average the energy offset of each structure (model minus reference) with the band and k-point weights of the loss; if false, it is the plain mean difference over all bands and k-points, independent of the weights." "Optimizer" category="loss and learning rate" see_also=["offset"]
+@configtag offset_step Int64 get_niter(conf) "iteration up to which the energy offsets are refitted from the model eigenvalues (averaged per system over all MPI ranks); from this iteration on they are frozen." "Optimizer" category="loss and learning rate" default_doc="niter" see_also=["offset"]
+@configtag onsite_shift String "none" "shift the diagonal onsite parameters of the TB model by minus the mean energy offset across systems (only if `offset = true`): after every update step (`step`), once at the end of the optimization (`end`), or never (`none`)." "Optimizer" category="loss and learning rate" values=["step", "end", "none"] see_also=["offset"]
 
 """
 **wE**=ones
@@ -54,13 +64,17 @@ This tag tells Hamster where to load the training dataset used during model eval
 - **HDF5 (`.h5`) file**  
   Must contain the datasets:
   - `eigenvalues` with shape **[Nbands × Nkpoints × Nstructures]**
-  - `kpoints` with shape **[3 × Nkpoints × Nstructures]**
+  - `kpoints` with shape **[3 × Nkpoints × Nstructures]** or **[3 × Nkpoints]**
 
-The datasets must correspond structure-by-structure to the training set.  
+  In *md* mode, the datasets must correspond structure-by-structure to the training set. In *pc* mode, the file must contain
+  a single structure (`Nstructures = 1`, or the datasets without the last dimension).
+
 The number of bands in the data does *not* need to match the Hamster basis size; only the subset starting at `bandmin` is used.
+
+The energies are expected in eV; for data in Hartree or Rydberg (e.g. from OpenMX), set `data_unit`.
 """
 get_train_data(conf::Config)::String = conf("train_data", "Optimizer") == "default" ? "EIGENVAL" : conf("train_data", "Optimizer")
-@configtag train_data String "EIGENVAL" "path to the training data: a VASP EIGENVAL (pc mode) or an HDF5 file with eigenvalues and kpoints." "Optimizer" getter=:custom category="data" see_also=["train_mode", "bandmin"]
+@configtag train_data String "EIGENVAL" "path to the training data: a VASP EIGENVAL (pc mode) or an HDF5 file with eigenvalues and kpoints (pc or md mode)." "Optimizer" getter=:custom category="data" see_also=["train_mode", "bandmin"]
 
 """
 *val_data*=EIGENVAL
@@ -77,25 +91,30 @@ This tag tells Hamster where to load the validation dataset used during model ev
 - **HDF5 (`.h5`) file**  
   Must contain the datasets:
   - `eigenvalues` with shape **[Nbands × Nkpoints × Nstructures]**
-  - `kpoints` with shape **[3 × Nkpoints × Nstructures]**
+  - `kpoints` with shape **[3 × Nkpoints × Nstructures]** or **[3 × Nkpoints]**
 
-The datasets must correspond structure-by-structure to the validation set.  
+  In *md* mode, the datasets must correspond structure-by-structure to the validation set. In *pc* mode, the file must contain
+  a single structure (`Nstructures = 1`, or the datasets without the last dimension).
+
 The number of bands in the data does *not* need to match the Hamster basis size; only the subset starting at `val_bandmin` is used.
+
+The energies are converted with the same `data_unit` as the training data.
 """
 get_val_data(conf::Config)::String = conf("val_data", "Optimizer") == "default" ? "EIGENVAL" : conf("val_data", "Optimizer")
 @configtag val_data String "EIGENVAL" "path to the validation data (same formats as train_data)." "Optimizer" getter=:custom category="validation" see_also=["val_mode"]
+@configtag data_unit String "eV" "energy unit of train_data and val_data (eV, Hartree, Ry; not case sensitive); the energies are converted to eV when they are read." "Optimizer" category="data" see_also=["train_data", "val_data"] values=["eV", "Hartree", "Ry"]
 
 
 @configtag bandmin Int64 1 "lowest band index to include in optimization." "Optimizer" category="bands and weights"
 @configtag bandinclude Vector{Int64} Int64[] "indices of additional bands to be included in the fit." "Optimizer" category="bands and weights"
 @configtag bandmultiplicity Int64 1 "Factor used to scale reference-cell band indices, including `bandmin` and `bandinclude`, for supercell calculations." "Optimizer" category="bands and weights"
 @configtag val_bandmin Int64 get_bandmin(conf) "lowest band index to include in validation set." "Optimizer" category="validation" default_doc="same as bandmin"
-@configtag hr_fit Bool false "switches to fitting the model to Hamiltonian data." "Optimizer" category="data"
+@configtag hr_fit Bool false "switches to fitting the model to Hamiltonian data: a Wannier90 `hr.dat` file (the H(R) are divided by the degeneracies of R, as in the Fourier sum of Wannier90) or an HDF5 file with the datasets `Hr` and `Rs`." "Optimizer" category="data"
 
 """
     eig_fit=true (false if hr_fit)
 
-The `eig_fit` tag switches on fitting the effective Hamiltonian to eigenvalue data. If both `hr_fit` and `eig_fit` are true, the model is first fit to Hamiltonian data and then to eigenvalue data.
+The `eig_fit` tag states that the effective Hamiltonian is fit to eigenvalue data; the training data is selected by `hr_fit` (Hamiltonian data if `hr_fit = true`, else eigenvalues). At the moment `eig_fit` only sets the default of `eig_val`: a combined fit, first to Hamiltonian and then to eigenvalue data, is not implemented.
 """
 function get_eig_fit(conf::Config)::Bool
     if conf("eig_fit", "Optimizer") == "default"
@@ -118,12 +137,12 @@ get_eig_val(conf::Config)::Bool = conf("eig_val", "Optimizer") == "default" ? ge
 The `train_mode` flag switches between different optimization modes (`PC`, `MD`, `universal`; not case sensitive).
 
 Defaults:
- - `"pc"` — if no `Supercell` block is present.
+ - `"pc"` — if no `Supercell` block is present (or it only sets `val_xdatcar`, `val_poscar`).
  - `"md"` — if a `Supercell` block is present but only one system is found.
 """
 function get_train_mode(conf)::String
     if conf("train_mode", "Optimizer") == "default" 
-        if haskey(conf, "Supercell")
+        if has_trajectory(conf)
             return "md"
         else
             return "pc"
@@ -132,15 +151,15 @@ function get_train_mode(conf)::String
         return lowercase(conf("train_mode", "Optimizer"))
     end
 end
-@configtag train_mode String "pc" "type of training data: pc (primitive cell), md (supercells), universal or mixed (not case sensitive)." "Optimizer" getter=:custom default_doc="md with a Supercell block, else pc" category="data"
+@configtag train_mode String "pc" "type of training data: pc (primitive cell), md (supercells), universal or mixed (not case sensitive)." "Optimizer" getter=:custom default_doc="md with a Supercell block (more than val_xdatcar, val_poscar), else pc" category="data" values=["pc", "md", "universal", "mixed"]
 
 """
     val_mode=PC
 
-The `val_mode` flag switches between different modes for model validation (PC, MD, mixed, multi; not case sensitive).
+The `val_mode` flag switches between different modes for model validation (PC, MD, universal, mixed; not case sensitive).
 """
 get_val_mode(conf::Config)::String = conf("val_mode", "Optimizer") == "default" ? get_train_mode(conf) : lowercase(conf("val_mode", "Optimizer"))
-@configtag val_mode String "pc" "type of validation data (pc, md, mixed, multi; not case sensitive)." "Optimizer" getter=:custom default_doc="same as train_mode" category="validation"
+@configtag val_mode String "pc" "type of validation data (pc, md, universal, mixed; not case sensitive)." "Optimizer" getter=:custom default_doc="same as train_mode" category="validation" values=["pc", "md", "universal", "mixed"]
 
 """
     validate=false (true if `val_mode` is set)
@@ -149,22 +168,23 @@ The `validate` tag switches on model validation (usually no need to set this man
 """
 function get_validate(conf::Config)::Bool
     if conf("validate", "Optimizer") == "default"
-       return conf("val_mode", "Optimizer") == "default" && conf("val_data", "Optimizer") == "default" ? false : true
+       return conf("val_mode", "Optimizer") == "default" && conf("val_data", "Optimizer") == "default" &&
+              !separate_val_structures(conf) ? false : true
     else
         conf("validate", "Optimizer")
     end
 end
-@configtag validate Bool false "validate the model during the fit (usually set automatically)." "Optimizer" getter=:custom default_doc="true if val_mode or val_data is set" category="validation"
+@configtag validate Bool false "validate the model during the fit (usually set automatically)." "Optimizer" getter=:custom default_doc="true if val_mode, val_data or val_xdatcar is set" category="validation"
 
 
 @configtag val_ratio Float64 ifelse(get_validate(conf),0.2,0.) "ratio between training and validation set size." "Optimizer" category="validation" default_doc="0.2 if validate = true, else 0"
-@configtag val_weights Bool false "if true, same weights are used for training and validation." "Optimizer" category="validation"
+@configtag val_weights Bool false "if true, same weights are used for training and validation (wE, wk and the weights dataset of the validation data)." "Optimizer" category="validation"
 @configtag printeachbatch Bool get_verbosity(conf)>1 "profiler prints after each batch." "Optimizer" category="output" default_doc="true if verbosity > 1"
 @configtag printeachiter Int64 1 "iteration interval for profiler prints." "Optimizer" category="output"
 @configtag valeachiter Int64 1 "iteration interval for validation." "Optimizer" category="validation"
 
-@configtag update_tb Bool true "update the TB parameters in a fit: true, false, or a list of parameter indices." "Optimizer" getter=:custom value=(conf -> conf("update_tb", "Optimizer") == "default" ? haskey(conf, "Optimizer") : conf("update_tb", "Optimizer")) default_doc="true in a fit" category="parameters"
-@configtag wE Vector{Float64} Float64[] "weight of each band in the loss; single bands or ranges can be set with wE_<band> or wE_<first>-<last> (e.g. wE_3 = 2, wE_10-20 = 0.5)." "Optimizer" getter=:custom value=(conf -> conf("wE", "Optimizer") == "default" ? "1 for all bands" : conf("wE", "Optimizer")) default_doc="1 for all bands" category="bands and weights" see_also=["wk", "bandmin"]
+@configtag update_tb Bool true "update the TB parameters in a fit: true, false, or a list of parameter indices (in the order of params.dat)." "Optimizer" getter=:custom value=(conf -> conf("update_tb", "Optimizer") == "default" ? haskey(conf, "Optimizer") : conf("update_tb", "Optimizer")) default_doc="true in a fit" category="parameters"
+@configtag wE Vector{Float64} Float64[] "weight of each band in the loss; single bands or ranges can be set with wE_<band> or wE_<first>-<last> (e.g. wE_3 = 2, wE_10-20 = 0.5). Ignored if the training structures differ in the number of bands; per-structure weights can be given as a weights dataset in the HDF5 eigenvalue file." "Optimizer" getter=:custom value=(conf -> conf("wE", "Optimizer") == "default" ? "1 for all bands" : conf("wE", "Optimizer")) default_doc="1 for all bands" category="bands and weights" see_also=["wk", "bandmin"]
 @configtag wk Vector{Float64} Float64[] "weight of each k-point in the loss; single k-points or ranges can be set with wk_<k> or wk_<first>-<last> (e.g. wk_1 = 5)." "Optimizer" getter=:custom value=(conf -> conf("wk", "Optimizer") == "default" ? "1 for all k-points" : conf("wk", "Optimizer")) default_doc="1 for all k-points" category="bands and weights" see_also=["wE"]
-@configtag eig_fit Bool true "fit to eigenvalue data (with hr_fit: first to the Hamiltonian, then to the eigenvalues)." "Optimizer" getter=:custom default_doc="true (false if hr_fit = true)" category="data" see_also=["hr_fit"]
+@configtag eig_fit Bool true "fit to eigenvalue data; at the moment only the default of eig_val (the training data is chosen by hr_fit)." "Optimizer" getter=:custom default_doc="true (false if hr_fit = true)" category="data" see_also=["hr_fit"]
 @configtag eig_val Bool true "validate with eigenvalue data." "Optimizer" getter=:custom default_doc="same as eig_fit" category="validation"

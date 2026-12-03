@@ -43,30 +43,34 @@ end
 function TBModel(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, conf=get_empty_config();
                 rank=0,
                 nranks=1,
-                update_tb=get_update_tb(conf, nparams(bases[1])), 
+                update_tb=nothing,
                 filename = get_rllm_file(conf),
                 initas=get_init_params(conf),
                 label="",
-                write_summary=true)
-                
+                write_summary=true,
+                keep_rllm=false)
+
     if get_load_rllm(conf) == false
         rllm_file = get_rllm_file(conf)
-        if isfile(rllm_file) && rank == 0; rm(rllm_file); end
+        # keep_rllm: the tables of the training model of the same run stay (the validation set may lack some systems)
+        if isfile(rllm_file) && rank == 0 && !keep_rllm; rm(rllm_file); end
         precalc_rllm(bases, conf, rank=rank, nranks=nranks, comm=comm)
     end
     file = nothing
-    if occursin(".h5", filename)
+    if occursin(".h5", filename) || get_load_model(conf)
         if isnothing(comm)
             file = h5open(filename, "r")
         else
             file = h5open(filename, "r", comm)
         end
     end
-    hs = map(eachindex(strcs)) do n
-        get_geometry_tensor(strcs[n], bases[n], conf, file=file, comm=comm, rank=rank, nranks=nranks)
-    end
-    if occursin(".h5", filename)
-        close(file)
+    # Closed also on errors, otherwise an MPI-IO file is closed by its finalizer after MPI.Finalize
+    hs = try
+        map(eachindex(strcs)) do n
+            get_geometry_tensor(strcs[n], bases[n], conf, file=file, comm=comm)
+        end
+    finally
+        isnothing(file) || close(file)
     end
 
     param_labels_local = unique(Iterators.flatten([basis.parameters for basis in bases]))
@@ -86,11 +90,17 @@ function TBModel(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, conf=ge
     MPI.Bcast!(param_labels, comm, root=0)
     MPI.Barrier(comm)
 
-    update_tb = all(update_tb) ? fill(true, nparams) : fill(false, nparams)
+    # Indices in update_tb refer to the global parameter order (as in params.dat), so the mask is built after the gather
+    if isnothing(update_tb)
+        update_tb = get_update_tb(conf, nparams)
+    elseif length(update_tb) ≠ nparams
+        allequal(update_tb) || error("update_tb has $(length(update_tb)) entries, but the model has $nparams parameters.")
+        update_tb = fill(first(update_tb), nparams)
+    end
     params_per_strc = [[findfirst(p->p==param, param_labels) for param in basis.parameters] for basis in bases]
     model = TBModel(hs, ones(nparams), param_labels, params_per_strc, update_tb)
-    init_params!(model, conf, initas=initas)
-    write_summary && write_model_summary(model, strcs, bases, comm, rank=rank, label=label)
+    init_params!(model, conf, initas=initas, warn=rank==0)
+    write_summary && write_model_summary(model, strcs, bases, comm, conf, rank=rank, label=label)
     return model
 end
 
@@ -230,24 +240,70 @@ Initialize the parameters of a `model` based on the provided configuration and i
 
 # Keyword Arguments
 - `conf`: Configuration settings.
-- `initas`: The initialization method or file path for parameters. Defaults to `ones`.
+- `initas`: The initialization method or file path for parameters (see [`get_init_mode`](@ref)). Defaults to `ones`.
+- `warn`: Warn about model parameters that are missing in the parameter file (they keep the value 1).
 """
-function init_params!(model, conf=get_empty_config(); initas=get_init_params(conf))
-    if initas[1] == 'o'
+function init_params!(model, conf=get_empty_config(); initas=get_init_params(conf), warn=true)
+    if get_load_model(conf)
+        set_params!(model, model_parameter_values(conf, "tb", string.(model.param_labels)))
+        zero_excluded_params!(model, conf)
+        return
+    end
+    init_mode = get_init_mode(initas)
+    if init_mode == :ones
         set_params!(model, ones(length(model.params)))
-    elseif initas[1] == 'r'
+    elseif init_mode == :rand
         set_params!(model, rand(length(model.params)))
-    elseif initas[1] == 'z'
+    elseif init_mode == :zeros
         set_params!(model, zeros(length(model.params)))
     else
         parameters, parameter_values, _, _, conf_values = read_params(initas)
-        check_consistency(conf_values, conf)
-        for (v1, model_param) in enumerate(model.param_labels), (v2, file_param) in enumerate(parameters)
-            if model_param == file_param
-                model.params[v1] = parameter_values[v2]
+        check_consistency(conf_values, conf, params_file=initas)
+        file_values = Dict(zip(parameters, parameter_values))
+        missing_labels = similar(model.param_labels, 0)
+        for (v, model_param) in enumerate(model.param_labels)
+            if haskey(file_values, model_param)
+                model.params[v] = file_values[model_param]
+            else
+                push!(missing_labels, model_param)
             end
         end
+        if warn && !isempty(missing_labels)
+            @warn "$(length(missing_labels)) of $(length(model.params)) TB parameters are not in $initas and start from 1: " *
+                  join(string.(missing_labels[1:min(end, 10)]), ", ") * (length(missing_labels) > 10 ? ", ..." : "")
+        end
     end
+    zero_excluded_params!(model, conf)
+end
+
+"""
+    excluded_pair_param(label, rcuts, onsite) -> Bool
+
+Whether the TB parameter `label` belongs to a pair of elements without interactions (pair cutoff 0, see
+[`get_rcut_matrix`](@ref) for `rcuts`): a parameter between different ions (`nnlabel ≥ 1`). With `onsite = false`,
+the on-site terms of a species use its `nnlabel = 1` parameters, which are kept.
+"""
+function excluded_pair_param(label, rcuts, onsite)
+    t1, t2 = label.ion_label.types
+    iszero(rcuts[t1, t2]) || return false
+    label.nnlabel ≥ 1 || return false
+    return onsite || t1 ≠ t2
+end
+
+"""
+    zero_excluded_params!(model, conf=get_empty_config())
+
+Set the TB parameters of pairs of elements with the pair cutoff `rcut_<A>_<B> = 0` to zero (see
+[`excluded_pair_param`](@ref)). They have no matrix elements, so they stay zero in a fit and in `params.dat`.
+"""
+function zero_excluded_params!(model, conf=get_empty_config())
+    any(iszero, values(get_pair_rcuts(conf))) || return model
+    rcuts = get_rcut_matrix(conf)
+    onsite = get_onsite(conf)
+    for (v, label) in enumerate(model.param_labels)
+        excluded_pair_param(label, rcuts, onsite) && (model.params[v] = 0.0)
+    end
+    return model
 end
 
 """

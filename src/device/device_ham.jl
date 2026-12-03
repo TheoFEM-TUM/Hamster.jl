@@ -22,7 +22,7 @@ function DeviceContext(device, models, strcs, bases, conf=get_empty_config(); so
         host_linear_map(models, index, Nε, size(strcs[index].Rs, 2), soc=soc)
     end
     maps = [DeviceLinearMap(host, device) for host in hosts]
-    return DeviceContext(device, maps, get_neig(conf), get_eig_target(conf), get_diag_method(conf),
+    return DeviceContext(device, maps, get_neig(conf), get_eig_target(conf), get_eigsolver(conf),
         Dict{Tuple{Int64, UInt64}, Any}(), Dict{Int64, Tuple{Vector{Float64}, Any}}())
 end
 
@@ -100,7 +100,7 @@ Device copies of the parameters of all models. They are only uploaded again if t
 """
 function device_params(ham, ctx)
     return map(enumerate(ham.models)) do (m, model)
-        params = get_params(model)
+        params = device_param_values(model)
         cached = get(ctx.param_cache, m, nothing)
         if isnothing(cached) || cached[1] ≠ params
             cached = (copy(params), to_device(ctx.device, ComplexF64.(params)))
@@ -166,12 +166,27 @@ function device_eigen(Hk::DeviceHk, ::Dense; vectors=true, kwargs...)
 end
 
 function device_eigen(Hk::DeviceHk, ::Sparse; Neig=6, target=0.0, method="shift-invert", vectors=true)
+    method == "chebyshev" && return device_chebyshev(Hk, Neig, target)
     Es, vs = diagonalize(host_hamiltonians(Hk), Neig=Neig, target=target, method=method)
-    for k in axes(Es, 2)
-        perm = sortperm(Es[:, k])
-        Es[:, k] = Es[perm, k]; vs[:, :, k] = vs[:, perm, k]
-    end
     return Es, copyto!(similar(Hk.nzval, ComplexF64, size(vs)), vs)
+end
+
+"""
+    device_chebyshev(Hk::DeviceHk, Neig, target; kwargs...)
+
+The `Neig` eigenpairs closest to `target` of all k-points with the Chebyshev eigensolver on the device of `Hk` (see
+`chebyshev_eigen`). Returns the eigenvalues as a host matrix `(Neig, Nk)` in ascending order and the eigenvectors as a
+device array `(Nε, Neig, Nk)`.
+"""
+function device_chebyshev(Hk::DeviceHk, Neig, target; kwargs...)
+    Es = zeros(Neig, nkpoints(Hk))
+    vs = similar(Hk.nzval, ComplexF64, Hk.Nε, Neig, nkpoints(Hk))
+    for k in axes(Hk.nzval, 2)
+        op = CSRBlockOperator(Hk.rowptr, Hk.colval, Hk.nzval[:, k])
+        Es[:, k], V, _ = chebyshev_eigen(op, Hk.nzval, Hk.Nε, Neig; target=target, kwargs...)
+        vs[:, :, k] = permutedims(V)
+    end
+    return Es, vs
 end
 
 function diagonalize(Hk::DeviceHk; Neig=Hk.Nε, target=0, method="shift-invert", vectors=true)
@@ -201,7 +216,7 @@ function get_device_param_gradient(ham, index, vs, dL_dE, phase)
     w = to_device(ctx.device, Float64.(dL_dE))
     launch_kernel!(hellman_feynman_kernel!, G, length(G), lmap.I, lmap.J, lmap.Ridx, phase, vs, w)
 
-    grads = [zeros(length(get_params(model))) for model in ham.models]
+    grads = [zeros(length(device_param_values(model))) for model in ham.models]
     for block in lmap.blocks
         grads[block.model_index] .+= Array(parameter_gradient(block, G))
     end
@@ -213,13 +228,13 @@ function device_forward(ham, index, loss, data::EigData)
     Hk, phase = get_device_hamiltonian(ham, index, data.kp)
     Neig = ham.sp_diag isa Sparse ? ctx.neig : Hk.Nε
     Es, vs = device_eigen(Hk, ham.sp_diag, Neig=Neig, target=ctx.target, method=ctx.method)
-    L_train = loss(Es, data.Es)
+    L_train = loss(Es, data; offset=structure_offset(loss, ham.systems[index]))
     return L_train, (Es, vs, phase)
 end
 
 function device_backward(ham, index, loss, data::EigData, cache)
     Es, vs, phase = cache
-    dL_dE = backward(loss, Es, data.Es)
+    dL_dE = backward(loss, Es, data; offset=structure_offset(loss, ham.systems[index]))
     return get_device_param_gradient(ham, index, vs, dL_dE, phase)
 end
 
@@ -260,11 +275,20 @@ function get_model_gradient(kernel::HamiltonianKernelPrecalced, indices, reg, g:
 end
 
 function get_model_gradient(soc_model::SOCModel, indices, reg, g::RawModelGradient; soc=true)
-    dparams = soc_model.update ? g.grad : zeros(length(soc_model.params))
-    return dparams + backward(reg, soc_model.params)
+    soc_model.update || return zeros(length(soc_model.params))
+    return g.grad + backward(reg, soc_model.params)
 end
 
 function get_model_gradient(ewald::EwaldOnsites, indices, reg, g::RawModelGradient; soc=true)
-    dparams = ewald.update ? g.grad : zeros(length(ewald.params))
-    return dparams + backward(reg, ewald.params)
+    mask = update_mask(ewald)
+    any(!iszero, mask) || return zeros(length(ewald.params))
+    nc, np = length(ewald.coupling_labels), length(ewald.pol_labels)
+    if ewald.induced_dipoles == "self_consistent"
+        # the dipole potential is already in the potentials: the shifts are linear in the couplings only, no p gradient
+        grad = vcat(g.grad[1:nc], zeros(np))
+    else
+        Gp = reshape(g.grad[nc+1:end], nc, np)
+        grad = vcat(g.grad[1:nc] .+ Gp * polarizabilities(ewald), Gp' * couplings(ewald))
+    end
+    return mask .* (grad + backward(reg, ewald.params))
 end

@@ -6,10 +6,11 @@
     set_value!(conf, "kpoints", joinpath(path, "EIGENVAL_gaas"))
     set_value!(conf, "init_params", joinpath(path, "params.dat"))
 
-    prof = Hamster.main(comm, conf, rank=rank)
+    prof = withenv(() -> Hamster.main(comm, conf, rank=rank), "OMP_NUM_THREADS" => "4")
     Es_tb = read_from_file("Es.dat")
     _, Es_dft, _ = Hamster.read_eigenval(conf("kpoints"), 8)
     @test mean(abs.(Es_tb .- Es_dft)) < 0.3
+    @test !occursin("OMP_NUM_THREADS", read("hamster.out", String))
     rm("hamster.out"); rm("Es.dat")
 end
 
@@ -82,4 +83,40 @@ end
     end
 
     rm("hamster.out"); rm("hamster_out.h5"); rm("Es.dat"); rm("ham.h5")
+end
+@testset "Temporary folder of a run" begin
+    path = joinpath(@__DIR__, "test_files")
+    conf = get_config(filename = joinpath(path, "hconf_std"))
+    set_value!(conf, "poscar", joinpath(path, "POSCAR_gaas"))
+    set_value!(conf, "rllm_file", joinpath(path, "rllm.dat"))
+    set_value!(conf, "kpoints", joinpath(path, "EIGENVAL_gaas"))
+    set_value!(conf, "init_params", joinpath(path, "params.dat"))
+    mktempdir() do dir
+        cd(dir) do
+            mkdir("tmp"); write(joinpath("tmp", "keep.txt"), "user data")
+            Hamster.main(comm, conf, rank=rank)
+            @test read(joinpath("tmp", "keep.txt"), String) == "user data"
+            @test isfile("Es.dat")
+            @test !any(startswith("hamster_tmp_"), readdir())
+            @test Hamster.TEMP_DIR[] == "tmp"
+
+            set_value!(conf, "init_params", "missing_params.dat")
+            @test_throws ErrorException Hamster.main(comm, conf, rank=rank)
+            @test !any(startswith("hamster_tmp_"), readdir())
+            @test Hamster.TEMP_DIR[] == "tmp"
+        end
+    end
+end
+
+@testset "k-points of the config" begin
+    conf = get_empty_config()
+    kpoints(value) = (set_value!(conf, "kpoints", value); Hamster.get_kpoints_from_config(conf))
+    @test kpoints("Gamma") == zeros(3, 1) && kpoints("gamma") == zeros(3, 1)
+    mktempdir() do dir
+        ks = [0.0 0.5; 0.0 0.0; 0.0 0.5]
+        h5write(joinpath(dir, "kpoints.h5"), "kpoints", ks)
+        @test kpoints(joinpath(dir, "kpoints.h5")) == ks
+        @test_throws r"kpoints = .*missing.h5: no such file" kpoints(joinpath(dir, "missing.h5"))
+        @test_throws r"kpoints = my_gamma.dat: unknown format" kpoints("my_gamma.dat")
+    end
 end

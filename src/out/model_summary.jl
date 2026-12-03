@@ -60,88 +60,159 @@ Append a summary of the Ewald onsite model to `hamster.out`.
 function write_model_summary(ewald::EwaldOnsites, comm, conf=get_empty_config();
         rank=0,
         label="",
+        species=ewald.species,
         species_mean,
         structure_means,
-        method=get_ewald_method(conf),
+        method=ewald_method(get_ewald_method(conf)),
         rcut=get_ewald_rcut(conf),
         alpha=ewald_alpha(method, rcut, get_ewald_alpha(conf)),
         alpha_auto=get_ewald_alpha(conf) == 0,
+        epsilon_inf=1.0,
         grid_rebuilt=false,
+        slab_axis=0,
+        slab_scale=1.0,
+        cluster=false,
+        charge_compensation="global",
+        centering="global",
+        induced_dipoles="first_order",
+        site_counts=nothing,
         filename="hamster.out")
 
-    nspecies = length(ewald.param_labels)
-    local_Δε = [Float64[] for _ in 1:nspecies]
-    for n in eachindex(ewald.potentials), (ϕ, type) in zip(ewald.potentials[n], ewald.types_per_strc[n])
-        p = findfirst(==(type), ewald.param_labels)
-        push!(local_Δε[p], -1000 * ewald.params[p] * ϕ)
+    all_site_counts = isnothing(site_counts) ? nothing : MPI.gather(site_counts, comm, root=0)
+    γ = couplings(ewald)
+    local_Δε = [Float64[] for _ in ewald.coupling_labels]
+    for n in eachindex(ewald.potentials), (ϕ, type) in zip(site_potentials(ewald, n), ewald.types_per_strc[n])
+        for (c, (t, _)) in enumerate(ewald.coupling_labels)
+            (t == type || t == 0) && push!(local_Δε[c], -1000 * γ[c] * ϕ)
+        end
     end
-
     all_Δε = MPI.gather(local_Δε, comm, root=0)
     all_structure_means = MPI.gather(structure_means, comm, root=0)
     nstrc = MPI.Reduce(length(ewald.potentials), +, comm, root=0)
     (rank ≠ 0 || !isfile(filename)) && return nothing
 
-    Δε = [reduce(vcat, (Δε_rank[p] for Δε_rank in all_Δε), init=Float64[]) for p in 1:nspecies]
-    structure_means = reduce(vcat, all_structure_means)
-
+    Δε = [reduce(vcat, (Δε_rank[c] for Δε_rank in all_Δε), init=Float64[]) for c in eachindex(ewald.coupling_labels)]
     open(filename, "a") do io
         println(io)
         write_separator(io)
         println(io, summary_title("Ewald", label))
         write_separator(io, char='-')
-        elements = number_to_element.(ewald.param_labels)
-        write_summary_line(io, "structures", nstrc)
-        write_summary_line(io, "method, rcut", @sprintf("%s, %.2f Å", method, rcut))
-        write_summary_line(io, "alpha", @sprintf("%.4f 1/Å", alpha) * (alpha_auto ? " ($(lowercase(method) ∈ ("wolf", "zahn") ? 3 : 4) / rcut)" : ""))
-        grid_rebuilt && write_summary_line(io, "real-space neighbor grid", "rebuilt (Ewald rcut > TB rcut or grid_size)")
-        write_summary_line(io, "subtracted species mean φ̄", join(["$e $(@sprintf("%.4f", m)) V" for (e, m) in zip(elements, species_mean)], ", "))
+        write_ewald_settings(io, ewald, nstrc; species=species, species_mean=species_mean, method=method, rcut=rcut, alpha=alpha,
+                             alpha_auto=alpha_auto, epsilon_inf=epsilon_inf, grid_rebuilt=grid_rebuilt, slab_axis=slab_axis, slab_scale=slab_scale, cluster=cluster,
+                             charge_compensation=charge_compensation, centering=centering, induced_dipoles=induced_dipoles,
+                             site_counts=isnothing(all_site_counts) ? nothing : mergewith(+, all_site_counts...))
         println(io)
-        println(io, "  Onsite corrections Δε = -γ (φ - φ̄) per species (meV):")
-        widths = [7, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6]
-        write_table_row(io, ["species", "sites", "σ", "min", "p1", "p99", "max", "max/σ", ">3σ %", "σ_strc", "δφ̄"], widths)
-        δφ̄ = zeros(nspecies)
-        for (p, type) in enumerate(ewald.param_labels)
-            s = correction_statistics(Δε[p])
-            means = [m for (t, m) in structure_means if t == type]
-            σ_strc = length(means) > 1 ? 1000 * abs(ewald.params[p]) * std(means, corrected=false) : NaN
-            δφ̄[p] = mean_uncertainty(σ_strc, length(means), s.σ, s.n)
-            write_table_row(io, [elements[p], string(s.n), format_number(s.σ, 1), format_number(s.min, 1), format_number(s.p1, 1),
-                                 format_number(s.p99, 1), format_number(s.max, 1), format_number(s.tail, 2),
-                                 format_number(100 * s.frac3σ, 2), format_number(σ_strc, 1), format_number(δφ̄[p], 1)], widths)
-        end
-        println(io)
-        write_legend(io, "φ̄: species mean of the site potentials over all structures of this run.")
-        write_legend(io, "sites: number of sites of the species in all structures.")
-        write_legend(io, "σ: standard deviation of Δε; min, max: smallest and largest Δε.")
-        write_legend(io, "p1, p99: 1st and 99th percentiles, i.e. 1% of the sites have a Δε below p1 and 1% above p99.")
-        write_legend(io, "max/σ: largest |Δε| relative to σ; large values indicate a heavy tail.")
-        write_legend(io, ">3σ %: percentage of sites with |Δε| > 3σ (0.27% for a Gaussian distribution).")
-        write_legend(io, "σ_strc: spread of the per-structure species means, i.e. the part of Δε that is lost if the " *
-                         "model is built for a single structure.")
-        write_legend(io, "δφ̄: uncertainty of φ̄ in meV of Δε, σ_strc / √(number of structures) (single structure: " *
-                         "σ / √sites). The onsite corrections shift by about δφ̄ if other structures are computed " *
-                         "together.")
-        worst = maximum(x -> isnan(x) ? 0.0 : x, δφ̄, init=0.0)
-        if worst > EWALD_MEAN_TOL
-            warning = "The species means φ̄ subtracted from the Ewald potentials are uncertain by up to " *
-                      "$(@sprintf("%.1f", worst)) meV (δφ̄), so the onsite corrections depend on the structures computed " *
-                      "together. Compute more structures in one run (or larger cells)."
-            println(io)
-            write_legend(io, "Warning: " * warning)
-            @warn warning
-        end
+        write_ewald_corrections(io, ewald, Δε, reduce(vcat, all_structure_means), centering)
         write_separator(io)
     end
     return nothing
 end
 
 """
-    write_model_summary(model::TBModel, strcs, bases, comm; kwargs...)
+    coupling_name((type, l))
+
+Name of an Ewald coupling in the model summary: `all` (`coupling = global`), the element (`species`) or element and orbital
+type, e.g. `Pb p` (`orbital`).
+"""
+coupling_name((type, l)) = type == 0 ? "all" : l < 0 ? number_to_element(type) : "$(number_to_element(type)) $("spdf"[l+1])"
+
+"""
+    write_ewald_settings(io, ewald, nstrc; kwargs...)
+
+Settings part of the Ewald model summary: method, range, slab and cluster terms, couplings, polarizabilities, subtracted
+species means and site charges (`site_counts`, summed over the ranks).
+"""
+function write_ewald_settings(io, ewald, nstrc; species, species_mean, method, rcut, alpha, alpha_auto, epsilon_inf=1.0,
+                              grid_rebuilt, slab_axis, slab_scale, cluster, charge_compensation, centering,
+                              induced_dipoles="first_order", site_counts)
+    write_summary_line(io, "structures", nstrc)
+    write_summary_line(io, "method, rcut", @sprintf("%s, %.2f Å", method, rcut))
+    write_summary_line(io, "alpha", @sprintf("%.4f 1/Å", alpha) * (alpha_auto ? " ($(lowercase(method) ∈ ("wolf", "zahn") ? 3 : 4) / rcut)" : ""))
+    epsilon_inf == 1 || write_summary_line(io, "long range (reciprocal part)", @sprintf("screened by ε∞ = %.4g (× %.4f)", epsilon_inf, 1 / epsilon_inf))
+    grid_rebuilt && write_summary_line(io, "real-space neighbor grid", "rebuilt (Ewald rcut > TB rcut or grid_size)")
+    slab_axis > 0 && write_summary_line(io, "slab (vacuum along a$slab_axis)",
+                                        (lowercase(method) == "ewald" ? "dipole correction" : "plane-averaged long range added") *
+                                        (slab_scale == 1 ? "" : @sprintf(" (× %.4g)", slab_scale)))
+    cluster && write_summary_line(io, "isolated cluster", "dipole correction (vacuum boundary, cubic box)")
+    (slab_axis > 0 || cluster || charge_compensation ≠ "global") && write_summary_line(io, "net charge compensated",
+        Dict("global" => "uniformly over all atoms", "surface" => "on the outermost layers (no average field inside)",
+             "local" => "on atoms with missing neighbors")[charge_compensation])
+    write_summary_line(io, "couplings γ" * (ewald.update ? " (fitted)" : ""),
+                       join(["$(coupling_name(label)) $(@sprintf("%.4g", g))" for (label, g) in zip(ewald.coupling_labels, couplings(ewald))], ", "))
+    isempty(ewald.pol_labels) || write_summary_line(io, "polarizabilities (Å³)" * (ewald.update_polarizability ? " (fitted)" : ""),
+        join(["$(number_to_element(t)) $(@sprintf("%.4g", p))" for (t, p) in zip(ewald.pol_labels, polarizabilities(ewald))], ", ") *
+        (induced_dipoles == "self_consistent" ? " (self-consistent induced dipoles)" : " (first-order induced dipoles)"))
+    means = join(["$(number_to_element(e)) $(@sprintf("%.4f", m)) V" for (e, m) in zip(species, species_mean)], ", ")
+    write_summary_line(io, "subtracted species mean φ̄", centering == "structure" ? "per structure (mean over all: $means)" : means)
+    isnothing(site_counts) || write_summary_line(io, "site charges (sites)", join(["$site $q ($n)" for ((site, q), n) in sort(collect(site_counts))], ", "))
+    return nothing
+end
+
+"""
+    write_ewald_corrections(io, ewald, Δε, structure_means, centering)
+
+Table of the onsite corrections `Δε` (meV, per coupling) of the Ewald model summary with their legend, and a warning if
+the subtracted species means are uncertain by more than `EWALD_MEAN_TOL` meV.
+"""
+function write_ewald_corrections(io, ewald, Δε, structure_means, centering)
+    species_rows = any(label -> label[2] < 0, ewald.coupling_labels)
+    println(io, "  Onsite corrections Δε = -γ (φ - φ̄) per " * (species_rows ? "species" : "species and orbital type") * " (meV)" *
+                (isempty(ewald.pol_labels) ? ":" : ", φ including the induced dipoles:"))
+    widths = [7, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6]
+    write_table_row(io, [species_rows ? "species" : "orbital", "sites", "σ", "min", "p1", "p99", "max", "max/σ", ">3σ %", "σ_strc", "δφ̄"], widths)
+    γ = couplings(ewald)
+    δφ̄ = map(enumerate(ewald.coupling_labels)) do (c, label)
+        s = correction_statistics(Δε[c])
+        means = [m for (t, m) in structure_means if t == label[1] || label[1] == 0]
+        σ_strc = length(means) > 1 ? 1000 * abs(γ[c]) * std(means, corrected=false) : NaN
+        δ = centering == "structure" ? NaN : mean_uncertainty(σ_strc, length(means), s.σ, s.n)
+        write_table_row(io, [coupling_name(label), string(s.n), format_number(s.σ, 1), format_number(s.min, 1), format_number(s.p1, 1),
+                             format_number(s.p99, 1), format_number(s.max, 1), format_number(s.tail, 2),
+                             format_number(100 * s.frac3σ, 2), format_number(σ_strc, 1), format_number(δ, 1)], widths)
+        δ
+    end
+    println(io)
+    write_legend(io, centering == "structure" ? "φ̄: species mean of the site potentials of each structure (centering = structure)." :
+                                                "φ̄: species mean of the site potentials over all structures of this run.")
+    write_legend(io, "sites: number of sites of the species in all structures.")
+    write_legend(io, "σ: standard deviation of Δε; min, max: smallest and largest Δε.")
+    write_legend(io, "p1, p99: 1st and 99th percentiles, i.e. 1% of the sites have a Δε below p1 and 1% above p99.")
+    write_legend(io, "max/σ: largest |Δε| relative to σ; large values indicate a heavy tail.")
+    write_legend(io, ">3σ %: percentage of sites with |Δε| > 3σ (0.27% for a Gaussian distribution).")
+    write_legend(io, "σ_strc: spread of the per-structure species means, i.e. the part of Δε that is lost if the " *
+                     "model is built for a single structure" * (centering == "structure" ? " (removed here)." : "."))
+    write_legend(io, "δφ̄: uncertainty of φ̄ in meV of Δε, σ_strc / √(number of structures) (single structure: " *
+                     "σ / √sites). The onsite corrections shift by about δφ̄ if other structures are computed " *
+                     "together" * (centering == "structure" ? " (none with centering = structure)." : "."))
+    worst = maximum(x -> isnan(x) ? 0.0 : x, δφ̄, init=0.0)
+    if worst > EWALD_MEAN_TOL
+        warning = "The species means φ̄ subtracted from the Ewald potentials are uncertain by up to " *
+                  "$(@sprintf("%.1f", worst)) meV (δφ̄), so the onsite corrections depend on the structures computed " *
+                  "together. Compute more structures in one run (or larger cells)."
+        println(io)
+        write_legend(io, "Warning: " * warning)
+        @warn warning _group=:hamster_out
+    end
+    return nothing
+end
+
+"""
+    write_model_summary(model::TBModel, strcs, bases, comm, conf=get_empty_config(); kwargs...)
 
 Append a summary of the TB model to `hamster.out`.
 """
-function write_model_summary(model::TBModel, strcs, bases, comm; rank=0, label="", filename="hamster.out")
+function write_model_summary(model::TBModel, strcs, bases, comm, conf=get_empty_config(); rank=0, label="", filename="hamster.out",
+        sepNN=get_sepNN(conf))
     natoms = isempty(strcs) ? [0] : [length(strc.ions) for strc in strcs]
+    # sepNN: cutoff (range over the structures) and bonds with label 1 and 2 per ion pair
+    nn_stats = Dict{String, NTuple{4, Float64}}()
+    if sepNN
+        for (strc, basis) in zip(strcs, bases), (pair, (cutoff, n1, n2)) in nn_label_statistics(strc, basis, conf)
+            lo, hi, m1, m2 = get(nn_stats, pair, (Inf, -Inf, 0.0, 0.0))
+            nn_stats[pair] = (min(lo, cutoff), max(hi, cutoff), m1 + n1, m2 + n2)
+        end
+    end
+    all_nn_stats = MPI.gather(nn_stats, comm, root=0)
     norbs = isempty(bases) ? [0] : [length(basis) for basis in bases]
     nRs = isempty(strcs) ? [0] : [size(strc.Rs, 2) for strc in strcs]
     entries = sum((nnz(hvR) for h in model.hs for hvR in h), init=0)
@@ -172,6 +243,26 @@ function write_model_summary(model::TBModel, strcs, bases, comm; rank=0, label="
         write_summary_line(io, "  per shell", join(shell_counts, ", "))
         write_summary_line(io, "  per ion pair", join(pair_counts, ", "))
         write_summary_line(io, "geometry tensor entries", @sprintf("%d (%.1f MB)", entries, entries * 16 / 1024^2))
+        if sepNN
+            merged = Dict{String, NTuple{4, Float64}}()
+            for stats in all_nn_stats, (pair, (lo, hi, n1, n2)) in stats
+                lo0, hi0, m1, m2 = get(merged, pair, (Inf, -Inf, 0.0, 0.0))
+                merged[pair] = (min(lo0, lo), max(hi0, hi), m1 + n1, m2 + n2)
+            end
+            println(io)
+            println(io, "  Nearest-neighbor labels (sepNN): bonds of all structures")
+            widths = [10, 17, 12, 12]
+            write_table_row(io, ["ion pair", "cutoff (Å)", "NN1 bonds", "NN2 bonds"], widths)
+            for pair in sort(collect(keys(merged)))
+                lo, hi, n1, n2 = merged[pair]
+                cutoff = lo ≈ hi ? @sprintf("%.3f", lo) : @sprintf("%.3f - %.3f", lo, hi)
+                write_table_row(io, [pair, cutoff, string(round(Int64, n1)), string(round(Int64, n2))], widths)
+            end
+            println(io)
+            write_legend(io, "Bonds up to the cutoff (midpoint between the first two neighbor shells of the reference " *
+                             "positions) use the NN1 parameters, longer bonds the NN2 parameters. In distorted structures " *
+                             "(MD snapshots), the nearest-neighbor bonds should keep the NN1 label.")
+        end
         write_separator(io)
     end
     return nothing

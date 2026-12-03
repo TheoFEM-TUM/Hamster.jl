@@ -115,6 +115,38 @@ dependence to a small number of physically interpretable hyperparameters.
 The required overlap integrals are precomputed and interpolated using cubic
 splines, making Hamiltonian construction efficient during training and
 evaluation.
+The radial functions of a species are set by its tags `alpha` (the effective charge ``\alpha``, which sets how fast
+the functions and with them the matrix elements fall off with distance) and `n` (the order of the radial polynomial).
+By default, all orbitals of a species share them. The distance dependence of the hoppings then follows from only one
+decay per species, so the slopes of different hoppings of the same species pair, e.g. the ``s``–``p`` hopping and the
+``p``–``p`` hoppings between Pb and Br, cannot be changed independently: increasing ``\alpha`` of Pb makes all of them
+decay faster.
+
+### Orbital-specific `alpha`
+
+The tags `alpha_s`, `alpha_p` and `alpha_d` set ``\alpha`` of the orbitals with this angular momentum of a species; the
+orbitals without such a tag use `alpha`:
+
+```bash
+begin atom Pb
+    alpha = 39.6        # p orbitals
+    alpha_s = 65.0      # s orbitals
+    orbitals = s px py pz
+end
+```
+
+The radial function of a hopping between an orbital of angular momentum ``l`` of one species and ``l'`` of the other
+uses ``\alpha_l`` of the first and ``\alpha_{l'}`` of the second species. In the example, the Pb ``s``–Br ``p``
+hopping depends on `alpha_s` of Pb and `alpha` of Br, the Pb ``p``–Br ``p`` hoppings on `alpha` of Pb and Br, and the
+Pb–Pb hoppings on both. A Pb ``6s`` orbital is more compact than the ``6p`` orbital (relativistic contraction), which a
+single ``\alpha`` cannot describe, and with separate values the distance dependence of the ``s``–``p`` and ``p``–``p``
+hoppings can be adjusted independently, e.g. when fitting to structures with different bond lengths.
+
+Without `alpha_s`, `alpha_p` and `alpha_d`, the models are unchanged. The orbital-specific values are written to the
+header of `params.dat` as `<element>_alpha_<s|p|d>` lines, only if they are set, and are checked against the config like
+`<element>_alpha`. They can be hyperparameters (`Pb_alpha_s` in the `params` of the `HyperOpt` block). The radial
+functions in `rllm.dat` (`load_rllm = true`) are not recomputed: after changing an `alpha_<l>`, they have to be
+calculated again.
 
 ## Final Matrix Element
 
@@ -170,6 +202,10 @@ The orbitals of an element are given with the `orbitals` tag of its `atom` block
   `orbitals = dxy dyz dxz dz2 dx2_y2` for Ti in SrTiO3); their orientation is given by their angular function;
 - hybrid orbitals: `sp3` and `sp3dr2` (one orbital per hybrid, oriented along the bonds with `NNaxes = true`).
 
+Elements with hybrid orbitals can be combined with elements with pure orbitals (e.g. `sp3` on Ga and `s px py pz` on
+As). The matrix elements between a hybrid and a pure orbital are evaluated in the same bond frame as those between pure
+orbitals, so the model is invariant under rotations of the structure.
+
 For the d orbitals, the Slater-Koster factors are evaluated in the bond frame, with the parity factor ``(-1)^{l_1+l_2}``
 of the bond direction where the order of the orbitals or of the parameter is reversed (e.g. `O+Sr_spσ` for s on Sr and
 p on O). In the descriptor of the ML model, a d orbital (which has no single axis) gets the angle
@@ -204,6 +240,27 @@ V[\mathrm{params\_ per\_ strc}[n]].
 
 This allows different structures and bases to share the same optimized
 parameters consistently.
+
+## Nearest-Neighbor Parameters
+
+With `sepNN = true`, every overlap has two parameters: one for the nearest neighbors (`NN1`) and one for all farther
+shells (`NN2`). A bond counts as a nearest-neighbor bond if its length is at most the cutoff of its ion pair: the
+midpoint between the first and the second neighbor shell of the reference positions (the `POSCAR`, or the reference
+structure of the `Supercell` block). Neighbor distances within 10 % of each other belong to the same shell. Distorted
+bonds, e.g. in MD snapshots, therefore keep their label as long as they are not stretched or compressed past the
+midpoint; a bond that crosses it switches to the other parameters abruptly. If the reference has no second shell
+within the neighbor search, the cutoff is the nearest-neighbor distance.
+
+The cutoffs and the number of bonds with each label are listed in the [model summary](#Model-Summary).
+
+!!! note "Fits with earlier versions"
+    In Hamster 0.6.0 and earlier, a bond counted as a nearest-neighbor bond only if it was at most 10⁻⁵ Å longer than the
+    shortest bond of its ion pair. In distorted structures (MD snapshots, a distorted `POSCAR`), most stretched
+    nearest-neighbor bonds therefore got the `NN2` parameters. Fits with `sepNN = true` to distorted structures (MD, ML)
+    made with these versions should be redone. Models without `sepNN` and fits to undistorted high-symmetry structures,
+    in which all nearest-neighbor bonds have the same length, are not affected. In reference structures with
+    nearest-neighbor bonds of slightly different lengths (within 10 %, e.g. wurtzite or orthorhombic perovskites), all
+    of them now use the `NN1` parameters, while before only the shortest did.
 
 ## Spin Basis
 
@@ -252,19 +309,41 @@ Regularization terms can be added to the parameter gradient,
 \frac{\partial L_{\mathrm{reg}}}{\partial V_v}.
 ```
 
-Only parameters marked as updateable are modified during optimization.
+with the penalty (`lambda` ``= \lambda``, `barrier` ``= b``, `lreg` ``= n``)
+
+```math
+L_{\mathrm{reg}} = \lambda \sum_{v:\,|V_v| > b} \left(|V_v| - b\right)^n,
+```
+
+which pulls positive and negative parameters alike towards zero once their magnitude exceeds the barrier. (Up to
+version 0.6.3, the penalty used ``(V_v - b)^n``: with `lreg = 1`, or with `lreg = 2` and `barrier > 0`, negative
+parameters were penalized wrongly, and with `lreg = 1` pushed further away from zero. Fits with the default `lreg = 2`
+and `barrier = 0` are not affected.)
+
+The regularization gradient is added once per batch, independent of the number of MPI ranks. (Up to version 0.6.1,
+every MPI rank added it, so fits with `lambda > 0` on several ranks were regularized more strongly than on one rank.)
+
+Only parameters marked as updateable are modified during optimization: with `update_tb = true` (the default in a fit)
+all TB parameters, with `update_tb = false` none, and with a list of indices, e.g. `update_tb = 1 3`, only these
+parameters, counted in the order of `params.dat`. (Up to version 0.6.3, a list of indices froze all TB parameters in
+fits.) The same holds for the SOC parameters and the Ewald couplings (`update` in the `SOC` and `Ewald` blocks): frozen
+parameters get no gradient, also not from the regularization.
 
 ## Parameter Initialization
 
-TB parameters can be initialized from:
+TB parameters can be initialized (tag `init_params`) from:
 
-* ones
-* random values
-* zeros
-* an external parameter file
+* ones (`ones`, the default)
+* random values (`rand` or `random`)
+* zeros (`zeros`)
+* an external parameter file (any other value: the name of the file, e.g. `params.dat` of an earlier fit)
 
 When parameters are read from a file, they are matched by their parameter
-labels before being inserted into the model.
+labels before being inserted into the model. Parameters of the model that are not in the file start from 1, and a
+warning lists them. A value that is neither a keyword nor an existing file is an error. (Up to version 0.6.3, only the
+first letter of the value was checked, so file names starting with `o`, `r` or `z`, e.g. `old_params.dat` or
+`results/params.dat`, gave ones, random values or zeros instead of the parameters in the file. The same holds for
+`init_params` in the `ML` and `SOC` blocks.)
 
 ## Model Summary
 
@@ -285,6 +364,17 @@ are not included, since the summary is written at initialization):
       geometry tensor entries:     35056 (0.5 MB)
 ================================================================================
 ```
+
+With `sepNN = true`, the summary also lists the nearest-neighbor cutoff of every ion pair and the number of bonds of
+all structures with the `NN1` and `NN2` parameters:
+
+```
+  Nearest-neighbor labels (sepNN): bonds of all structures
+    ion pair          cutoff (Å)    NN1 bonds    NN2 bonds
+    Si+Si                  3.096          128          768
+```
+
+In distorted structures, all nearest-neighbor bonds should keep the `NN1` label (here 4 bonds per Si atom).
 
 Ranges (`min - max`) are given if the structures differ in size. The geometry tensor entries are the stored non-zero
 elements of ``h_{vR}`` of all structures, which dominate the memory of the TB model.

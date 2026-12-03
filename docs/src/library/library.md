@@ -17,7 +17,7 @@ Filter = x -> !(x in [Hamster.run_calculation])
 
 ```@autodocs
 Modules = [Hamster]
-Pages = ["eff_ham.jl", "model/ham.jl", "ham_grad.jl", "ham_write.jl", "model/model.jl"]
+Pages = ["eff_ham.jl", "model/ham.jl", "model/chebyshev.jl", "ham_grad.jl", "ham_write.jl", "model/model.jl"]
 ```
 
 # SOC
@@ -38,7 +38,7 @@ Pages = ["descriptor.jl", "kernel.jl", "kernel_precalced.jl", "simmat.jl"]
 
 ```@autodocs
 Modules = [Hamster]
-Pages = ["ewald_onsite.jl", "ewald.jl", "ewald_helper.jl"]
+Pages = ["ewald_onsite.jl", "ewald.jl", "ewald_dipoles.jl", "ewald_slab.jl", "ewald_helper.jl"]
 ```
 
 
@@ -72,6 +72,11 @@ Pages = ["conf/read_config.jl", "conf/config.jl", "conf/tag_help.jl", "conf/defa
          "soc_defaults.jl", "hyperopt_defaults.jl", "ewald_defaults.jl", "dos_defaults.jl"]
 ```
 
+```@docs
+Hamster.check_model_contents
+Hamster.check_model_species
+```
+
 # Output
 
 ```@autodocs
@@ -91,5 +96,5 @@ Filter = x -> !(x in [Hamster.compute_dos, Hamster.orbital_labels, Hamster.DOSSe
 
 ```@autodocs
 Modules = [Hamster]
-Pages = ["device/device.jl", "device/kernels.jl", "device/linear_map.jl", "device/device_ham.jl"]
+Pages = ["device/threads.jl", "device/device.jl", "device/kernels.jl", "device/linear_map.jl", "device/device_ham.jl"]
 ```

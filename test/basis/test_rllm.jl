@@ -91,3 +91,89 @@ end
     @test all(mean(abs.(rllm_2[key].(xs) .- rllm_correct[key].(xs))) < 2e-3 for key in keys(rllm))
     rm("rllm.h5")
 end
+# With several MPI ranks, every rank interpolates a part of the overlaps into a temporary file, which rank 0 merges into
+# rllm_file. This also has to work if rllm_file is a text file (it failed before: the temporary .dat files were opened
+# as HDF5). Rank 0 of two ranks is emulated in a single process.
+@testset "Rllm from several ranks" begin
+    conf = get_empty_config()
+    for (element, alpha) in (("Ga", 9), ("As", 13))
+        set_value!(conf, "orbitals", element, "s px py pz"); set_value!(conf, "n", element, 3); set_value!(conf, "alpha", element, alpha)
+    end
+    set_value!(conf, "verbosity", 0)
+    basis = Basis(Structure(conf, poscar_path=gaas_poscar), conf)
+    label(overlap) = string(overlap, apply_oc=true)
+    labels_in(file) = endswith(file, ".h5") ? h5open(keys, file) : collect(keys(Hamster.read_rllm(basis.overlaps[1:0], comm, filename=file)))
+    xs = range(0.0, 5.0, length=50)
+
+    for rllm_file in ("rllm.dat", "rllm.h5")
+        mktempdir() do dir
+            cd(dir) do
+                mkdir("tmp")
+                Hamster.precalc_rllm([basis], conf, comm=comm, rank=0, nranks=2, rllm_file=rllm_file)
+                @test isempty(readdir("tmp"))
+                labels_rank0 = labels_in(rllm_file)
+                @test 0 < length(labels_rank0) < length(unique(label.(basis.overlaps)))
+                rllm_rank0 = Hamster.read_rllm(filter(o -> label(o) in labels_rank0, basis.overlaps), comm, filename=rllm_file)
+
+                # Part of rank 1, with one overlap that is already in the file
+                rank1 = filter(o -> !(label(o) in labels_rank0) || label(o) == labels_rank0[1], basis.overlaps)
+                rllm_rank1 = Hamster.interpolate_overlaps!(Dict{String, Hamster.CubicSpline{Float64}}(), rank1, conf, verbosity=0)
+                rllm_rank1[labels_rank0[1]] = Hamster.CubicSpline(collect(xs), zeros(length(xs)))
+                Hamster.save_rllm(rllm_rank1, comm, filename=Hamster.rank_rllm_filename(rllm_file, 1))
+                Hamster.combine_local_rllm_files(rllm_file, comm, rank=0, nranks=2)
+                @test isempty(readdir("tmp"))
+
+                rllm = Hamster.read_rllm(basis.overlaps, comm, filename=rllm_file)
+                @test sort(labels_in(rllm_file)) == sort(unique(label.(basis.overlaps)))
+                @test all(rllm[key].(xs) == rllm_rank0[key].(xs) for key in labels_rank0)
+                @test all(rllm[key].(xs) == rllm_rank1[key].(xs) for key in keys(rllm_rank1) if !(key in labels_rank0))
+            end
+        end
+    end
+end
+
+@testset "Orbital-specific alpha" begin
+    files = joinpath(@__DIR__, "..", "model", "test_files")
+    function pbbr_conf(extra...)
+        local c = get_empty_config()
+        for (element, orbitals, alpha) in (("Cs", "s", 38.6), ("Pb", "s px py pz", 37.0), ("Br", "px py pz", 14.3))
+            set_value!(c, "orbitals", element, orbitals); set_value!(c, "alpha", element, alpha)
+        end
+        for (key, value) in ["poscar" => joinpath(files, "POSCAR_cspbbr3_distorted"), "rcut" => 5.5, "verbosity" => 0, "interpolate_rllm" => true]
+            set_value!(c, key, value)
+        end
+        for (key, element, value) in extra; set_value!(c, key, element, value); end
+        return c
+    end
+    function pbbr_splines(conf)
+        strc = Structure(conf); overlaps = Hamster.get_unique_overlaps([Basis(strc, conf)])
+        return Dict(string(o.type) => Hamster.interpolate_overlap(o, conf) for o in overlaps
+                    if Set(Hamster.number_to_element.(o.ion_label.types)) == Set(["Pb", "Br"]))
+    end
+    xs = 1.5:0.5:4.5
+
+    conf = pbbr_conf()
+    @test [Hamster.get_alpha(conf, "Pb", l) for l in 0:2] == fill(37.0, 3)
+    conf_s = pbbr_conf(("alpha_s", "Pb", 50.0))
+    @test [Hamster.get_alpha(conf_s, "Pb", l) for l in 0:2] == [50.0, 37.0, 37.0] && Hamster.get_alpha(conf_s, "Pb") == 37.0
+    @test Hamster.get_alpha(conf_s, "Br", 1) == 14.3
+
+    base = pbbr_splines(conf)
+    @test sort(collect(keys(base))) == ["ppπ", "ppσ", "spσ"]
+    same = pbbr_splines(pbbr_conf(("alpha_s", "Pb", 37.0), ("alpha_p", "Pb", 37.0)))
+    @test all(same[k].(xs) == base[k].(xs) for k in keys(base))
+
+    faster = pbbr_splines(conf_s)
+    @test faster["ppσ"].(xs) == base["ppσ"].(xs) && faster["ppπ"].(xs) == base["ppπ"].(xs)
+    @test maximum(abs.(faster["spσ"].(xs) .- base["spσ"].(xs))) > 1e-3
+
+    p_only = pbbr_splines(pbbr_conf(("alpha_p", "Pb", 30.0)))
+    @test p_only["spσ"].(xs) == base["spσ"].(xs)
+    @test all(maximum(abs.(p_only[k].(xs) .- base[k].(xs))) > 1e-3 for k in ("ppσ", "ppπ"))
+
+    ss = first(o for o in Hamster.get_unique_overlaps([Basis(Structure(conf), conf)]) if string(o.type) == "ssσ")
+    for α in (1.0, 2.5), R in (0.0, 0.7, 2.0, 4.5)
+        by_l = [l -> l == 0 ? α : 7.0 for _ in 1:2]
+        @test Hamster.distance_dependence(ss.type, ss.orbconfig, R, [1, 1], by_l) ≈ exp(-α * R) * (1 + α * R + (α * R)^2 / 3) atol=1e-6
+    end
+end

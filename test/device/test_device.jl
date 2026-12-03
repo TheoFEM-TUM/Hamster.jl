@@ -1,4 +1,5 @@
 using JLArrays
+@isdefined(chebyshev_test_matrix) || include(joinpath(@__DIR__, "..", "model", "chebyshev_helpers.jl"))
 
 device_path = joinpath(@__DIR__, "..", "calc", "test_files")
 device_soc_path = joinpath(@__DIR__, "..", "soc", "test_files")
@@ -109,6 +110,54 @@ end
     end
 end
 
+@testset "Device loss and gradients with weights of the data match CPU" begin
+    conf = get_device_test_config(sp_mode=true, sim_mat=false)
+    ham_cpu, ham_dev = get_device_test_hams(conf, ArrayDevice(JLArray))
+    loss = Loss(2); reg = Regularization(conf)
+    Es, _ = diagonalize(get_hamiltonian(ham_cpu, 1, ks_device_test))
+    W = reshape(collect(range(0.0, 2.0, length=length(Es))), size(Es))
+    data = Hamster.EigData(ks_device_test, Es .+ 0.1 .* reshape(cos.(1:length(Es)), size(Es)), W)
+    L_cpu, cache_cpu = Hamster.forward(ham_cpu, 1, loss, data)
+    L_dev, cache_dev = Hamster.forward(ham_dev, 1, loss, data)
+    @test L_cpu ≈ L_dev
+    @test !(L_cpu ≈ Hamster.forward(ham_cpu, 1, loss, Hamster.EigData(ks_device_test, data.Es))[1])
+    dL_dHr = Hamster.backward(ham_cpu, 1, loss, data, cache_cpu, conf)
+    g_dev = Hamster.backward(ham_dev, 1, loss, data, cache_dev, conf)
+    for (model_index, model) in enumerate(ham_cpu.models)
+        grad_cpu = Hamster.get_model_gradient(model, [1], reg, [dL_dHr])
+        grad_dev = Hamster.get_model_gradient(ham_dev.models[model_index], [1], reg, Hamster.model_gradient_input([g_dev], model_index))
+        @test grad_cpu ≈ grad_dev atol=1e-8
+    end
+end
+
+@testset "Device loss and gradients with energy offset match CPU" begin
+    conf = get_device_test_config(sp_mode=true, sim_mat=false)
+    ham_cpu, ham_dev = get_device_test_hams(conf, ArrayDevice(JLArray))
+    reg = Regularization(conf)
+    Es, _ = diagonalize(get_hamiltonian(ham_cpu, 1, ks_device_test))
+    data = Hamster.EigData(ks_device_test, Es .+ 0.1 .* randn(size(Es)))
+    data_shifted = Hamster.EigData(ks_device_test, data.Es .+ 2.0)
+
+    # offset_mode = system: the stored per-system offset is subtracted on the device as on the CPU
+    loss = Loss(ones(size(Es, 1)), ones(size(Es, 2)), 1; offset_flag=true, offset_mode="system")
+    loss.offsets[ham_cpu.systems[1]] = 0.7
+    L_cpu, cache_cpu = Hamster.forward(ham_cpu, 1, loss, data)
+    L_dev, cache_dev = Hamster.forward(ham_dev, 1, loss, data)
+    @test L_cpu ≈ L_dev
+    dL_dHr = Hamster.backward(ham_cpu, 1, loss, data, cache_cpu, conf)
+    g_dev = Hamster.backward(ham_dev, 1, loss, data, cache_dev, conf)
+    for (model_index, model) in enumerate(ham_cpu.models)
+        grad_cpu = Hamster.get_model_gradient(model, [1], reg, [dL_dHr])
+        grad_dev = Hamster.get_model_gradient(ham_dev.models[model_index], [1], reg, Hamster.model_gradient_input([g_dev], model_index))
+        @test grad_cpu ≈ grad_dev atol=1e-8
+    end
+
+    # offset_mode = individual: a constant shift of the reference eigenvalues costs nothing on the device either
+    loss_ind = Loss(ones(size(Es, 1)), ones(size(Es, 2)), 1; offset_flag=true, offset_mode="individual")
+    @test Hamster.forward(ham_dev, 1, loss_ind, data_shifted)[1] ≈ Hamster.forward(ham_dev, 1, loss_ind, data)[1]
+    @test Hamster.forward(ham_cpu, 1, loss_ind, data_shifted)[1] ≈ Hamster.forward(ham_cpu, 1, loss_ind, data)[1]
+end
+
 @testset "Device gradient of the Ewald coupling matches CPU" begin
     # Distorted CsPbBr3 cell (inequivalent Br sites, so that the centered potentials do not vanish), TB + Ewald
     path = joinpath(@__DIR__, "..", "model", "test_files")
@@ -122,7 +171,39 @@ end
     end
     set_value!(conf, "update", "Ewald", true)
     set_value!(conf, "charge_scale", "Br", 0.7)
+    for polarizable in (false, true)
+        if polarizable
+            for (key, value) in ["method" => "wolf", "rcut" => 8.0, "alpha" => 0.3]; set_value!(conf, key, "Ewald", value); end
+            set_value!(conf, "polarizability", "Pb", 2.5); set_value!(conf, "polarizability", "Br", 1.5)
+            set_value!(conf, "charge_scale_p", "Pb", 0.4); set_value!(conf, "coupling", "Ewald", "orbital")
+            set_value!(conf, "update_polarizability", "Ewald", true)
+        end
+        ham_cpu, ham_dev = get_device_test_hams(conf, ArrayDevice(JLArray))
+        @test maxdiff(Matrix.(get_hr(ham_cpu, 1)), get_dense_device_hr(ham_dev, 1)) < 1e-10
+        loss = Loss(2); reg = Regularization(conf)
+        Es, _ = diagonalize(get_hamiltonian(ham_cpu, 1, ks_device_test))
+        data = Hamster.EigData(ks_device_test, Es .+ 0.1 .* randn(size(Es)))
+        _, cache_cpu = Hamster.forward(ham_cpu, 1, loss, data)
+        _, cache_dev = Hamster.forward(ham_dev, 1, loss, data)
+        dL_dHr = Hamster.backward(ham_cpu, 1, loss, data, cache_cpu, conf)
+        g_dev = Hamster.backward(ham_dev, 1, loss, data, cache_dev, conf)
+        i = findfirst(m -> m isa EwaldOnsites, ham_cpu.models)
+        @test length(ham_cpu.models[i].pol_labels) == (polarizable ? 2 : 0)
+        grad_cpu = Hamster.get_model_gradient(ham_cpu.models[i], [1], reg, [dL_dHr]; soc=ham_cpu.soc)
+        grad_dev = Hamster.get_model_gradient(ham_dev.models[i], [1], reg, Hamster.model_gradient_input([g_dev], i); soc=ham_dev.soc)
+        @test all(!iszero, grad_cpu)
+        @test grad_cpu ≈ grad_dev atol=1e-8
+    end
+
+    # Self-consistent induced dipoles (method = ewald): shifts linear in the couplings only (no p gradient), device matches CPU
+    for (key, value) in ["method" => "ewald", "rcut" => 10.0, "alpha" => 0.3, "induced_dipoles" => "self_consistent"]
+        set_value!(conf, key, "Ewald", value)
+    end
+    set_value!(conf, "update_polarizability", "Ewald", false)
     ham_cpu, ham_dev = get_device_test_hams(conf, ArrayDevice(JLArray))
+    @test maxdiff(Matrix.(get_hr(ham_cpu, 1)), get_dense_device_hr(ham_dev, 1)) < 1e-10
+    i = findfirst(m -> m isa EwaldOnsites, ham_cpu.models)
+    @test ham_cpu.models[i].induced_dipoles == "self_consistent" && size(ham_cpu.models[i].dipole_potentials[1], 2) == 0
     loss = Loss(2); reg = Regularization(conf)
     Es, _ = diagonalize(get_hamiltonian(ham_cpu, 1, ks_device_test))
     data = Hamster.EigData(ks_device_test, Es .+ 0.1 .* randn(size(Es)))
@@ -130,10 +211,10 @@ end
     _, cache_dev = Hamster.forward(ham_dev, 1, loss, data)
     dL_dHr = Hamster.backward(ham_cpu, 1, loss, data, cache_cpu, conf)
     g_dev = Hamster.backward(ham_dev, 1, loss, data, cache_dev, conf)
-    i = findfirst(m -> m isa EwaldOnsites, ham_cpu.models)
     grad_cpu = Hamster.get_model_gradient(ham_cpu.models[i], [1], reg, [dL_dHr]; soc=ham_cpu.soc)
     grad_dev = Hamster.get_model_gradient(ham_dev.models[i], [1], reg, Hamster.model_gradient_input([g_dev], i); soc=ham_dev.soc)
-    @test any(!iszero, grad_cpu)
+    nc = length(ham_cpu.models[i].coupling_labels)
+    @test all(!iszero, grad_cpu[1:nc]) && all(iszero, grad_cpu[nc+1:end])
     @test grad_cpu ≈ grad_dev atol=1e-8
 end
 
@@ -161,22 +242,40 @@ end
 end
 
 @testset "Device sparse diagonalization" begin
-    conf = get_device_test_config(sp_mode=true, sp_diag=true)
-    set_value!(conf, "neig", 4)
-    set_value!(conf, "eig_target", 0.5)
-    set_value!(conf, "diag_method", "krylov-schur")
-    ham_cpu, ham_dev = get_device_test_hams(conf, ArrayDevice(JLArray))
+    for method in ["krylov-schur", "chebyshev"]
+        conf = get_device_test_config(sp_mode=true, sp_diag=true)
+        set_value!(conf, "neig", 4)
+        set_value!(conf, "eig_target", 0.5)
+        set_value!(conf, "eigsolver", method)
+        ham_cpu, ham_dev = get_device_test_hams(conf, ArrayDevice(JLArray))
 
-    Es_full, _ = diagonalize(Matrix.(get_hamiltonian(ham_cpu, 1, ks_device_test)))
-    Hk_dev = get_hamiltonian(ham_dev, 1, ks_device_test)
-    @test Hamster.host_hamiltonians(Hk_dev) isa Vector{<:SparseMatrixCSC}
-    Es_dev, vs_dev = diagonalize(Hk_dev, Neig=4, target=0.5, method="krylov-schur")
-    for k in axes(Es_full, 2)
-        Es_closest = sort(Es_full[sortperm(abs.(Es_full[:, k] .- 0.5))[1:4], k])
-        @test Es_dev[:, k] ≈ Es_closest atol=1e-6
+        Hk_cpu = get_hamiltonian(ham_cpu, 1, ks_device_test)
+        Es_full, _ = diagonalize(Matrix.(Hk_cpu))
+        Hk_dev = get_hamiltonian(ham_dev, 1, ks_device_test)
+        @test Hamster.host_hamiltonians(Hk_dev) isa Vector{<:SparseMatrixCSC}
+        Es_dev, vs_dev = diagonalize(Hk_dev, Neig=4, target=0.5, method=method)
+        for k in axes(Es_full, 2)
+            Es_closest = sort(Es_full[sortperm(abs.(Es_full[:, k] .- 0.5))[1:4], k])
+            @test Es_dev[:, k] ≈ Es_closest atol=1e-6
+            @test norm(Hk_cpu[k] * vs_dev[:, :, k] .- transpose(Es_dev[:, k]) .* vs_dev[:, :, k]) < 1e-6
+        end
+        @test issorted(Es_dev[:, 1])
+        @test size(vs_dev) == (size(Es_full, 1), 4, 3)
     end
-    @test issorted(Es_dev[:, 1])
-    @test size(vs_dev) == (size(Es_full, 1), 4, 3)
+end
+
+@testset "Device Chebyshev eigensolver" begin
+    # The device kernel (CSR) gives the same block products and eigenpairs as the threaded CPU kernel (Hermitian CSC)
+    H = chebyshev_test_matrix(5)
+    Ht = sparse(transpose(H))                        # CSC of the transpose = CSR of H
+    op = Hamster.CSRBlockOperator(JLArray(Int32.(Ht.colptr)), JLArray(Int32.(Ht.rowval)), JLArray(Ht.nzval))
+    X = randn(ComplexF64, 3, size(H, 1)); Z = randn(ComplexF64, 3, size(H, 1))
+    Y = JLArray(similar(X))
+    Hamster.block_matvec!(Y, op, JLArray(X), 2.0, 0.5, -1.5, JLArray(Z))
+    @test Array(Y) ≈ 2 .* (transpose(H * transpose(X)) .- 0.5 .* X) .- 1.5 .* Z
+    Es, V, _ = Hamster.chebyshev_eigen(op, JLArray(ComplexF64[;;]), size(H, 1), 6, target=0.0)
+    @test V isa JLArray
+    @test Es ≈ closest_eigenvalues(eigvals(Hermitian(Matrix(H))), 6, 0.0) atol=1e-8
 end
 
 @testset "Device training step matches CPU training step" begin
