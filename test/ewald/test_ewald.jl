@@ -291,6 +291,47 @@ end
     end
 end
 
+@testset "Ewald auto_qeff" begin
+    conf = get_empty_config()
+    @test Hamster.get_qeff(conf, "Cs") == 0.
+    set_value!(conf, "auto_qeff", "Ewald", true)
+    @test Hamster.get_ewald_auto_qeff(conf)
+    @test Hamster.get_qeff(conf, "Cs") == 1.
+    @test Hamster.get_qeff(conf, "Ba") == 2.
+    @test Hamster.get_qeff(conf, "Ga") == 3.
+    @test Hamster.get_qeff(conf, "Pb") == 2.
+    @test Hamster.get_qeff(conf, "Sn") == 2.
+    @test Hamster.get_qeff(conf, "Ge") == 2.
+    @test Hamster.get_qeff(conf, "As") == -3.
+    @test Hamster.get_qeff(conf, "Se") == -2.
+    @test Hamster.get_qeff(conf, "Br") == -1.
+    @test Hamster.get_qeff(conf, "Ar") == 0.
+    @test Hamster.get_qeff(conf, "La") == 3.
+    @test Hamster.get_qeff(conf, "Lu") == 3.
+    # Explicit qeff takes precedence over the group default
+    set_value!(conf, "qeff", "Pb", 1.5)
+    @test Hamster.get_qeff(conf, "Pb") == 1.5
+
+    # CsPbBr3 is neutral with the group defaults (+1, +2, 3×(-1))
+    set_value!(conf, "qeff", "Pb", "default")
+    set_value!(conf, "orbitals", "Cs", "s")
+    set_value!(conf, "orbitals", "Pb", "s px py pz")
+    set_value!(conf, "orbitals", "Br", "px py pz")
+    set_value!(conf, "poscar", joinpath(@__DIR__, "..", "model", "test_files/POSCAR_cspbbr3_distorted"))
+    set_value!(conf, "load_rllm", true)
+    set_value!(conf, "rllm_file", joinpath(@__DIR__, "..", "model", "test_files/rllm_cspbbr3.dat"))
+    set_value!(conf, "verbosity", 0)
+    set_value!(conf, "rcut", 5.5)
+    strc = Structure(conf)
+    basis = Basis(strc, conf)
+    charges = [Hamster.get_qeff(conf, type) for type in Hamster.number_to_element.(Hamster.get_ion_types(strc.ions))]
+    @test sum(charges) ≈ 0.
+    ewald_model = EwaldOnsites([strc], [basis], comm, conf, write_summary=false)
+    @test any(!iszero, ewald_model.potentials[1])
+    # The automatic charges of the species are written to the header of the parameter file (read by the next fit)
+    @test Set(Hamster.ewald_settings(conf, types=["Cs", "Pb", "Br"]).qeff) == Set([("Cs", 1.0), ("Pb", 2.0), ("Br", -1.0)])
+end
+
 @testset "Ewald Onsites" begin
     conf = get_empty_config()
     set_value!(conf, "orbitals", "Cs", "s")

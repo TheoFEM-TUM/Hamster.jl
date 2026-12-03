@@ -357,7 +357,7 @@ function read_species_mean(species, filename, conf; verbose=true)
         end
         parse(Float64, header[key])
     end
-    settings = ewald_settings(conf)
+    settings = ewald_settings(conf, types=number_to_element.(species))
     expected = Dict("ewald_method" => string(settings.method), "ewald_rcut" => string(settings.rcut),
                     "ewald_alpha" => string(settings.alpha))
     for (type, q) in settings.qeff
@@ -467,16 +467,18 @@ function ewald_method(method)
 end
 
 """
-    ewald_settings(conf)
+    ewald_settings(conf; types=String[])
 
 Settings that define the Ewald potentials: method, rcut, the damping α actually used, the dielectric constant
 `epsilon_inf` of the long range, how the induced dipoles interact (`induced_dipoles`) and the charges `qeff`, written
-to the header of the parameter file of a fit (see `apply_ewald_settings!`). Site-dependent charges `qeff_<element>` of
-the species `type` are listed as `<type>_<element>`.
+to the header of the parameter file of a fit (see `apply_ewald_settings!`). The charges are listed for all ion types
+with a `qeff` tag and for the ion types `types` (e.g. the species of the Ewald model, whose charge may come from
+`auto_qeff`). Site-dependent charges `qeff_<element>` of the species `type` are listed as `<type>_<element>`.
 """
-function ewald_settings(conf)
+function ewald_settings(conf; types=String[])
     method, rcut = ewald_method(get_ewald_method(conf)), get_ewald_rcut(conf)
-    qeff = [(type, get_qeff(conf, type)) for (type, block) in conf.blocks if haskey(block, "qeff")]
+    qeff_types = unique(vcat([type for (type, block) in conf.blocks if haskey(block, "qeff")], collect(types)))
+    qeff = [(type, get_qeff(conf, type)) for type in qeff_types]
     for type in keys(conf.blocks), (element, q) in get_site_qeff(conf, type)
         push!(qeff, ("$(type)_$(element)", q))
     end
@@ -835,7 +837,7 @@ function write_params(ewald::EwaldOnsites, conf=get_empty_config(); filename="pa
             append!(ewald_types, ["$(element)_$("spdf"[ewald.coupling_labels[c][2]+1])" for c in cs]); append!(ewald_parameters, γ[cs])
         end
     end
-    settings = merge(ewald_settings(conf), (mean=[(number_to_element(type), m) for (type, m) in zip(ewald.species, ewald.charge_means)],))
+    settings = merge(ewald_settings(conf, types=number_to_element.(ewald.species)), (mean=[(number_to_element(type), m) for (type, m) in zip(ewald.species, ewald.charge_means)],))
     write_params(parameters, parameter_values, ion_types, soc_parameters, conf, filename=replace(filename, r"\.dat$" => ""),
                  ewald_types=ewald_types, ewald_parameters=ewald_parameters, ewald_settings=settings,
                  pol_types=number_to_element.(ewald.pol_labels), pol_parameters=collect(polarizabilities(ewald)))
