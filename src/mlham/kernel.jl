@@ -282,7 +282,7 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
 
             MPI.Barrier(comm)
             sampling_time = MPI.Allreduce(MPI.Wtime() - sampling_start_time, max, comm)
-            if rank == 0
+            if rank == 0 && verbosity > 0
                 println("Sampling data points using split strategy finished in $sampling_time s.")
             end
         end
@@ -293,8 +293,10 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
         data_points_buf = nothing
         if rank == 0
             data_points_buf = MPI.VBuffer(similar(data_points_local, sum(counts)), counts)
-            println("Npoints_local sampled: ", Npoints_local)
-            println("nranks: ", nranks)
+            if verbosity > 1
+                println("Npoints_local sampled: ", Npoints_local)
+                println("nranks: ", nranks)
+            end
         end
 
         MPI.Gatherv!(view(data_points_local, 1:counts[rank + 1]), data_points_buf, 0, comm)

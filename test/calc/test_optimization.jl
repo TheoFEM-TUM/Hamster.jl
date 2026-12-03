@@ -182,7 +182,7 @@ end
     rm("hamster.out"); rm("params.dat"); rm("ml_params.dat")
 end
 
-include("fit_helpers.jl")
+@isdefined(validated_md_fit_config) || include("fit_helpers.jl")
 @testset "Validation set of MD fits" begin
     path = joinpath(@__DIR__, "test_files")
     conf = validated_md_fit_config(path)
