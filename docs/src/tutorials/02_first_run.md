@@ -40,9 +40,11 @@ end
 - Without an `Optimizer` block, Hamster performs a [standard run](@ref standard-run): it builds the Hamiltonian and
   computes the eigenvalues at the given k-points.
 
-The model, i.e. `rcut`, the basis and the radial functions, must be the same as in the fit of the parameters. Use
+The model, i.e. `rcut`, the basis and the radial functions, must be the same as in the fit of the parameters; the
+header of `params.dat` contains these settings, and Hamster warns if they differ from the config file. Use
 `hamster --tag <name>` to look up any tag, e.g. `hamster --tag nnaxes`, and `hamster --tags atom` for a list of all
-tags of the atom blocks.
+tags of the atom blocks. Unknown tags give a warning with a suggestion; values of the wrong type or not among the
+allowed values of a tag (e.g. `rcut = 5,5`) and lines that cannot be read stop the run with an error and the line number.
 
 ## Running
 
@@ -55,7 +57,8 @@ julia --project=../.. plot.jl
 Hamster writes:
 
 - `Es.dat`: the eigenvalues (bands × k-points),
-- `hamster.out`: the settings of the run (all tags with their values, also the defaults) and a summary of the model,
+- `hamster.out`: the settings of the run (all tags with their values, also the defaults), a summary of the model and
+  all warnings of the run,
 - `hamster.log`: the progress of the run.
 
 `plot.jl` compares the bands with the DFT band structure and prints the mean absolute deviation:

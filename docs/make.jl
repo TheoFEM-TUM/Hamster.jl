@@ -13,6 +13,7 @@ makedocs(
     edit_link="master",
     size_threshold=nothing,  # do not fail build if large HTML outputs
     size_threshold_warn=nothing,
+    search_size_threshold_warn=1000 * 2^10,  # the manual with tag pages and tutorials is larger than the default
     ),
     pages = [
         "Home" => "index.md",

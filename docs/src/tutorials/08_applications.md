@@ -21,7 +21,7 @@ the kernel are read from its header.
 ## Band edges
 
 For large cells, only a few eigenvalues near the band gap are usually needed. With `sp_diag = true`, Hamster uses a
-sparse Hamiltonian and a shift-invert eigensolver for the `neig` eigenvalues closest to `eig_target`:
+sparse Hamiltonian and a sparse eigensolver for the `neig` eigenvalues closest to `eig_target`:
 
 ```bash
 begin Options
@@ -31,6 +31,11 @@ begin Options
     eig_target = 3.2          # an energy in the band gap
 end
 ```
+
+The eigensolver is set with `eigsolver` (see [Sparse diagonalization](@ref)). The default, `shift-invert`, factorizes
+the Hamiltonian; it is robust, but the memory of the factorization grows faster than linearly with the size of the
+cell. `eigsolver = chebyshev` needs only products of the Hamiltonian with vectors, so its memory grows linearly, and it
+runs on GPUs as well: use it for cells of many thousand atoms.
 
 ## DOS, PDOS and COHP
 
@@ -55,6 +60,11 @@ end
 `nelec` counts the electrons of the model: every sp3 hybrid basis holds 8 electrons per atom (4 orbitals, 2 spins), and
 GaAs has 4 valence electrons per atom.
 
+With the exact method (`method = exact`, dense diagonalization, for smaller cells), `dos = jdos` also gives the joint
+density of states of the transitions between occupied and empty states, and `jdos_velocity = xyz` the JDOS weighted
+with the velocity matrix elements, a simple estimate of the optical absorption without local-field and excitonic
+effects (see [DOS, PDOS, COHP and JDOS](@ref dos-post-processing)).
+
 ## Running
 
 ```bash
@@ -74,4 +84,14 @@ interpret the PDOS of a model.
 
 - Remove the `ML` block: how do the band edges change without the ML corrections?
 - Build a larger cell (`julia make_cell.jl 8`, 4096 atoms) or larger displacements (`julia make_cell.jl 4 0.2`).
+- Compute the band edges with `eigsolver = chebyshev` and compare the time and memory with the default.
 - With a GPU, add `device = gpu` (see [GPU support](@ref gpu-support)).
+
+## Performance
+
+- **Threads and MPI.** Threads (`-t`) work within one structure; with many structures (e.g. all snapshots of an MD
+  run), MPI ranks over the structures (`mpiexecjl -n 4 hamster -t 2`) are more efficient. For dense
+  diagonalization, `threads_per_kpoint` sets how the threads are shared between k-points (see
+  [Parallelization](@ref parallelization)).
+- **Dense diagonalization** of large cells (all eigenvalues) is faster with Intel MKL on Intel CPUs
+  (`hamster --install --mkl`), and Hamiltonians at Γ without SOC are diagonalized in real arithmetic.

@@ -59,3 +59,5 @@ comparable; what matters is that the validation loss decreases and then levels o
   the validation loss change?
 - Give the band gap at Γ more weight (`wE_4-5`, `wk_1`) and look at the band structure.
 - Fit with `lr = 1`: what happens to the loss?
+- Remove single interactions with a cutoff per pair of elements, e.g. `rcut_Ga_Ga = 4.5` (no Ga–Ga hopping beyond the
+  second neighbors) or `rcut_As_As = 0` (none at all), see [Cutoffs per pair of elements](@ref).

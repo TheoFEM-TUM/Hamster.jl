@@ -25,6 +25,17 @@ files are in the `solution` subfolder of each tutorial.
 The page [Building a model](@ref tutorial-workflow) summarizes the steps, the building blocks of a Hamster model and
 our recommendations, and is a good place to come back to when you fit your own material.
 
+### Beyond the tutorials
+
+The tutorials cover the main steps for one material at a time. Further features are described on the manual pages:
+
+- fits of several materials or cell sizes together (`train_mode = universal`), energy offsets between data sets and
+  weights per eigenvalue: [Parameter Optimization](@ref optim-run);
+- cutoffs per pair of elements and the selection of pairs in distorted structures: [Main Input File](@ref man-config);
+- electrostatics of slabs and clusters, site-dependent charges and induced dipoles: [Ewald model](../models/ewald.md);
+- export of a model to one file (`save_model`, `load_model`): [Standard Run](@ref standard-run);
+- MPI, threads and GPUs: [Parallelization](@ref parallelization), [GPU support](@ref gpu-support).
+
 ## Running the tutorials
 
 Install Hamster (see [Installation](@ref man-cli)), then run each tutorial in its folder:

@@ -18,7 +18,7 @@ change.
 
 ```bash
 begin HyperOpt
-    params = Ga_alpha As_alpha        # hyperparameters as <atom or block>_<tag>
+    params = Ga_alpha As_alpha        # hyperparameters: <element>_<tag>, <block>_<tag> or a tag of the Options block
     lowerbounds = 1 1                 # search range of each hyperparameter
     upperbounds = 30 30
     niter = 20                        # number of trials (use 100-200 for a real model)
@@ -28,7 +28,7 @@ end
 
 Every trial is a fit with the `Optimizer` block; use fewer iterations than in the final fit to save time. The
 [`HyperOpt` block](@ref hyperopt-tags) also supports `stepsizes` (grid of the values) and the modes `random` and
-`grid`.
+`grid` (which evaluates all grid points, independent of `niter`).
 
 ## Running
 
@@ -51,3 +51,5 @@ harmless.
 
 - Run the final fit of tutorial 3 with the best values of `alpha`.
 - Optimize `rcut` together with `alpha` (`params = Ga_alpha As_alpha rcut`, with three values in `lowerbounds` and `upperbounds`).
+- `alpha_s` and `alpha_p` set separate radial functions of the s and p orbitals of a species (see
+  [Orbital-specific `alpha`](@ref)); they can be hyperparameters as well, e.g. `Pb_alpha_s` for the s p basis of CsPbBr₃ (tutorial 5).
