@@ -48,6 +48,20 @@ function mean_uncertainty(σ_strc, nstrc, σ, nsites)
     return nsites > 1 ? σ / sqrt(nsites) : NaN
 end
 
+"""
+    within_system_spread(means, systems)
+
+Spread (standard deviation, pooled over the systems) of the per-structure means `means` around the mean of their system
+(`systems`: the system of each structure). Systems with a single structure have no spread of their own and are left
+out; NaN if no system has more than one structure. With a single system, this is the standard deviation of `means`.
+"""
+function within_system_spread(means, systems)
+    groups = [means[systems .== system] for system in unique(systems)]
+    groups = filter(g -> length(g) > 1, groups)
+    isempty(groups) && return NaN
+    return sqrt(sum(sum(abs2, g .- mean(g)) for g in groups) / sum(length, groups))
+end
+
 # Above this uncertainty of φ̄ (meV), the Ewald summary warns that the onsite corrections depend on the structures
 # of the run
 const EWALD_MEAN_TOL = 10.0
@@ -63,6 +77,7 @@ function write_model_summary(ewald::EwaldOnsites, comm, conf=get_empty_config();
         species=ewald.species,
         species_mean,
         structure_means,
+        fixed_species=fill(false, length(species)),
         method=ewald_method(get_ewald_method(conf)),
         rcut=get_ewald_rcut(conf),
         alpha=ewald_alpha(method, rcut, get_ewald_alpha(conf)),
@@ -102,7 +117,8 @@ function write_model_summary(ewald::EwaldOnsites, comm, conf=get_empty_config();
                              charge_compensation=charge_compensation, centering=centering, induced_dipoles=induced_dipoles,
                              site_counts=isnothing(all_site_counts) ? nothing : mergewith(+, all_site_counts...))
         println(io)
-        write_ewald_corrections(io, ewald, Δε, reduce(vcat, all_structure_means), centering)
+        write_ewald_corrections(io, ewald, Δε, reduce(vcat, all_structure_means), centering; species=species,
+                                fixed_species=fixed_species)
         write_separator(io)
     end
     return nothing
@@ -149,31 +165,49 @@ function write_ewald_settings(io, ewald, nstrc; species, species_mean, method, r
 end
 
 """
-    write_ewald_corrections(io, ewald, Δε, structure_means, centering)
+    write_ewald_corrections(io, ewald, Δε, structure_means, centering; species=ewald.species, fixed_species=...)
 
 Table of the onsite corrections `Δε` (meV, per coupling) of the Ewald model summary with their legend, and a warning if
-the subtracted species means are uncertain by more than `EWALD_MEAN_TOL` meV.
+the subtracted species means are uncertain by more than `EWALD_MEAN_TOL` meV. `structure_means` are the per-structure
+species means `(species, mean, system)`. With several systems, the uncertainty δφ̄ is taken from the spread of the
+structure means within their systems: the differences between the systems are systematic, a constant per species that the
+onsite parameters absorb. Species whose means were read from a parameter file (`fixed_species`, `mean_params`) have no
+uncertainty.
 """
-function write_ewald_corrections(io, ewald, Δε, structure_means, centering)
+function write_ewald_corrections(io, ewald, Δε, structure_means, centering; species=ewald.species,
+                                 fixed_species=fill(false, length(species)))
     species_rows = any(label -> label[2] < 0, ewald.coupling_labels)
     println(io, "  Onsite corrections Δε = -γ (φ - φ̄) per " * (species_rows ? "species" : "species and orbital type") * " (meV)" *
                 (isempty(ewald.pol_labels) ? ":" : ", φ including the induced dipoles:"))
-    widths = [7, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6]
-    write_table_row(io, [species_rows ? "species" : "orbital", "sites", "σ", "min", "p1", "p99", "max", "max/σ", ">3σ %", "σ_strc", "δφ̄"], widths)
+    multi_system = length(unique(m[3] for m in structure_means)) > 1
+    header = [species_rows ? "species" : "orbital", "sites", "σ", "min", "p1", "p99", "max", "max/σ", ">3σ %", "σ_strc"]
+    multi_system && push!(header, "σ_sys")
+    push!(header, "δφ̄")
+    widths = [7; 5; fill(6, length(header) - 2)]
+    write_table_row(io, header, widths)
     γ = couplings(ewald)
+    fixed = Dict(zip(species, fixed_species))
     δφ̄ = map(enumerate(ewald.coupling_labels)) do (c, label)
         s = correction_statistics(Δε[c])
-        means = [m for (t, m) in structure_means if t == label[1] || label[1] == 0]
+        selected = [m for m in structure_means if m[1] == label[1] || label[1] == 0]
+        means = [m[2] for m in selected]; systems = [m[3] for m in selected]
         σ_strc = length(means) > 1 ? 1000 * abs(γ[c]) * std(means, corrected=false) : NaN
-        δ = centering == "structure" ? NaN : mean_uncertainty(σ_strc, length(means), s.σ, s.n)
-        write_table_row(io, [coupling_name(label), string(s.n), format_number(s.σ, 1), format_number(s.min, 1), format_number(s.p1, 1),
-                             format_number(s.p99, 1), format_number(s.max, 1), format_number(s.tail, 2),
-                             format_number(100 * s.frac3σ, 2), format_number(σ_strc, 1), format_number(δ, 1)], widths)
+        σ_sys = 1000 * abs(γ[c]) * within_system_spread(means, systems)
+        is_fixed = label[1] == 0 ? !isempty(fixed_species) && all(fixed_species) : get(fixed, label[1], false)
+        δ = centering == "structure" || is_fixed ? NaN :
+            multi_system ? σ_sys / sqrt(length(means)) : mean_uncertainty(σ_strc, length(means), s.σ, s.n)
+        row = [coupling_name(label), string(s.n), format_number(s.σ, 1), format_number(s.min, 1), format_number(s.p1, 1),
+               format_number(s.p99, 1), format_number(s.max, 1), format_number(s.tail, 2),
+               format_number(100 * s.frac3σ, 2), format_number(σ_strc, 1)]
+        multi_system && push!(row, format_number(σ_sys, 1))
+        push!(row, is_fixed && centering ≠ "structure" ? "fixed" : format_number(δ, 1))
+        write_table_row(io, row, widths)
         δ
     end
     println(io)
     write_legend(io, centering == "structure" ? "φ̄: species mean of the site potentials of each structure (centering = structure)." :
-                                                "φ̄: species mean of the site potentials over all structures of this run.")
+                                                "φ̄: species mean of the site potentials over all structures of this run" *
+                                                (any(fixed_species) ? " (fixed: read from mean_params)." : "."))
     write_legend(io, "sites: number of sites of the species in all structures.")
     write_legend(io, "σ: standard deviation of Δε; min, max: smallest and largest Δε.")
     write_legend(io, "p1, p99: 1st and 99th percentiles, i.e. 1% of the sites have a Δε below p1 and 1% above p99.")
@@ -181,14 +215,26 @@ function write_ewald_corrections(io, ewald, Δε, structure_means, centering)
     write_legend(io, ">3σ %: percentage of sites with |Δε| > 3σ (0.27% for a Gaussian distribution).")
     write_legend(io, "σ_strc: spread of the per-structure species means, i.e. the part of Δε that is lost if the " *
                      "model is built for a single structure" * (centering == "structure" ? " (removed here)." : "."))
-    write_legend(io, "δφ̄: uncertainty of φ̄ in meV of Δε, σ_strc / √(number of structures) (single structure: " *
-                     "σ / √sites). The onsite corrections shift by about δφ̄ if other structures are computed " *
-                     "together" * (centering == "structure" ? " (none with centering = structure)." : "."))
+    multi_system && write_legend(io, "σ_sys: spread of the per-structure species means within their system (systems with " *
+                                     "one structure left out). The rest of σ_strc are differences between the systems: " *
+                                     "a constant per species and system that the Ewald term keeps and the onsite " *
+                                     "parameters absorb, not an uncertainty.")
+    write_legend(io, "δφ̄: uncertainty of φ̄ in meV of Δε, " *
+                     (multi_system ? "σ_sys / √(number of structures)" :
+                                     "σ_strc / √(number of structures) (single structure: σ / √sites)") *
+                     ". The onsite corrections shift by about δφ̄ if other structures are computed together" *
+                     (centering == "structure" ? " (none with centering = structure)." :
+                      " (fixed: none, the means are read from mean_params)."))
+    if multi_system && centering ≠ "structure" && !all(fixed_species)
+        write_legend(io, "With several systems, φ̄ also depends on which systems are computed together: evaluate with " *
+                         "mean_params = <params.dat of the training run> in the Ewald block.")
+    end
     worst = maximum(x -> isnan(x) ? 0.0 : x, δφ̄, init=0.0)
     if worst > EWALD_MEAN_TOL
         warning = "The species means φ̄ subtracted from the Ewald potentials are uncertain by up to " *
                   "$(@sprintf("%.1f", worst)) meV (δφ̄), so the onsite corrections depend on the structures computed " *
-                  "together. Compute more structures in one run (or larger cells)."
+                  "together. Compute more structures in one run (or larger cells), or read the means of the training " *
+                  "run with mean_params in the Ewald block."
         println(io)
         write_legend(io, "Warning: " * warning)
         @warn warning _group=:hamster_out
