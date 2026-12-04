@@ -20,7 +20,10 @@ the result in `prof` (on rank 0) and `L_fit`.
 
 # Returns
 - `Float64`: the score of the candidate (on all ranks): the lowest validation `metric` of the fit if `validate = true`,
-  else the lowest training `metric`; `Inf` if the fit crashed (the error is logged and the optimization continues).
+  else the lowest training `metric`. With one MPI rank, a crashed fit is scored with `Inf` (the error is logged and the
+  optimization continues). With several ranks the error is rethrown (the `hamster` command then stops all ranks, see
+  `abort_on_error`): the other ranks may wait in a collective call of the fit that the failing rank never reaches, so
+  they cannot agree on the failure.
 """
 function hyper_optimize(params, labels, tags, prof, L_fit, iter, comm, conf; config_inds=nothing, rank=0, nranks=1,
                         verbosity=get_verbosity(conf), validate=get_validate(conf), valeachiter=get_valeachiter(conf),
@@ -39,22 +42,22 @@ function hyper_optimize(params, labels, tags, prof, L_fit, iter, comm, conf; con
     end
 
     begin_time = MPI.Wtime()
-    # A crashing trial (e.g., unstable hyperparameters or running out of memory) is scored with Inf instead of aborting
-    # the whole hyperparameter optimization. An interrupt (Ctrl-C) still aborts.
+    # With one rank, a crashing trial (e.g., unstable hyperparameters or running out of memory) is scored with Inf
+    # instead of aborting the whole hyperparameter optimization. An interrupt (Ctrl-C) still aborts. With several ranks,
+    # a rank that throws cannot tell the others, which may be blocked in a collective call of the fit: rethrow, such
+    # that all ranks are stopped (`abort_on_error`) instead of hanging until the time limit of the job.
+    single_rank = MPI.Comm_size(comm) == 1
     prof_opt, failure = try
         (Hamster.run_calculation(Val{:optimization}(), comm, conf, rank=rank, nranks=nranks, write_output=false,
                                  config_inds=config_inds), nothing)
     catch err
-        err isa InterruptException && rethrow()
+        (err isa InterruptException || !single_rank) && rethrow()
         (nothing, (err, catch_backtrace()))
     end
     prof.timings[1, iter] = MPI.Wtime() - begin_time
 
-    # All ranks have to agree on whether the trial failed; only the first failing rank reports the error
-    Nranks = MPI.Comm_size(comm)
-    first_failed = MPI.Allreduce(isnothing(failure) ? Nranks : rank, min, comm)
-    if first_failed < Nranks
-        if rank == first_failed; @error "Hyperopt trial $iter crashed on rank $rank and is scored with Inf." exception=failure; end
+    if !isnothing(failure)
+        @error "Hyperopt trial $iter crashed and is scored with Inf." exception=failure
         L_train_min, L_val_min, score = Inf, Inf, Inf
         GC.gc() # free the memory of the crashed run, e.g., after running out of memory
     else
