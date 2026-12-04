@@ -166,3 +166,57 @@ end
         Hamster.check_ml_settings(conf, joinpath(dir, "precalced.dat"))
     end
 end
+
+@testset "SimMats computed batch by batch (nbatch > 1) and loaded on demand" begin
+    path = joinpath(@__DIR__, "test_files")
+    mktempdir() do dir
+        cd(dir) do
+            conf = get_config(filename = joinpath(path, "hconf_cspbbr3"))
+            set_value!(conf, "poscar", joinpath(path, "POSCAR_CsPbBr3"))
+            set_value!(conf, "rllm_file", joinpath(path, "rllm_cspbbr3.dat"))
+            set_value!(conf, "init_params", "ML", "rand")
+            set_value!(conf, "init_params", "zeros")
+            set_value!(conf, "verbosity", 0)
+            set_value!(conf, "sim_mat", "ML", false)
+            strc = Structure(conf)
+            basis = Basis(strc, conf)
+            model = TBModel([strc, strc], [basis, basis], comm, conf)
+            base_kernel = HamiltonianKernel([strc, strc], [basis, basis], model, comm, conf)
+            reference = Hamster.HamiltonianKernelPrecalced(base_kernel, 0, ["a", "b"], conf)
+
+            # nbatch = 2: the SimMats are written to the file of the kernel and dropped; with verbosity, the coverage of
+            # every structure is logged to ml_coverage.txt
+            set_value!(conf, "nbatch", "Supercell", 2)
+            set_value!(conf, "verbosity", 1)
+            kernel = Logging.with_logger(NullLogger()) do
+                Hamster.HamiltonianKernelPrecalced(base_kernel, 0, ["a", "b"], conf, simmat_prefix="simmat_batched")
+            end
+            @test kernel.simmat_file == Hamster.simmat_filename(0, prefix="simmat_batched") && isfile(kernel.simmat_file)
+            @test all(sm -> Hamster.nnz(sm) == 0, kernel.sms)
+            @test count(contains("(batched): Finished kernel features for mat"), readlines("ml_coverage.txt")) == 2
+            same(a, b) = a.feature_shape == b.feature_shape && length(a.blocks) == length(b.blocks) &&
+                         all(getfield(x, f) == getfield(y, f) for (x, y) in zip(a.blocks, b.blocks) for f in fieldnames(Hamster.SimMatBlock))
+            Hamster.load_simmats!(kernel, [2])
+            @test same(kernel.sms[2], reference.sms[2]) && Hamster.nnz(kernel.sms[1]) == 0
+            @test Matrix.(get_hr(kernel, Hamster.Dense(), 2)) ≈ Matrix.(get_hr(reference, Hamster.Dense(), 2))
+            Hamster.unload_simmats!(kernel, [2])
+            @test Hamster.nnz(kernel.sms[2]) == 0
+
+            # Kernel without a file name of its own: the SimMat file of rank 0; an empty block has no entries
+            kernel_5 = Hamster.HamiltonianKernelPrecalced(kernel.params, kernel.kp, kernel.sim_params, kernel.update, kernel.sms)
+            @test kernel_5.simmat_file == Hamster.simmat_filename(0)
+            @test Hamster.nentries(Hamster.SimMatBlock()) == 0
+
+            # The same for the precalced kernels of an EffectiveHamiltonian (batches of a fit)
+            set_value!(conf, "sim_mat", "ML", true)
+            set_value!(conf, "verbosity", 0)
+            ham = EffectiveHamiltonian([strc, strc], [basis, basis], comm, conf)
+            ml = only(filter(m -> m isa Hamster.HamiltonianKernelPrecalced, collect(ham.models)))
+            @test all(sm -> Hamster.nnz(sm) == 0, ml.sms)
+            Hamster.load_simmats!(ham, [1, 2])
+            @test all(sm -> Hamster.nnz(sm) > 0, ml.sms)
+            Hamster.unload_simmats!(ham, [1])
+            @test Hamster.nnz(ml.sms[1]) == 0 && Hamster.nnz(ml.sms[2]) > 0
+        end
+    end
+end
