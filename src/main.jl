@@ -71,7 +71,9 @@ function run_main(comm, conf; rank=0, nranks=1, num_nodes=1, verbosity=get_verbo
     set_heap_size_hint!(comm, rank=rank, verbosity=verbosity)
     # Before the settings are written, so that hamster.out lists the settings of the loaded model
     get_load_model(conf) && load_model!(conf, comm, rank=rank)
-    hostnames = MPI.gather(readchomp(`hostname`), comm, root=0)
+    hostname = readchomp(`hostname`)
+    hostnames = MPI.gather(hostname, comm, root=0)
+    num_gpus = get_num_gpus(conf, comm, hostname)
     # On every rank (Julia's default is half of the threads); the loops over k-points set their own
     BLAS.set_num_threads(1)
     set_threads_per_kpoint!(get_threads_per_kpoint(conf))
@@ -81,7 +83,7 @@ function run_main(comm, conf; rank=0, nranks=1, num_nodes=1, verbosity=get_verbo
         julia_num_threads = Threads.nthreads()
 
         Nconf = get_Nconf(conf)
-        write_block_summary("Parallelization", num_nodes=num_nodes, nhamster=nranks, 
+        write_block_summary("Parallelization", num_nodes=num_nodes, num_gpus=num_gpus, nhamster=nranks, 
             nstrc_per_hamster=round(Int64, Nconf/nranks), nstrc_per_node=round(Int64, Nconf/num_nodes), 
             julia_num_threads=julia_num_threads,
             threads_per_kpoint=(n = get_threads_per_kpoint(conf); n == 0 ? "auto" : n))
