@@ -348,9 +348,7 @@ function get_config_inds_for_systems(
         message = MPI.bcast(message, comm, root=0)
         isempty(message) || error(message)
 
-        # -------------------------------------------------
         # Only rank 0 writes output (serial HDF5)
-        # -------------------------------------------------
         if rank == 0 && write_output
             h5open("hamster_out.h5", "cw") do outfile
                 g = system == "" ?
@@ -372,9 +370,7 @@ function get_config_inds_for_systems(
         separate || (val_config_inds[system] = system_val_inds)
     end
 
-    # -------------------------------------------------
     # Close input file collectively
-    # -------------------------------------------------
     if file !== nothing
         close(file)
     end
