@@ -61,9 +61,9 @@ all terms reproduces `get_hr(model, mode, index, apply_soc=soc)`.
 """
 function linear_terms(model::TBModel, index; soc=false)
     h = model.hs[index]
-    if model.subdirs[index] ≠ "missing"
-        # The parameters of this structure are fixed and read from file (see `get_hr(::TBModel, mode, index)`)
-        _, parameter_values, _, _, _ = read_params(joinpath(model.subdirs[index], "params.dat"))
+    if !isempty(model.fixed_params[index])
+        # The parameters of this structure are fixed (target_directory, see `get_hr(::TBModel, mode, index)`)
+        parameter_values = model.fixed_params[index]
         keys = NTuple{3, Int64}[]; vals = Float64[]
         for R in axes(h, 2), v in axes(h, 1)
             for (i, j, val) in zip(findnz(h[v, R])...)
