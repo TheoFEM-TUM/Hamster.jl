@@ -973,6 +973,13 @@ end
         partial = @test_logs (:warn, r"No Ewald mean potential") EwaldOnsites([strc], [basis], comm, conf, write_summary=false)
         @test partial.charge_means ≈ model.charge_means .+ [shift[1:end-1]; 0.0]
 
+        # Other Ewald settings in the config than in the file: the means may not match, warned (and still read)
+        conf_alpha = deepcopy(conf)
+        set_value!(conf_alpha, "alpha", "Ewald", 0.123)
+        means_alpha = @test_logs (:warn, r"No Ewald mean potential") (:warn, r"Ewald settings ewald_alpha in params.dat differ") match_mode=:any Hamster.read_species_mean(model.species, "params.dat", conf_alpha)
+        @test means_alpha[1:end-1] ≈ (model.charge_means .+ shift)[1:end-1] && isnan(means_alpha[end])
+        @test_logs Hamster.read_species_mean(model.species, "params.dat", conf_alpha, verbose=false)
+
         # Only with centering = global
         @test_throws r"mean_params .* requires centering = global" EwaldOnsites([strc], [basis], comm, conf, centering="structure", write_summary=false)
     end

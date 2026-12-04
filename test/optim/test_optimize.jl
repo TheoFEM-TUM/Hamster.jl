@@ -79,6 +79,22 @@ end
     optimize_model!(ham_train, ham_val, optim, dl, prof, comm, conf)
     @test mean(prof.L_train[:, end]) < mean(prof.L_train[:, 1:5])
     @test prof.L_val[end] < mean(prof.L_val[1:5])
+
+    # Gradient of the Hr loss w.r.t. the matrix elements: the call without weight is the one with weight 1
+    hr_data = dl.train_data[1]
+    @test hr_data isa Hamster.HrData
+    loss = Loss(2)
+    L, cache = Hamster.forward(ham_train, 1, loss, hr_data)
+    @test L ≈ loss(get_hr(ham_train, 1), hr_data.Hr)
+    grad = Hamster.backward(ham_train, 1, loss, hr_data, cache, conf)
+    @test all(grad .≈ Hamster.backward(1.0, ham_train, 1, loss, hr_data, cache, conf))
+    @test all(2 .* grad .≈ Hamster.backward(2.0, ham_train, 1, loss, hr_data, cache, conf))
+end
+
+@testset "Reported loss of losses other than Loss" begin
+    data = Hamster.EigData(zeros(3, 1), [1.0 2.0; 3.0 4.0])
+    @test Hamster.reported_loss((Es, d) -> sum(abs, Es .- d.Es), ones(2, 2), data) == 6.0
+    @test Hamster.reported_loss(Loss(1), ones(2, 2), data) == 1.5
 end
 @testset "Regularization enters the gradient once over the MPI ranks" begin
     path = joinpath(@__DIR__, "test_files")
