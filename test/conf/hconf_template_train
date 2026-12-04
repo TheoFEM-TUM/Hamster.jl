@@ -65,7 +65,6 @@ begin Optimizer
     hr_fit           = false
     # eig_fit        = true       # default: true (false if hr_fit = true)
     bandmin          = 1
-    auto_bandmin     = true
 
     # --- what is updated ---
     update_tb        = true       # true | false | list of parameter indices

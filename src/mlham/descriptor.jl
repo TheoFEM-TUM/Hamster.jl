@@ -71,7 +71,6 @@ function get_tb_descriptor(h, V, strc::Structure, basis, conf::Config; rcut=get_
                 j = ij_map[(jion, jorb)]
                 itype = strc.ions[iion].type; l_i = l_map[i]
                 jtype = strc.ions[jion].type; l_j = l_map[j]
-                #Zs = [proton_to_position(strc.ions[iion].type), proton_to_position(strc.ions[jion].type)]
                 Zs = [strc.ions[iion].type, strc.ions[jion].type]
                 φ, θs = get_angular_descriptors(ri, rj, basis.orbitals[iion][iorb], basis.orbitals[jion][jorb])
 

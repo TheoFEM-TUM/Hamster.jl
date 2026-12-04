@@ -255,3 +255,84 @@ end
     set_value!(c, "apply_distortion_scaling", "ML", false)
     @test Hamster.get_dim_weights(c) == [0.0, 1.0, 1.0, 0.2, 0.5, 0.5, 0.5, 0.3, 0.3]
 end
+
+@testset "Data points per descriptor key (sample_strat = split)" begin
+    conf = get_empty_config()
+    set_value!(conf, "verbosity", 0)
+    quiet(f) = Logging.with_logger(f, NullLogger())
+
+    # Weight N_strc^weight_factor of every descriptor (N_strc descriptors in its structure), normalized to mean 1
+    @test Hamster.get_descriptor_weights([2, 1, 1], -1.0) ≈ [2, 2, 4, 4] ./ 3
+    @test Hamster.get_descriptor_weights([2, 1], 0.0) == ones(3)
+
+    # Descriptors of two structures (2 and 1 matrix elements) as columns, their weights in the last row
+    d(x) = SVector{9}(fill(Float64(x), 9))
+    descriptors = [[sparse([1, 2], [1, 2], [d(1), d(2)], 2, 2)], [sparse([1], [2], [d(3)], 2, 2)]]
+    counts = zeros(Int, 2)
+    X = Hamster.reshape_structure_descriptors(descriptors, counts, -1.0)
+    @test eltype(X) == Float32 && size(X) == (10, 3)
+    @test counts == [2, 1]
+    @test X[1:9, :] == Float32[1 2 3; 1 2 3; 1 2 3; 1 2 3; 1 2 3; 1 2 3; 1 2 3; 1 2 3; 1 2 3]
+    @test X[10, :] ≈ [0.75, 0.75, 1.5]
+
+    # Water filling: proportional to the weights within the caps, floors first
+    @test Hamster.water_fill_capped(10, [1.0, 1.0], [3.0, Inf]) ≈ [3, 7]
+    @test Hamster.water_fill_capped(6, [2.0, 1.0], [Inf, Inf]) ≈ [4, 2]
+    @test Hamster.water_fill(10, [1.0, 1.0], [Inf, Inf], [2.0, 2.0]) ≈ [5, 5]
+    @test Hamster.water_fill(10, [1.0, 3.0], [4.0, Inf], [3.0, 0.0]) ≈ [4, 6]
+    @test (@test_logs (:warn, r"insufficient") Hamster.water_fill(3, [1.0, 1.0], [5.0, 5.0], [2.0, 2.0])) == [2, 2]
+    @test_throws AssertionError Hamster.water_fill(3, [1.0], [1.0], [2.0])
+
+    # Descriptor matrices per key: overlap type 0 (overlap_scale = 0), Cs-Br and Pb-Br; overlap type 1 for Pb-Br
+    cols = [[0, 55, 35], [0, 55, 35], [0, 82, 35], [1, 82, 35], [1, 82, 35], [1, 82, 35]]
+    Xk = Float32.(reduce(hcat, [vcat(c, rand(6), 1.0) for c in cols]))
+    sub = Hamster.build_submatrices(Xk, conf)
+    @test Set(keys(sub)) == Set([(0, 55, 35), (0, 82, 35), (1, 82, 35)])
+    @test size(sub[(0, 55, 35)]) == (10, 2) && size(sub[(1, 82, 35)]) == (10, 3)
+    @test Set(eachcol(sub[(1, 82, 35)])) == Set(eachcol(Xk[:, 4:6]))
+    @test collect(keys(Hamster.build_submatrices(Xk, conf, key_dims=Int[]))) == [(0,)]
+
+    # Clusters and data points per key: Npoints / Ncluster data points per cluster, at least nc_min clusters per key
+    np_nc = quiet(() -> Hamster.calc_npoint_ncluster(sub, 12, 3, conf))
+    @test Set(keys(np_nc)) == Set(keys(sub))
+    @test all(Np == 4Nc && Nc ≥ 1 for (Np, Nc) in values(np_nc))
+    set_value!(conf, "nc_min", "ML", 2); set_value!(conf, "nc_max", "ML", 2); set_value!(conf, "n_ratio", "ML", 3)
+    @test all(==((6, 2)), values(quiet(() -> Hamster.calc_npoint_ncluster(sub, 12, 3, conf))))
+    # Without keys: all descriptors in one key with all data points and clusters
+    set_value!(conf, "key_dims", "ML", 0)
+    @test quiet(() -> Hamster.calc_npoint_ncluster(Hamster.build_submatrices(Xk, conf), 5, 2, conf)) == Dict((0,) => (5, 2))
+    # Keys of other descriptor dimensions (Z₁, Z₂)
+    set_value!(conf, "key_dims", "ML", "2 3")
+    @test Set(keys(quiet(() -> Hamster.calc_npoint_ncluster(Hamster.build_submatrices(Xk, conf), 4, 2, conf)))) == Set([(55, 35), (82, 35)])
+    set_value!(conf, "key_dims", "ML", 2)
+    @test Hamster.get_ml_key_dims(conf) == [2]
+
+    # Sampling of one key: all k-means variants, standardized descriptors, farthest-point sampling
+    Xw = vcat(rand(9, 200), ones(1, 200))
+    columns = Set(SVector{9}(c) for c in eachcol(Xw[1:9, :]))
+    for kernel_strat in ["Sampling", "Lloyd", "Elkan", "Hamerly", "Coreset"], ml_sampling in ["random", "farthest"]
+        points = Hamster.sample_key_descriptors(Xw, Ncluster=5, Npoints=20, kernel_strat=kernel_strat, ml_sampling=ml_sampling,
+                                                dim_weights=fill(0.5, 9))
+        @test 0 < length(points) ≤ 20 && allunique(points) && all(in(columns), points)
+    end
+    @test 0 < length(Hamster.sample_key_descriptors(Xw, Ncluster=5, Npoints=20, sample_norm=true)) ≤ 20
+    @test_throws ErrorException Hamster.sample_key_descriptors(Xw, Ncluster=5, Npoints=20, kernel_strat="Spectral")
+    # More data points than descriptors: all finite descriptors
+    column_7 = SVector{9}(Xw[1:9, 7])
+    Xw[1, 7] = NaN
+    @test Set(Hamster.sample_key_descriptors(Xw, Ncluster=5, Npoints=500)) == setdiff(columns, Set([column_7]))
+
+    # Random sampling (deterministic, the random numbers of the caller unchanged)
+    Hamster.Random.seed!(3); r_ref = rand(2)
+    Hamster.Random.seed!(3); points = Hamster.sample_structure_descriptors_random(Xw[1:9, :], Npoints=10)
+    @test rand(2) == r_ref && length(points) == 10 && allunique(points)
+    @test Hamster.sample_structure_descriptors_random(Xw[1:9, :], Npoints=10) == points
+    @test length(Hamster.sample_structure_descriptors_random(Xw[1:9, 1:5], Npoints=10)) == 5
+
+    # Standardization of the descriptors and its inverse
+    Y = rand(3, 50)
+    μ, σ = Hamster.compute_norm_params(Y)
+    Ynorm = Hamster.norm_apply(Y, μ, σ)
+    @test all(abs.(mean(Ynorm, dims=2)) .< 1e-12) && all(std(Ynorm, dims=2) .≈ 1)
+    @test Hamster.norm_invert(Ynorm, μ, σ) ≈ Y
+end

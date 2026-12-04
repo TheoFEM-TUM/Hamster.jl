@@ -206,3 +206,47 @@ end
         @test_throws r"another version of the descriptor" Hamster.read_ml_params(get_empty_config(), filename=file * "_7d")
     end
 end
+
+@testset "Data points sampled per descriptor key (sample_strat = split)" begin
+    path = joinpath(@__DIR__, "test_files")
+    mktempdir() do dir
+        cd(dir) do
+            conf = get_config(filename = joinpath(path, "hconf_cspbbr3"))
+            set_value!(conf, "poscar", joinpath(path, "POSCAR_CsPbBr3"))
+            set_value!(conf, "rllm_file", joinpath(path, "rllm_cspbbr3.dat"))
+            set_value!(conf, "init_params", "ML", "rand")
+            set_value!(conf, "init_params", "zeros")
+            set_value!(conf, "verbosity", 0)
+            set_value!(conf, "sim_mat", "ML", false)
+            set_value!(conf, "ncluster", "ML", 6)
+            set_value!(conf, "npoints", "ML", 30)
+            strc = Structure(conf)
+            basis = Basis(strc, conf)
+            model = TBModel([strc], [basis], comm, conf)
+            for overlap_scale in [0, 1]
+                set_value!(conf, "sample_strat", "ML", "split")
+                set_value!(conf, "overlap_scale", "ML", overlap_scale)
+                descriptors = reduce(vcat, [collect(nonzeros(D)) for D in Hamster.get_tb_descriptor(model.hs[1], model.params, strc, basis, conf)])
+                kernel = @suppress Logging.with_logger(() -> HamiltonianKernel([strc], [basis], model, comm, conf), NullLogger())
+                # Merged duplicates: every data point once, all of them descriptors of the structure
+                @test allunique(kernel.data_points) && length(kernel.data_points) == length(kernel.params)
+                @test all(x -> any(y -> isapprox(x, y, atol=1e-5), descriptors), kernel.data_points)
+                @test all(x -> x[1] == 0, kernel.data_points) == (overlap_scale == 0)
+                Hk = get_hamiltonian(get_hr(kernel, Hamster.Dense(), 1), strc.Rs, zeros(3, 1))
+                @test abs(sum(Hk[1] .- Hermitian(Hk[1]))) < 1e-7
+                @test isfile("ml_params_temp.dat")
+            end
+            set_value!(conf, "sample_strat", "ML", "random")
+            @test_throws r"unknown, use cluster or split" HamiltonianKernel([strc], [basis], model, comm, conf)
+        end
+    end
+end
+
+@testset "Data points without parameters in a directory" begin
+    mktempdir() do dir
+        points = [SVector{9}([0.0; fill(0.1, 8)]), SVector{9}([0.0; fill(0.3, 8)])]
+        @suppress Hamster.write_datapoints(points, dir, filename="points")
+        params, read_points = Hamster.read_ml_params(dir, filename="points")
+        @test params == zeros(2) && read_points == points
+    end
+end
