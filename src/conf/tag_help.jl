@@ -277,7 +277,7 @@ block_file(block) = "tags_$(lowercase(block)).md"
 md_escape(s) = replace(s, "|" => "\\|")
 
 const BLOCK_IDS = Dict("Options" => "options-block", "Optimizer" => "optim-tags", "HyperOpt" => "hyperopt-tags",
-                       "DOS" => "dos-tags")
+                       "DOS" => "dos-tags", "Unfold" => "unfold-tags")
 
 """
     write_tag_docs(dir)
