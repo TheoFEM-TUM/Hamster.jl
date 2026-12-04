@@ -146,7 +146,7 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
 
             sampled_by_key = Vector{Vector{SVector{dim - 1, Float64}}}(undef, length(local_keys))
             N_key_finished = Threads.Atomic{Int}(0)
-            if kernel_strat == "Sample"
+            if kernel_strat == "Sampling"
                 tmap!(sampled_by_key, eachindex(local_keys); scheduler=GreedyScheduler()) do n
                     key = local_keys[n]
                     Np, Nc = Np_Nc_dict[key]
