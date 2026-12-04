@@ -262,3 +262,39 @@ end
         @test params == zeros(2) && read_points == points
     end
 end
+
+@testset "Validation kernel with the data points of an expanded training kernel (mode = expand)" begin
+    path = joinpath(@__DIR__, "test_files")
+    mktempdir() do dir
+        cd(dir) do
+            conf = get_config(filename = joinpath(path, "hconf_cspbbr3"))
+            set_value!(conf, "poscar", joinpath(path, "POSCAR_CsPbBr3"))
+            set_value!(conf, "rllm_file", joinpath(path, "rllm_cspbbr3.dat"))
+            set_value!(conf, "init_params", "zeros")
+            set_value!(conf, "verbosity", 0)
+            set_value!(conf, "ncluster", "ML", 4)
+            set_value!(conf, "npoints", "ML", 8)
+            strc = Structure(conf)
+            basis = Basis(strc, conf)
+            model = TBModel([strc], [basis], comm, conf)
+            # The old model: three data points in old_ml.dat, put in front of the new ones
+            old_points = [SVector{9}([0.0; Float64(k); fill(0.1k, 7)]) for k in 1:3]
+            write_params(HamiltonianKernel([1.0, 2.0, 3.0], old_points, 0.2, [], false), conf, filename="old_ml")
+            set_value!(conf, "mode", "ML", "expand")
+            set_value!(conf, "filename", "ML", "old_ml")
+            for sim_mat in (false, true)
+                set_value!(conf, "sim_mat", "ML", sim_mat)
+                train = @suppress HamiltonianKernel([strc], [basis], model, comm, conf)
+                train_points = train isa HamiltonianKernel ? train.data_points : train.kp.datapoints
+                @test train_points[1:3] == old_points || Set(old_points) ⊆ Set(train_points)
+                @test length(Hamster.get_params(train)) == length(train_points) > 3
+                # The validation kernel uses the data points of the training kernel as they are (not expanded again)
+                val = @suppress HamiltonianKernel([strc], [basis], model, comm, conf, data_points=train_points, write_summary=false)
+                @test length(Hamster.get_params(val)) == length(train_points)
+                copy_params!(val, train)
+                @test Hamster.get_params(val) == Hamster.get_params(train)
+                @test_throws ErrorException Hamster.set_params!(val, zeros(length(train_points) + 3))
+            end
+        end
+    end
+end

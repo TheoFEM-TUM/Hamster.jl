@@ -56,6 +56,8 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
         )
     end
     systems = [strc.system for strc in strcs]
+    # Data points of another kernel (e.g. the validation kernel gets those of the training kernel): used as they are
+    external_data_points = !isnothing(data_points)
     strcs = nothing
     bases = nothing
     GC.gc()
@@ -235,13 +237,15 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
         _, data_points = read_ml_params(conf, filename=get_ml_init_params(conf))
         weights = ones(Int, length(data_points))
     else
+        # As main: the parameters are set by the kernel the data points come from (copy_params!), not expanded again
+        params = zeros(length(data_points))
         weights = ones(Int, length(data_points))
     end
-    get_load_model(conf) || ((params, data_points) = init_ml_params!(data_points, conf))
+    get_load_model(conf) || external_data_points || ((params, data_points) = init_ml_params!(data_points, conf))
     # mode = expand puts the data points of the old model in front of the new ones
     length(weights) < length(data_points) && (weights = vcat(ones(Int, length(data_points) - length(weights)), weights))
 
-    rank == 0 && write_params((params, data_points), conf, filename=only_sample ? "ml_params_sample" : "ml_params_temp")
+    rank == 0 && !external_data_points && write_params((params, data_points), conf, filename=only_sample ? "ml_params_sample" : "ml_params_temp")
     if only_sample
         # All ranks stop once the data points are written
         MPI.Barrier(comm)
