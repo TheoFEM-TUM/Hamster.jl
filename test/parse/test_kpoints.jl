@@ -39,5 +39,20 @@
               Hamster.read_kpoints(joinpath(dir, "KPOINTS_line"))
         set_value!(conf, "kpoints", joinpath(dir, "unknown"))
         @test_throws ErrorException Hamster.get_kpoints_from_config(conf)
+
+        # Fully automatic grids depend on the lattice
+        @test_throws r"unsupported format" Hamster.read_kpoints(write_file("KPOINTS_auto", "auto\n0\nAuto\n20\n"))
+
+        # HDF5 k-points: the dataset of the system, else the common dataset kpoints; neither is an error
+        h5open(joinpath(dir, "kpoints.h5"), "w") do f
+            f["kpoints"] = [0.0 0.5; 0.0 0.0; 0.0 0.5]
+            f["gaas/kpoints"] = [0.25 0.5; 0.0 0.0; 0.0 0.0]
+        end
+        set_value!(conf, "kpoints", joinpath(dir, "kpoints.h5"))
+        @test Hamster.get_kpoints_from_config(conf, system="gaas") == [0.25 0.5; 0.0 0.0; 0.0 0.0]
+        @test Hamster.get_kpoints_from_config(conf, system="cspbbr3") == [0.0 0.5; 0.0 0.0; 0.0 0.5]
+        h5open(joinpath(dir, "kpoints_gaas.h5"), "w") do f; f["gaas/kpoints"] = zeros(3, 1); end
+        set_value!(conf, "kpoints", joinpath(dir, "kpoints_gaas.h5"))
+        @test_throws r"no dataset cspbbr3/kpoints" Hamster.get_kpoints_from_config(conf, system="cspbbr3")
     end
 end
