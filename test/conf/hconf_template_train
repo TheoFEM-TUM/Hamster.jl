@@ -75,11 +75,11 @@ begin Optimizer
     # wk             = 1 1 1 …    # default: ones; or individual e.g. wk_3 = 2
     auto_band_weights   = true
     auto_kpoint_weights = true
-    # band_edge_weight  = 5       # default: max(0.25*sum(wE), 5); 1 = no extra weight
+    # band_edge_weight  = auto    # default: 1 (no extra weight); auto = max(0.25*sum(wE), 5)
     gap_weight       = 1.0
     min_delta        = 0.0
-    ls_weight        = true       # weight eigenvalues by their error
-    system_ls_weight = true       # weight structures by their loss
+    ls_weight        = true       # gradient: weight eigenvalues by their error (default false)
+    system_ls_weight = true       # gradient: weight structures by their loss (default false)
     offset           = true
     offset_mode      = system     # system | one_system | individual
     # offset_step    = 1          # default = niter
