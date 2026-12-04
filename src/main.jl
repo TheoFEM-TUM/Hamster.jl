@@ -195,7 +195,9 @@ Setting the limit at runtime (`jl_gc_set_max_memory`) makes the garbage collecto
 setting it at startup: Julia also adapts its collection heuristics to a hint given at startup. Prefer a hint at startup for
 large runs, e.g. in the Slurm job script (with a margin, since a hint below the live data makes every allocation trigger
 a collection, which slows the run down drastically):
-    export JULIA_HEAP_SIZE_HINT=\$(( SLURM_MEM_PER_NODE * 7 / 10 / SLURM_NTASKS_PER_NODE ))M
+```bash
+export JULIA_HEAP_SIZE_HINT=\$(( SLURM_MEM_PER_NODE * 7 / 10 / SLURM_NTASKS_PER_NODE ))M
+```
 """
 function set_heap_size_hint!(comm; rank=0, verbosity=1)
     (Base.JLOptions().heap_size_hint > 0 || !isempty(get(ENV, "JULIA_HEAP_SIZE_HINT", ""))) && return nothing
