@@ -60,7 +60,7 @@ Loss with the band weights `wE` and k-point weights `wk` (normalized by `Î£ wE â
 (`Loss(n)`), without offsets, band-edge weights and relative error weights.
 """
 Loss(wE::Vector{Float64}, wk::Vector{Float64}, n::Int64, offset::Float64, offset_flag::Bool, pc_weight::Float64, system::String,
-     N_VBM::Int64, min_delta::Float64, gap_weight::Float64; weighted_offset::Bool=true, ls_weight::Bool=true,
+     N_VBM::Int64, min_delta::Float64, gap_weight::Float64; weighted_offset::Bool=true, ls_weight::Bool=false,
      auto_kpoint_weights::Bool=false) =
     Loss(wE, wk, sum(wE)*sum(wk), 1., n, offset, offset_flag, pc_weight, system, N_VBM, min_delta, gap_weight, weighted_offset, ls_weight, true,
          auto_kpoint_weights)

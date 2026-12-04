@@ -257,7 +257,7 @@ end
 
 function device_forward(ham, index, loss, data::EigData)
     Es, vs, phase = device_diagonalize(ham, index, data.kp)
-    L_train = loss(Es, data)
+    L_train = reported_loss(loss, Es, data)
     L_train_MAE = forward_MAE(loss, Es, data.Es)
     L_train_BG = forward_BG(loss, Es, data.Es)
     return L_train, (Es, vs, phase), L_train_MAE, L_train_BG
