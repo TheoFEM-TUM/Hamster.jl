@@ -262,8 +262,8 @@ end
             prof = Hamster.main(comm, gaas_test_config(data=joinpath(@__DIR__, "test_files", "EIGENVAL_gaas"), niter=3), rank=rank)
             @test all(isfinite, prof.L_train) && all(isfinite, prof.L_train_MAE)
             @test all(isnan, prof.L_train_BG)
-            # With N_VBM, the band gap error is recorded; ls_weight and system_ls_weight only change the gradient, so
-            # the loss of the first step (before any update) is the same
+            # With N_VBM, the band gap error is recorded; ls_weight and system_ls_weight weight the loss, not the
+            # eigenvalues, so the MAE and band gap error of the first step (before any update) are the same
             write_gaas_h5("edges.h5", band_edges=true)
             fit(weighted) = Hamster.main(comm, begin
                 conf = gaas_test_config(data="edges.h5", niter=2)
@@ -274,7 +274,8 @@ end
             end, rank=rank)
             plain, weighted = fit(false), fit(true)
             @test all(isfinite, plain.L_train_BG)
-            @test plain.L_train[1, 1] ≈ weighted.L_train[1, 1]
+            @test plain.L_train_MAE[1, 1] ≈ weighted.L_train_MAE[1, 1]
+            @test !(plain.L_train[1, 1] ≈ weighted.L_train[1, 1])           # the reported loss includes the weights
             @test plain.L_train_BG[1, 1] ≈ weighted.L_train_BG[1, 1]
         end
     end
