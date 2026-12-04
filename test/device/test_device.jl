@@ -139,8 +139,8 @@ end
     data_shifted = Hamster.EigData(ks_device_test, data.Es .+ 2.0)
 
     # offset_mode = system: the stored per-system offset is subtracted on the device as on the CPU
-    loss = Loss(ones(size(Es, 1)), ones(size(Es, 2)), 1; offset_flag=true, offset_mode="system")
-    loss.offsets[ham_cpu.systems[1]] = 0.7
+    # Per-structure loss: (wE, wk, n, offset, offset_flag, pc_weight, system, N_VBM, min_delta, gap_weight)
+    loss = Loss(ones(size(Es, 1)), ones(size(Es, 2)), 1, 0.7, true, 1.0, "system", 0, 0.0, 1.0; ls_weight=false)
     L_cpu, cache_cpu = Hamster.forward(ham_cpu, 1, loss, data)
     L_dev, cache_dev = Hamster.forward(ham_dev, 1, loss, data)
     @test L_cpu ≈ L_dev
@@ -153,7 +153,7 @@ end
     end
 
     # offset_mode = individual: a constant shift of the reference eigenvalues costs nothing on the device either
-    loss_ind = Loss(ones(size(Es, 1)), ones(size(Es, 2)), 1; offset_flag=true, offset_mode="individual")
+    loss_ind = Loss(ones(size(Es, 1)), ones(size(Es, 2)), 1, 0.0, true, 1.0, "individual", 0, 0.0, 1.0; ls_weight=false)
     @test Hamster.forward(ham_dev, 1, loss_ind, data_shifted)[1] ≈ Hamster.forward(ham_dev, 1, loss_ind, data)[1]
     @test Hamster.forward(ham_cpu, 1, loss_ind, data_shifted)[1] ≈ Hamster.forward(ham_cpu, 1, loss_ind, data)[1]
 end

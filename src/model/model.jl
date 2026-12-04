@@ -8,6 +8,9 @@ A mutable struct representing a tight-binding model.
 - `parameter_labels::Vector`: A vector containing the label for each parameter.
 - `V::Vector{Float64}`: A vector containing the model's parameters.
 - `update::Bool`: A boolean flag indicating whether the model's parameters `V` should be updated during optimization or kept fixed.
+- `fixed_params::Vector{Vector{Float64}}`: Per structure, fixed parameters (in the order of the parameters of its basis)
+  used instead of the parameters of the model, read once from the `params.dat` of the system's directory
+  (`target_directory`); empty for the structures with the parameters of the model.
 """
 mutable struct TBModel{G, P}
     hs :: G
@@ -15,6 +18,26 @@ mutable struct TBModel{G, P}
     param_labels :: Vector{P}
     params_per_strc :: Vector{Vector{Int64}}
     update :: Vector{Bool}
+    fixed_params :: Vector{Vector{Float64}}
+end
+
+TBModel(hs, params::Vector{Float64}, param_labels, params_per_strc::Vector{Vector{Int64}}, update::Vector{Bool}) =
+    TBModel(hs, params, param_labels, params_per_strc, update, [Float64[] for _ in params_per_strc])
+
+"""
+    read_fixed_params(dir, basis) -> Vector{Float64}
+
+The parameters of `basis` (in its order), matched by label with the parameters of `dir/params.dat` (fixed parameters of
+a system, see `target_directory`). Every parameter of the basis must be in the file.
+"""
+function read_fixed_params(dir, basis)
+    file = joinpath(dir, "params.dat")
+    labels, values = read_params(file)
+    return map(basis.parameters) do label
+        n = findfirst(other -> isequal(other, label), labels)
+        isnothing(n) && error("The parameter $(string(label)) of the basis is not in $file (target_directory).")
+        values[n]
+    end
 end
 
 """
@@ -40,6 +63,15 @@ function TBModel(strc::Structure, basis::Basis, conf=get_empty_config(); update_
     return model
 end
 
+"""
+    TBModel(strcs, bases, comm, conf=get_empty_config(); rank=0, nranks=1, update_tb=nothing, filename=get_rllm_file(conf),
+            initas=get_init_params(conf), label="", write_summary=true, keep_rllm=false, subdirs=nothing)
+
+TB model of the structures `strcs` with the parameters of all their bases (gathered over the ranks of `comm`). With
+`subdirs` (one directory or `"missing"` per structure, see `target_directory`), a structure with a directory keeps the
+fixed parameters of its `params.dat` (matched by label, `read_fixed_params`) and the radial functions of its rllm file;
+it does not contribute to the gradient of the model parameters.
+"""
 function TBModel(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, conf=get_empty_config();
                 rank=0,
                 nranks=1,
@@ -48,7 +80,8 @@ function TBModel(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, conf=ge
                 initas=get_init_params(conf),
                 label="",
                 write_summary=true,
-                keep_rllm=false)
+                keep_rllm=false,
+                subdirs=nothing)
 
     if get_load_rllm(conf) == false
         rllm_file = get_rllm_file(conf)
@@ -65,13 +98,17 @@ function TBModel(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, conf=ge
         end
     end
     # Closed also on errors, otherwise an MPI-IO file is closed by its finalizer after MPI.Finalize
+    fixed(n) = !isnothing(subdirs) && subdirs[n] ≠ "missing"
     hs = try
         map(eachindex(strcs)) do n
-            get_geometry_tensor(strcs[n], bases[n], conf, file=file, comm=comm)
+            fixed(n) ? get_geometry_tensor(strcs[n], bases[n], subdirs[n], conf, comm=comm, rank=rank, nranks=nranks) :
+                       get_geometry_tensor(strcs[n], bases[n], conf, file=file, comm=comm)
         end
     finally
         isnothing(file) || close(file)
     end
+    # Fixed parameters of the structures with a directory, read once
+    fixed_params = [fixed(n) ? read_fixed_params(subdirs[n], bases[n]) : Float64[] for n in eachindex(strcs)]
 
     param_labels_local = unique(Iterators.flatten([basis.parameters for basis in bases]))
     param_labels = MPI.gather(param_labels_local, comm, root=0)
@@ -98,7 +135,7 @@ function TBModel(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, conf=ge
         update_tb = fill(first(update_tb), nparams)
     end
     params_per_strc = [[findfirst(p->p==param, param_labels) for param in basis.parameters] for basis in bases]
-    model = TBModel(hs, ones(nparams), param_labels, params_per_strc, update_tb)
+    model = TBModel(hs, ones(nparams), param_labels, params_per_strc, update_tb, fixed_params)
     init_params!(model, conf, initas=initas, warn=rank==0)
     write_summary && write_model_summary(model, strcs, bases, comm, conf, rank=rank, label=label)
     return model
@@ -136,7 +173,8 @@ end
 get_hr(model::TBModel, V, mode; apply_soc=false) = get_hr(model.hs, V, mode, apply_soc=apply_soc)
 get_hr(model::TBModel, mode; apply_soc=false) = get_hr(model, model.params, mode, apply_soc=apply_soc)
 function get_hr(model::TBModel, mode, index::Int64; apply_soc=false)
-    params = get_params_for_strc(model, index)
+    # Fixed parameters of a system (target_directory) or the parameters of the model
+    params = isempty(model.fixed_params[index]) ? get_params_for_strc(model, index) : model.fixed_params[index]
     return get_hr(model.hs[index], params, mode, apply_soc=apply_soc)
 end
 
@@ -215,7 +253,8 @@ function get_model_gradient(model::TBModel, indices, reg, dL_dHr; soc=false)
         end
         dV_ = zeros(length(model.params), length(indices))
         for (n, index) in enumerate(indices)
-            dV_[model.params_per_strc[index], n] = dVs[n]
+            # structures with fixed parameters (target_directory) do not depend on the parameters of the model
+            isempty(model.fixed_params[index]) && (dV_[model.params_per_strc[index], n] = dVs[n])
         end
 
         dV_grad = dropdims(sum(dV_, dims=2), dims=2)

@@ -177,7 +177,7 @@ end
 @configtag validate Bool false "validate the model during the fit (usually set automatically)." "Optimizer" getter=:custom default_doc="true if val_mode, val_data or val_xdatcar is set" category="validation"
 
 
-@configtag val_ratio Float64 ifelse(get_validate(conf),0.2,0.) "ratio between training and validation set size." "Optimizer" category="validation" default_doc="0.2 if validate = true, else 0"
+@configtag val_ratio Float64 ifelse(get_validate(conf),0.2,0.) "ratio between validation and training set size when the validation structures are taken from the training trajectory xdatcar (round(Nconf × val_ratio) configurations that are not in the training set). Not used with val_xdatcar, whose configurations are all validated (or val_config_inds)." "Optimizer" default_doc="0.2 if the fit is validated, else 0" category="validation" see_also=["validate", "val_data", "val_xdatcar"]
 @configtag val_weights Bool false "if true, same weights are used for training and validation (wE, wk and the weights dataset of the validation data)." "Optimizer" category="validation"
 @configtag printeachbatch Bool get_verbosity(conf)>1 "profiler prints after each batch." "Optimizer" category="output" default_doc="true if verbosity > 1"
 @configtag printeachiter Int64 1 "iteration interval for profiler prints." "Optimizer" category="output"
@@ -188,3 +188,41 @@ end
 @configtag wk Vector{Float64} Float64[] "weight of each k-point in the loss; single k-points or ranges can be set with wk_<k> or wk_<first>-<last> (e.g. wk_1 = 5)." "Optimizer" getter=:custom value=(conf -> conf("wk", "Optimizer") == "default" ? "1 for all k-points" : conf("wk", "Optimizer")) default_doc="1 for all k-points" category="bands and weights" see_also=["wE"]
 @configtag eig_fit Bool true "fit to eigenvalue data; at the moment only the default of eig_val (the training data is chosen by hr_fit)." "Optimizer" getter=:custom default_doc="true (false if hr_fit = true)" category="data" see_also=["hr_fit"]
 @configtag eig_val Bool true "validate with eigenvalue data." "Optimizer" getter=:custom default_doc="same as eig_fit" category="validation"
+
+
+# ====================
+# Per-structure losses (universal fits): band and k-point weights from the band edges and the weighting of eigenvalues
+# and structures by their errors. All are off by default (the loss of main: the band and k-point weighted mean of
+# |Δε|ⁿ). The band edges need N_VBM in the eigenvalue data (`<system>/N_VBM`); without it, only wE and wk are used.
+# ====================
+@configtag auto_band_weights Bool false "weight the bands automatically from the valence band maximum N_VBM of the eigenvalue data instead of wE: weight 1 for the valence bands and the first conduction bands, 0.1 for the higher conduction bands and the core bands (N_core_min). Needs N_VBM in the data, otherwise wE is used." "Optimizer" category="bands and weights" see_also=["band_edge_weight", "auto_kpoint_weights", "wE"]
+@configtag auto_kpoint_weights Bool false "weight the k-points of the band edges (valence band maximum and conduction band minimum, needs N_VBM in the eigenvalue data) with 5 and all others with 1 instead of the weights wk." "Optimizer" category="bands and weights" see_also=["auto_band_weights", "gap_weight", "wk"]
+
+"""
+    band_edge_weight=1
+
+The `band_edge_weight` tag multiplies the band weights of the valence band maximum and the conduction band minimum
+bands (needs `N_VBM` in the eigenvalue data). `1` (default): no extra weight; `auto`: a quarter of the summed weights of
+all bands, but at least 5 (with `auto_band_weights`, the band edges then get this weight).
+"""
+function get_band_edge_weight(conf::Config, wE)::Float64
+    value = conf("band_edge_weight", "Optimizer")
+    value == "default" && return 1.0
+    lowercase(string(value)) == "auto" && return max(0.25 * sum(wE), 5)
+    return value isa Number ? Float64(value) : parse(Float64, value)
+end
+@configtag band_edge_weight String "1" "factor of the band weights of the valence band maximum and the conduction band minimum bands (needs N_VBM in the eigenvalue data); auto: a quarter of the summed band weights, at least 5; 1: no extra weight." "Optimizer" getter=:custom value=(conf -> conf("band_edge_weight", "Optimizer") == "default" ? "1" : string(conf("band_edge_weight", "Optimizer"))) category="bands and weights" see_also=["auto_band_weights"]
+@configtag gap_weight Float64 1.0 "factor of the weights of the two eigenvalues of the band gap (valence band maximum and conduction band minimum at their k-points; needs N_VBM in the eigenvalue data); 1: no extra weight." "Optimizer" category="bands and weights" see_also=["band_edge_weight"]
+@configtag ls_weight Bool false "weight the gradient of each eigenvalue error by its size relative to the mean error of its band over the k-points (|Δε| / mean_k |Δε|), such that badly fitted eigenvalues get more weight. The weights are held fixed in the gradient; the reported loss includes them." "Optimizer" category="loss and learning rate" see_also=["min_delta", "system_ls_weight"]
+@configtag system_ls_weight Bool false "weight the gradient of each structure by its loss relative to the (pc_weight-weighted) mean loss over all structures, such that badly fitted structures get more weight. The reported loss includes the structure weights." "Optimizer" category="loss and learning rate" see_also=["ls_weight", "pc_weight"]
+@configtag min_delta Float64 0.0 "added to the absolute eigenvalue errors |Δε| before the relative error weights of ls_weight are computed." "Optimizer" category="loss and learning rate" see_also=["ls_weight"]
+@configtag warmup_ratio Float64 0.0 "fraction of niter with an exponential warm-up of the learning rate (from lr_warmup to lr), followed by a cosine decay from lr to lr_min; 0: the learning rate schedule of earlier versions (cosine decay from lr to lr_min, updated after every batch)." "Optimizer" category="loss and learning rate" see_also=["lr", "lr_min", "lr_warmup"]
+@configtag lr_warmup Float64 get_lr_min(conf)/100 "learning rate at the start of the warm-up (warmup_ratio > 0)." "Optimizer" default_doc="lr_min / 100" category="loss and learning rate" see_also=["warmup_ratio"]
+@configtag shuffle_batches Bool false "shuffle the training structures of each MPI rank before they are split into nbatch batches in every iteration (stochastic mini-batches; set seed for reproducible batches); false: the same consecutive batches in every iteration." "Optimizer" category="loss and learning rate" see_also=["nbatch", "seed"]
+
+# ====================
+# Early stopping
+# ====================
+@configtag early_stopping Int64 0 "patience (in iterations) of early stopping: the fit stops if the validation metric (early_stopping_metric) has not improved for early_stopping iterations. Requires validate; the metric is only evaluated every valeachiter iterations. 0: off." "Optimizer" category="validation" see_also=["early_stopping_metric", "restore_best", "valeachiter"]
+@configtag early_stopping_metric String "loss" "validation metric of early stopping: the validation loss (loss), the mean absolute error of the eigenvalues (mae) or the band gap error (bg); not case sensitive." "Optimizer" category="validation" values=["loss", "mae", "bg"] see_also=["early_stopping"]
+@configtag restore_best Bool false "with early stopping, restore the parameters with the best validation metric at the end of the fit (also if it did not stop early); false: keep the parameters of the last iteration." "Optimizer" category="validation" see_also=["early_stopping"]

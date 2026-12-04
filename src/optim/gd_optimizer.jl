@@ -4,8 +4,8 @@
 A gradient descent optimizer for training Hamiltonian models, incorporating loss functions, regularization, and an Adam optimizer for parameter updates.
 
 # Fields
-- `loss::Loss`: The loss function used for training. Determines how the model's error is measured and minimized during training.
-- `val_loss::Loss`: The loss function used for validation. Evaluates the model's performance on unseen data.
+- `losses::Vector{Loss}`: The loss function of every training structure (local to the MPI rank).
+- `val_losses::Vector{Loss}`: The loss function of every validation structure.
 - `reg::Regularization`: Regularization strategy applied during training to prevent overfitting.
 - `adam::Adam`: The Adam optimizer instance used for updating model parameters with gradient-based methods.
 - `Niter::Int64`: The number of training iterations.
@@ -14,8 +14,8 @@ A gradient descent optimizer for training Hamiltonian models, incorporating loss
 This structure encapsulates all components required for optimizing a Hamiltonian model. It is typically passed to training functions, such as `train_step!` or `optimize_model!`, to guide the optimization process.
 """
 struct GDOptimizer
-    loss :: Loss
-    val_loss :: Loss
+    losses :: Vector{Loss} 
+    val_losses :: Vector{Loss} 
     reg :: Regularization
     adam :: Adam
     Niter :: Int64
@@ -34,18 +34,36 @@ Creates a gradient descent optimizer for a given loss function, regularization t
 - `Niter::Int` (optional): Number of iterations for the optimization process. Defaults to the value returned by `get_niter(conf)`.
 - `val_weights::Bool` (optional): If true, the band and k-point weights (`wE`, `wk`) of the training are also used
   for validation. The weights of the validation data (`weights` dataset) are used if `val_weights = true` in `conf`.
+- `Nstrc`, `Nstrc_val`: number of training and validation structures, which all get the same loss.
 """
-function GDOptimizer(Nε, Nk, conf=get_empty_config(); lr=get_lr(conf), Niter=get_niter(conf), val_weights=get_val_weights(conf))
-    loss = Nε == 0 && Nk == 0 ? Loss(conf) : Loss(Nε, Nk, conf)
-    if val_weights
-        val_loss = Nε == 0 && Nk == 0 ? Loss(conf) : Loss(Nε, Nk, conf)
-    else
-        val_loss = Loss(conf)
-    end
-    get_val_weights(conf) || (val_loss = without_data_weights(val_loss))
+function GDOptimizer(Nε::Integer, Nk::Integer, conf=get_empty_config(); lr=get_lr(conf), Niter=get_niter(conf), val_weights=get_val_weights(conf),
+                     Nstrc=1, Nstrc_val=1)
+    loss() = Nε == 0 && Nk == 0 ? Loss(conf) : Loss(Nε, Nk, conf)
+    losses = [loss() for _ in 1:Nstrc]
+    val_losses = [val_weights ? loss() : Loss(conf) for _ in 1:Nstrc_val]
+    get_val_weights(conf) || (val_losses = without_data_weights.(val_losses))
     reg = Regularization(conf)
     adam = Adam(lr)
-    return GDOptimizer(loss, val_loss, reg, adam, Niter)
+    return GDOptimizer(losses, val_losses, reg, adam, Niter)
+end
+
+"""
+    GDOptimizer(Nε, Nk, Nε_val, Nk_val, N_VBM_train, N_VBM_val, N_core_train, N_core_val,
+                N_weight_train, N_weight_val, systems_train, systems_val, conf=get_empty_config(); lr=get_lr(conf),
+                Niter=get_niter(conf), val_weights=get_val_weights(conf))
+
+Gradient descent optimizer with one `Loss` per training and validation structure (see `Losses`): `Nε`, `Nk`, `N_VBM`,
+`N_core`, `N_weight` and `systems` hold the number of bands and k-points, the valence band maximum, the number of core
+bands, the weight and the system of every structure. The weights of the validation data are only used with `val_weights`.
+"""
+function GDOptimizer(Nε, Nk, Nε_val, Nk_val, N_VBM_train, N_VBM_val, N_core_train, N_core_val, N_weight_train, N_weight_val, systems_train, systems_val, conf=get_empty_config(); lr=get_lr(conf), Niter=get_niter(conf), val_weights=get_val_weights(conf))
+    losses = Losses(Nε, Nk, N_VBM_train, N_core_train, N_weight_train, systems_train, conf, weights = true, pc_only = get_pc_only(conf))
+
+    val_losses = Losses(Nε_val, Nk_val, N_VBM_val, N_core_val, N_weight_val, systems_val, conf, weights = val_weights, pc_only = get_pc_only_val(conf),
+                        data_weights = get_val_weights(conf))
+    reg = Regularization(conf)
+    adam = Adam(lr)
+    return GDOptimizer(losses, val_losses, reg, adam, Niter)
 end
 
 GDOptimizer(conf=get_empty_config()) = GDOptimizer(0, 0, conf)
