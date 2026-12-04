@@ -130,21 +130,6 @@ function config_weights(conf, Nε, Nk; wE=get_band_weights(conf, Nε), wk=get_kp
     return wE, wk
 end
 
-"""
-    config_weights_or_ones(conf, Nε, Nk) -> (wE, wk)
-
-`config_weights` if the weights of the `Optimizer` block fit a structure with `Nε` bands and `Nk` k-points, otherwise
-weights of one (the weights are then ignored for this structure, see `weight_warning`).
-"""
-function config_weights_or_ones(conf, Nε, Nk)
-    try
-        return config_weights(conf, Nε, Nk)
-    catch err
-        err isa ErrorException || rethrow()
-        return ones(Nε), ones(Nk)
-    end
-end
-
 (l::Loss)(y, ŷ) = forward(l, y, ŷ)
 
 """
@@ -407,7 +392,7 @@ backward(R::Regularization, x) = R.λ .* map(y -> abs(y) > R.b ? sign(y) * R.n *
 One `Loss` per structure with `Nε_all[i]` bands and `Nk_all[i]` k-points.
 
 By default, every loss is the band and k-point weighted mean of |Δε|ⁿ with the weights `wE` and `wk` of the
-`Optimizer` block (if they fit the structure, else ones), as in a single-loss fit. With the valence band maximum
+`Optimizer` block, as in a single-loss fit (an error if they do not fit the structure, as in `Loss(Nε, Nk, conf)`). With the valence band maximum
 `N_VBM_all[i]` of the eigenvalue data (`0 < N_VBM < Nε`), the options of the per-structure losses apply:
 
 - `auto_band_weights`: band weights from the band edges instead of `wE` (1 up to a few bands above the gap, 0.1 above
@@ -418,7 +403,7 @@ By default, every loss is the band and k-point weighted mean of |Δε|ⁿ with t
 
 `N_weight_all[i]` is the weight of the structure (`pc_weight` for primitive-cell systems; 1 for all structures with
 `pc_only`), `systems[i]` its system, which sets the group of the energy offset (`offset_mode`). `weights` sets whether
-`wE` and `wk` are used (else ones), `data_weights` whether the weights of the data are used (see `without_data_weights`).
+`wE` and `wk` are used (else ones; false when the structures differ in the number of bands or k-points, as on main), `data_weights` whether the weights of the data are used (see `without_data_weights`).
 """
 function Losses(Nε_all, Nk_all, N_VBM_all, N_core_all, N_weight_all, systems, conf=get_empty_config(); weights = false, data_weights = true,
                 loss=get_loss(conf), offset_flag = get_offset(conf), offset_mode = get_offset_mode(conf), min_delta = get_min_delta(conf),
@@ -435,7 +420,7 @@ function Losses(Nε_all, Nk_all, N_VBM_all, N_core_all, N_weight_all, systems, c
         pc_weight = pc_only ? 1.0 : Float64(N_weight_all[i])
         system = decide_system(systems[i], offset_mode)
         N_VBM = N_VBM_all[i]
-        wE, wk = weights ? config_weights_or_ones(conf, Nε, Nk) : (ones(Nε), ones(Nk))
+        wE, wk = weights ? config_weights(conf, Nε, Nk) : (ones(Nε), ones(Nk))
         band_edges = 0 < N_VBM < Nε
         if band_edges && auto_band_weights
             gap_width = ceil(Int, N_VBM/5)

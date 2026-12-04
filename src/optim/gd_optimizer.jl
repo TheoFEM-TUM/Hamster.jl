@@ -54,10 +54,11 @@ end
 
 Gradient descent optimizer with one `Loss` per training and validation structure (see `Losses`): `Nε`, `Nk`, `N_VBM`,
 `N_core`, `N_weight` and `systems` hold the number of bands and k-points, the valence band maximum, the number of core
-bands, the weight and the system of every structure. The weights of the validation data are only used with `val_weights`.
+bands, the weight and the system of every structure. The weights `wE` and `wk` of the config are used with `weights`
+(training) and `val_weights` (validation).
 """
-function GDOptimizer(Nε, Nk, Nε_val, Nk_val, N_VBM_train, N_VBM_val, N_core_train, N_core_val, N_weight_train, N_weight_val, systems_train, systems_val, conf=get_empty_config(); lr=get_lr(conf), Niter=get_niter(conf), val_weights=get_val_weights(conf))
-    losses = Losses(Nε, Nk, N_VBM_train, N_core_train, N_weight_train, systems_train, conf, weights = true, pc_only = get_pc_only(conf))
+function GDOptimizer(Nε, Nk, Nε_val, Nk_val, N_VBM_train, N_VBM_val, N_core_train, N_core_val, N_weight_train, N_weight_val, systems_train, systems_val, conf=get_empty_config(); lr=get_lr(conf), Niter=get_niter(conf), val_weights=get_val_weights(conf), weights=true)
+    losses = Losses(Nε, Nk, N_VBM_train, N_core_train, N_weight_train, systems_train, conf, weights = weights, pc_only = get_pc_only(conf))
 
     val_losses = Losses(Nε_val, Nk_val, N_VBM_val, N_core_val, N_weight_val, systems_val, conf, weights = val_weights, pc_only = get_pc_only_val(conf),
                         data_weights = get_val_weights(conf))
