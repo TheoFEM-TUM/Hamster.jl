@@ -44,7 +44,6 @@ function optimize_model!(ham_train, ham_val, optim, dl, prof, comm, conf=get_emp
             indices = strc_indices[batch]
             train_step!(ham_train, indices, optim, dl.train_data, prof, iter, batch_id, comm, conf, rank=rank, nranks=nranks)
             print_train_status(prof, iter, batch_id, verbosity=verbosity)
-            #if rank == 0;@info "NEXT";end
         end
         if validate && mod(iter, valeachiter) == 0
             print_val_start(prof, iter, verbosity=verbosity)
@@ -79,7 +78,7 @@ function optimize_model!(ham_train, ham_val, optim, dl, prof, comm, conf=get_emp
         final_iter = best_iter
         if verbosity > 0 && rank == 0; println("Restored the parameters of iteration $best_iter (validation $es_metric: $(round(best_value, digits=6)))."); end
     end
-    if uses_offsets(optim, conf) && get_onsite_shift(conf) == "end"
+    if uses_offsets(dl.train_data, conf) && get_onsite_shift(conf) == "end"
         shift_onsite_params!(ham_train, optim.losses, comm, val_losses=optim.val_losses, rank=rank, verbosity=verbosity)
     end
     print_final_status(prof; verbosity=verbosity, iter=final_iter)
@@ -109,12 +108,13 @@ function learning_rate(iter, Niter; lr, lr_min, warmup_ratio, lr_start=lr_min * 
 end
 
 """
-    uses_offsets(optim, conf) -> Bool
+    uses_offsets(data, conf) -> Bool
 
-Whether the losses of the fit subtract energy offsets (`offset = true` and per-structure losses, see `Losses`), such that
-the onsite parameters are shifted by the mean offset (`onsite_shift`).
+Whether the losses of the fit subtract energy offsets (`offset = true` and eigenvalue data), such that the onsite
+parameters are shifted by the mean offset (`onsite_shift`). The same on all MPI ranks (also those without structures),
+since the shift is a collective operation.
 """
-uses_offsets(optim, conf) = get_offset(conf) && any(l -> l.offset_flag, optim.losses)
+uses_offsets(data, conf) = get_offset(conf) && eltype(data) <: EigData
 
 """
     structure_weights(Ls, pc_weights, L_sum, pc_weights_tot, system_ls_weight)
@@ -280,7 +280,7 @@ function train_step!(ham_train, indices, optim, train_data, prof, iter, batch_id
     )
 
     # The energy offset is a loss quantity for eigenvalue data only (as in a single-loss fit)
-    offset_flag = get_offset(conf) && eltype(train_data) <: EigData
+    offset_flag = uses_offsets(train_data, conf)
     if rank == 0 && offset_flag && batch_id == 1 && iter == offset_step + 1 && verbosity > 0
         println("-------------Iter $iter : energy offsets frozen (last refitted at iteration $offset_step)------------")
     end
@@ -328,7 +328,7 @@ function train_step!(ham_train, indices, optim, train_data, prof, iter, batch_id
         return dL_dHr_index
     end
     record_system_losses!(prof.L_train_system, prof.L_train_system_MAE, prof.L_train_system_BG, (batch_id, iter),
-                          ham_train.systems[indices], Ls, Ls_MAE, Ls_BG, comm, rank=rank)
+                          ham_train.systems[indices], Ls, Ls_MAE, Ls_BG, comm, shape=size(prof.L_train), rank=rank)
 
     update_begin = MPI.Wtime()
     for (model_index, model) in enumerate(ham_train.models)
@@ -392,20 +392,19 @@ function weighted_means(Ls, Ls_MAE, Ls_BG, weights, weights_tot, comm)
 end
 
 """
-    record_system_losses!(L_system, L_system_MAE, L_system_BG, position, systems, Ls, Ls_MAE, Ls_BG, comm; rank=0)
+    record_system_losses!(L_system, L_system_MAE, L_system_BG, position, systems, Ls, Ls_MAE, Ls_BG, comm; shape, rank=0)
 
 Store the mean loss, MAE and band gap error of the structures of every system (gathered on rank 0) at `position` (e.g.
-`(batch_id, iter)`) of the per-system arrays of the profiler. The values of the structures are not weighted
+`(batch_id, iter)`) of the per-system arrays of the profiler (created with size `shape` for a new system). The values of the structures are not weighted
 (`pc_weight` only weights the systems in the total); the band gap error is the mean over the structures with band edges
 (`NaN` if there is none).
 """
-function record_system_losses!(L_system, L_system_MAE, L_system_BG, position, systems, Ls, Ls_MAE, Ls_BG, comm; rank=0)
+function record_system_losses!(L_system, L_system_MAE, L_system_BG, position, systems, Ls, Ls_MAE, Ls_BG, comm; shape, rank=0)
     all_systems = MPI.gather(collect(systems), comm, root=0)
     all_losses = MPI.gather([collect(zip(Ls, Ls_MAE, Ls_BG))...], comm, root=0)
     rank == 0 || return nothing
     all_systems = reduce(vcat, all_systems, init=String[])
     all_losses = reduce(vcat, all_losses, init=Tuple{Float64, Float64, Float64}[])
-    shape = size(L_system_shape_reference(L_system, position))
     for system in unique(all_systems)
         if !haskey(L_system, system)
             L_system[system] = zeros(shape); L_system_MAE[system] = zeros(shape); L_system_BG[system] = zeros(shape)
@@ -437,7 +436,7 @@ Evaluates the validation loss for a Hamiltonian model over a given validation da
 """
 function val_step!(ham_val, losses, val_data, prof, iter, comm; rank=0, nranks=1, valeachiter=valeachiter, conf=get_empty_config(), offset_step=get_offset_step(conf))
     # The energy offset is a loss quantity for eigenvalue data only
-    offset_flag = get_offset(conf) && eltype(val_data) <: EigData
+    offset_flag = uses_offsets(val_data, conf)
     nbatch = get_nbatch(conf)
     val_begin = MPI.Wtime()
     load_sms = nbatch > 1 && !(uses_device_path(ham_val) && val_data isa AbstractVector{<:EigData})
@@ -465,7 +464,7 @@ function val_step!(ham_val, losses, val_data, prof, iter, comm; rank=0, nranks=1
     pc_weights = Float64[losses[index].pc_weight for index in 1:ham_val.Nstrc]
     pc_weights_tot = MPI.Allreduce(sum(pc_weights, init=0.0), +, comm)
     record_system_losses!(prof.L_val_system, prof.L_val_system_MAE, prof.L_val_system_BG, (iter,), ham_val.systems, Ls, Ls_MAE,
-                          Ls_BG, comm, rank=rank)
+                          Ls_BG, comm, shape=size(prof.L_val), rank=rank)
 
     val_time_local = MPI.Wtime() - val_begin
     val_time = MPI.Reduce(val_time_local, +, comm, root=0)
@@ -499,26 +498,40 @@ function forward(ham::EffectiveHamiltonian, index, data::EigData, l::Loss)
     if uses_device_path(ham); return device_forward(ham, index, data, l); end
     Hk = get_hamiltonian(ham, index, data.kp)
     Es, vs = diagonalize(Hk)
-
-    #offset = mean(Es - data.Es)
     offset = calc_offset(l, data.Es, Es)
 
     return (Es, vs), offset
 end
 
+"""
+    forward(Es, loss::Loss, data::EigData) -> (L, MAE, BG, L_weighted)
+    forward(Hr, loss::Loss, data::HrData) -> (L, MAE, BG, L_weighted)
+
+The losses of one structure from its eigenvalues `Es` (or real-space Hamiltonian `Hr`): the reported loss `L` (without
+the relative error weights of `ls_weight`), the mean absolute error, the band gap error (`NaN` without band edges) and
+the loss `L_weighted` that the gradient minimizes (with the relative error weights if `loss.ls_weight`, else `L`).
+`L_weighted` enters the structure weights of `system_ls_weight`; the reported losses of a fit are the means of `L`.
+"""
 function forward(Es, loss::Loss, data::EigData)
-    L_train = forward(loss, Es, data)
-    L_train_MAE = forward_MAE(loss, Es, data.Es)
-    L_train_BG = forward_BG(loss, Es, data.Es)
-    #println("NZ : $(count(iszero, ham.models[2].params))")
-    return L_train, L_train_MAE, L_train_BG
+    L = reported_loss(loss, Es, data)
+    L_weighted = loss.ls_weight ? forward(loss, Es, data) : L
+    return L, forward_MAE(loss, Es, data.Es), forward_BG(loss, Es, data.Es), L_weighted
 end
+
+"""
+    reported_loss(loss, Es, data::EigData)
+
+The loss of the eigenvalues `Es` that a fit reports: for a `Loss`, without the relative error weights of `ls_weight`
+(which only reweight the gradient).
+"""
+reported_loss(loss::Loss, Es, data::EigData) = forward(loss, Es, data; error_weighting=false)
+reported_loss(loss, Es, data::EigData) = loss(Es, data)
 
 function forward(ham::EffectiveHamiltonian, index, loss, data::EigData)
     if uses_device_path(ham); return device_forward(ham, index, loss, data); end
     Hk = get_hamiltonian(ham, index, data.kp)
     Es, vs = diagonalize(Hk)
-    L_train = loss(Es, data)
+    L_train = reported_loss(loss, Es, data)
     L_train_MAE = forward_MAE(loss, Es, data.Es)
     L_train_BG = forward_BG(loss, Es, data.Es)
     return L_train, (Es, vs), L_train_MAE, L_train_BG
@@ -534,7 +547,8 @@ end
 forward(ham::EffectiveHamiltonian, index, data::HrData, l::Loss) = ((get_hr(ham, index),), 0.0)
 
 function forward(Hr::AbstractVector{<:AbstractMatrix}, loss::Loss, data::HrData)
-    return loss(Hr, data.Hr), mean(mean(abs.(H - Ĥ)) for (H, Ĥ) in zip(Hr, data.Hr)), NaN
+    L = loss(Hr, data.Hr)
+    return L, mean(mean(abs.(H - Ĥ)) for (H, Ĥ) in zip(Hr, data.Hr)), NaN, L
 end
 
 """
