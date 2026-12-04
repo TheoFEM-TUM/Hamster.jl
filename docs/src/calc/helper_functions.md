@@ -12,6 +12,7 @@ Hamster.hyperopt_tag
 Hamster.check_hyperopt_settings
 Hamster.split_depends_on
 Hamster.write_hyperopt_results
+Hamster.get_hyperopt_loss
 ```
 
 ## Setup of the calculations

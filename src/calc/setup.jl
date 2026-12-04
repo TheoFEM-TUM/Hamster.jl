@@ -91,15 +91,21 @@ end
 
 Load the local structures (`local_inds`: configuration indices per system, of the trajectory `xdatcar` with the
 reference structure `sc_poscar`), build their bases and the `EffectiveHamiltonian`; further keyword arguments are
-passed to `EffectiveHamiltonian`.
+passed to `EffectiveHamiltonian`. With `reindex = true`, `local_inds` of a system with fewer structures than requested
+is reset to `1:n`.
 """
-function build_hamiltonian(conf, comm, local_inds; mode, Rs=zeros(3, 1), rank=0, nranks=1,
+function build_hamiltonian(conf, comm, local_inds; mode, Rs=zeros(3, 1), reindex=false, rank=0, nranks=1,
                            verbosity=get_verbosity(conf), xdatcar=get_xdatcar(conf), sc_poscar=get_sc_poscar(conf),
                            kwargs...)
     if rank == 0 && verbosity > 1; println("Getting structures..."); end
     begin_time = MPI.Wtime()
     strcs = mapreduce(vcat, local_inds, init=Structure[]) do (system, inds)
-        get_structures(conf, config_indices=inds, Rs=Rs, mode=mode, system=system, xdatcar=xdatcar, sc_poscar=sc_poscar)
+        system_strcs = get_structures(conf, config_indices=inds, Rs=Rs, mode=mode, system=system, xdatcar=xdatcar,
+                                      sc_poscar=sc_poscar)
+        if reindex && length(system_strcs) < length(inds)
+            local_inds[system] = collect(1:length(system_strcs))
+        end
+        return system_strcs
     end
     # ranks without structures (validation set) have no communicator and skip the collective diagnostic
     isempty(local_inds) || warn_missed_bonds(strcs, conf, comm=comm, rank=rank, label=get(kwargs, :label, nothing))
