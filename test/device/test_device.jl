@@ -296,6 +296,38 @@ end
     end
 end
 
+@testset "Device path with fixed TB parameters of a structure (target_directory)" begin
+    mktempdir() do dir
+        conf = get_config(filename=joinpath(device_path, "hconf"))
+        set_value!(conf, "poscar", joinpath(device_path, "POSCAR_gaas"))
+        set_value!(conf, "rllm_file", joinpath(device_path, "rllm.dat"))
+        set_value!(conf, "verbosity", 0)
+        strc = Structure(conf); basis = Basis(strc, conf)
+        labels = basis.parameters
+        Hamster.write_params(labels, collect(1.0:length(labels)) ./ length(labels), get_empty_config(), filename=joinpath(dir, "params"))
+        # Structure 2 with the parameters of dir: constant contributions to the device Hamiltonian
+        hams = [EffectiveHamiltonian([strc, strc], [basis, basis], comm, conf, rank=rank, nranks=nranks, subdirs=["missing", dir], device=device)
+                for device in (nothing, ArrayDevice(Array))]
+        ham_cpu, ham_dev = hams
+        @test any(block -> block isa Hamster.DeviceConstantBlock, ham_dev.device_ctx.maps[2].blocks)
+        for index in 1:2
+            @test maxdiff(Matrix.(get_hr(ham_cpu, index)), get_dense_device_hr(ham_dev, index)) < 1e-10
+        end
+        # Gradients: none from the fixed structure; the gradients of a batch are summed per model
+        loss = Loss(2)
+        grads = map(1:2) do index
+            Es, _ = diagonalize(get_hamiltonian(ham_cpu, index, ks_device_test))
+            data = Hamster.EigData(ks_device_test, Es .+ 0.1)
+            _, cache = Hamster.forward(ham_dev, index, loss, data)
+            g = Hamster.device_backward(ham_dev, index, loss, data, cache)
+            @test g.grads[1] ≈ Hamster.backward(ham_dev, index, loss, data, cache, conf).grads[1]
+            g
+        end
+        @test iszero(grads[2].grads[1]) && !iszero(grads[1].grads[1])
+        @test Hamster.model_gradient_input(grads, 1).grad ≈ grads[1].grads[1]
+    end
+end
+
 @testset "Device selection" begin
     conf = get_empty_config()
     @test Hamster.init_device(conf) isa CPUDevice
