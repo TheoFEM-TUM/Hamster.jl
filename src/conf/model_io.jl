@@ -293,10 +293,15 @@ function model_ml_parameters(conf)
         params = read(file["model/ml/params"])
         points = read(file["model/ml/points"])
         size(points, 2) == length(params) || error("Invalid ML support-point dimensions")
+        # Models of the 8-dimensional descriptor (without the overlap type) are the descriptor with overlap_scale = 0
+        if size(points, 1) == ML_DESCRIPTOR_DIM - 1 && iszero(get_ml_overlap_scale(conf))
+            points = vcat(zeros(1, size(points, 2)), points)
+        end
         size(points, 1) == ML_DESCRIPTOR_DIM ||
             error("The ML data points of the model file have $(size(points, 1)) dimensions, but the ML descriptor has " *
-                  "$ML_DESCRIPTOR_DIM (overlap type, atomic numbers, distance, angles, environment); the model was saved " *
-                  "with another version of the descriptor.")
+                  "$ML_DESCRIPTOR_DIM (overlap type, atomic numbers, distance, angles, environment)" *
+                  (size(points, 1) == ML_DESCRIPTOR_DIM - 1 ? ": models without the overlap type need overlap_scale = 0 in the ML block." :
+                                                              "; the model was saved with another version of the descriptor."))
         params, [SVector{ML_DESCRIPTOR_DIM,Float64}(points[:,i]) for i in axes(points, 2)]
     end
 end
