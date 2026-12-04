@@ -151,6 +151,17 @@ path = joinpath(@__DIR__, "test_files")
     chunks = [Hamster.split_indices_into_chunks(simple, 3; rank=i) for i in 0:2]
     sizes = [sum(length(v) for v in values(c)) for c in chunks]
     @test maximum(sizes) - minimum(sizes) ≤ 1
+
+    # Default (balance_ranks = false): contiguous chunks of the (system, configuration) pairs as on main
+    ordered = OrderedDict("A" => [1, 2, 3], "B" => [4, 5], "C" => [6])
+    @test Hamster.split_indices_into_chunks(ordered, 2, rank=0) == OrderedDict("A" => [1, 2, 3])
+    @test Hamster.split_indices_into_chunks(ordered, 2, rank=1) == OrderedDict("B" => [4, 5], "C" => [6])
+    @test !Hamster.get_balance_ranks(get_empty_config())
+
+    # With costs (balance_ranks = true): the largest structures first, each onto the least loaded rank
+    costs = Dict("A" => 1.0, "B" => 1.0, "C" => 10.0)
+    @test Hamster.split_indices_into_chunks(ordered, 2, costs, rank=0) == OrderedDict("C" => [6])
+    @test Hamster.split_indices_into_chunks(ordered, 2, costs, rank=1) == OrderedDict("A" => [1, 2, 3], "B" => [4, 5])
 end
 
 @testset "get_number_of_bands_per_structure" begin

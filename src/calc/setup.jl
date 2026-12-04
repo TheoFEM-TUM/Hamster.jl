@@ -29,13 +29,17 @@ function local_structure_indices(conf, comm; optimize, rank=0, nranks=1, write_o
         keys(train_inds) ≠ Set([""]) && println("Number of systems: ", length(train_inds), ", number of ranks: $nranks")
         println("Total : $(sum(length, values(train_inds), init=0)) train_inds | $Nval val_inds")
     end
-    # Balance the structures across ranks by their estimated size (number of Hamiltonian matrix elements, universal mode)
-    train_mode = optimize ? get_train_mode(conf) : (keys(train_inds) ≠ Set([""]) ? "universal" : "md")
-    train_costs = MPI.bcast(rank == 0 ? get_system_costs(keys(train_inds), conf, mode=train_mode) : nothing, comm, root=0)
-    val_xdatcar = optimize && separate_val_structures(conf) ? get_val_xdatcar(conf) : get_xdatcar(conf)
-    val_costs = MPI.bcast(rank == 0 && optimize ?
-        get_system_costs(keys(val_inds), conf, mode=get_val_mode(conf), xdatcar=val_xdatcar) : nothing, comm, root=0)
-    val_costs = isnothing(val_costs) ? Dict{String, Float64}() : val_costs
+    # Equal numbers of structures per rank (contiguous chunks), or with balance_ranks balanced by their estimated size
+    # (number of Hamiltonian matrix elements, universal mode)
+    train_costs, val_costs = nothing, nothing
+    if get_balance_ranks(conf)
+        train_mode = optimize ? get_train_mode(conf) : (keys(train_inds) ≠ Set([""]) ? "universal" : "md")
+        train_costs = MPI.bcast(rank == 0 ? get_system_costs(keys(train_inds), conf, mode=train_mode) : nothing, comm, root=0)
+        val_xdatcar = optimize && separate_val_structures(conf) ? get_val_xdatcar(conf) : get_xdatcar(conf)
+        val_costs = MPI.bcast(rank == 0 && optimize ?
+            get_system_costs(keys(val_inds), conf, mode=get_val_mode(conf), xdatcar=val_xdatcar) : nothing, comm, root=0)
+        val_costs = isnothing(val_costs) ? Dict{String, Float64}() : val_costs
+    end
     nactive = min(nranks, sum(length, values(train_inds), init=0))
     local_train_inds = split_indices_into_chunks(train_inds, nranks, train_costs, rank=rank)
     local_val_inds = rank < nactive ? split_indices_into_chunks(val_inds, nactive, val_costs, rank=rank) : empty(val_inds)

@@ -804,21 +804,32 @@ function split_indices_into_chunks(indices::AbstractVector{T}, nchunks; rank=0) 
  end
 
 """
-    split_indices_into_chunks(indices::AbstractDict, nchunks, costs=Dict{String, Float64}(); rank=0) -> OrderedDict
+    split_indices_into_chunks(indices::AbstractDict, nchunks, costs=nothing; rank=0) -> OrderedDict
 
 Distributes the configurations `indices` (system => config indices) over `nchunks` ranks and returns those of `rank`.
-The configurations are assigned greedily, largest first (longest-processing-time scheduling): sorted by the cost of
-their system (descending), each goes to the rank with the lowest total cost so far (ties: fewer configurations, then
-lower rank). This balances the memory and the time per step across ranks much better than equal numbers of
-configurations when the systems differ in size. Systems missing in `costs` cost 1, so without costs the configurations
-are spread evenly (the counts differ by at most one). The result is the same on every rank.
+The result is the same on every rank.
+
+- `costs = nothing` (default, `balance_ranks = false`): the (system, configuration) pairs, in the iteration order of
+  `indices`, are split into `nchunks` contiguous chunks of equal size (the sizes differ by at most one).
+- `costs` (system => cost, `balance_ranks = true`): the configurations are assigned greedily, largest first
+  (longest-processing-time scheduling): sorted by the cost of their system (descending), each goes to the rank with
+  the lowest total cost so far (ties: fewer configurations, then lower rank). This balances the memory and the time per
+  step across ranks when the systems differ in size. Systems missing in `costs` cost 1.
 """
-function split_indices_into_chunks(indices::AbstractDict{String, <:AbstractVector{T}}, nchunks, costs=Dict{String, Float64}(); rank=0) where {T}
+function split_indices_into_chunks(indices::AbstractDict{String, <:AbstractVector{T}}, nchunks, costs=nothing; rank=0) where {T}
+    local_inds = OrderedDict{String, Vector{T}}()
+    if isnothing(costs)
+        chunk_indices = collect(chunks([(sys, i) for (sys, idxs) in indices for i in idxs], n=nchunks))
+        length(chunk_indices) ≥ rank + 1 || return local_inds
+        for (sys, i) in chunk_indices[rank+1]
+            push!(get!(local_inds, sys, T[]), i)
+        end
+        return local_inds
+    end
     cost(sys) = Float64(get(costs, sys, 1.0))
     all_pairs = sort!([(sys, i) for (sys, idxs) in indices for i in idxs], by = ((sys, i),) -> (-cost(sys), sys, i))
     loads = zeros(Float64, nchunks)
     counts = zeros(Int64, nchunks)
-    local_inds = OrderedDict{String, Vector{T}}()
     for (sys, i) in all_pairs
         r = argmin(k -> (loads[k], counts[k], k), 1:nchunks)
         loads[r] += cost(sys)
@@ -850,7 +861,8 @@ end
 """
     get_system_costs(systems, conf=get_empty_config(); mode=get_train_mode(conf), xdatcar=get_xdatcar(conf)) -> Dict{String, Float64}
 
-The `estimate_structure_cost` of the reference structure of every system, used by `split_indices_into_chunks`.
+The `estimate_structure_cost` of the reference structure of every system, used by `split_indices_into_chunks` with
+`balance_ranks = true`.
 Only computed in `universal` mode (several systems in one file); otherwise empty (all configurations cost the same).
 """
 function get_system_costs(systems, conf=get_empty_config(); mode=get_train_mode(conf), xdatcar=get_xdatcar(conf))
