@@ -279,8 +279,10 @@ function train_step!(ham_train, indices, optim, train_data, prof, iter, batch_id
     onsite_shift = get_onsite_shift(conf)
     )
 
-    if rank == 0 && offset_step == iter && verbosity > 0
-        println("-------------Iter $iter : offset freeze------------")
+    # The energy offset is a loss quantity for eigenvalue data only (as in a single-loss fit)
+    offset_flag = get_offset(conf) && eltype(train_data) <: EigData
+    if rank == 0 && offset_flag && batch_id == 1 && iter == offset_step + 1 && verbosity > 0
+        println("-------------Iter $iter : energy offsets frozen (last refitted at iteration $offset_step)------------")
     end
 
     optim.adam.eta = learning_rate(iter, optim.Niter, lr=lr, lr_min=lr_min, warmup_ratio=warmup_ratio, lr_start=lr_warmup,
@@ -291,109 +293,67 @@ function train_step!(ham_train, indices, optim, train_data, prof, iter, batch_id
     load_sms = nbatch > 1 && !(uses_device_path(ham_train) && train_data isa AbstractVector{<:EigData})
     if load_sms; load_simmats!(ham_train, indices); end
 
-    forward_times = Float64[]
-    backward_times = Float64[]
-    Ls_train = Float64[]
-    Ls_train_MAE = Float64[]
-    Ls_train_BG = Float64[]
-
     N = length(indices)
+    forward_times = zeros(N)
+    backward_times = zeros(N)
     caches = Vector{Any}(undef, N)
-    L_trains_weights = Vector{Float64}(undef, N)
-    pc_weights = Float64[]
     systems_offsets = Tuple{String, Float64}[]
     for (i, index) in enumerate(indices)
-        f_time = @elapsed cache, offset = forward(ham_train, index, train_data[index], optim.losses[index])
+        forward_times[i] = @elapsed cache, offset = forward(ham_train, index, train_data[index], optim.losses[index])
         caches[i] = cache
-        push!(forward_times, f_time)
-        push!(systems_offsets, (optim.losses[index].system, offset))
+        offset_flag && push!(systems_offsets, (optim.losses[index].system, offset))
     end
-    if offset_step >= iter
-        elapsed = @elapsed systems_offsets_averages = average_system_offsets(systems_offsets, comm, rank=rank)
-    else
-        systems_offsets_averages = nothing
-        elapsed = 0
-    end
-
-
-    for (i, index) in enumerate(indices)
-        if offset_step >= iter
-            optim.losses[index].offset = systems_offsets_averages[optim.losses[index].system]
+    # The offsets are refitted (averaged per system over all MPI ranks) up to `offset_step` and frozen afterwards
+    offset_elapsed = 0.0
+    if offset_flag && offset_step >= iter
+        offset_elapsed = @elapsed averages = average_system_offsets(systems_offsets, comm, rank=rank)
+        for index in indices
+            optim.losses[index].offset = averages[optim.losses[index].system]
         end
-        f_time = @elapsed L_train, L_train_MAE, L_train_BG = forward(caches[i][1], optim.losses[index], train_data[index])
-        forward_times[i] += f_time
-        push!(Ls_train, L_train)
-        push!(Ls_train_MAE, L_train_MAE * optim.losses[index].pc_weight)
-        push!(Ls_train_BG, L_train_BG * optim.losses[index].pc_weight)
-        push!(pc_weights, optim.losses[index].pc_weight)
+    end
+
+    # Losses of the structures: the reported loss, MAE and band gap error, and the loss with the error weights of
+    # ls_weight, which only sets the structure weights of the gradient (system_ls_weight)
+    Ls = zeros(N); Ls_MAE = zeros(N); Ls_BG = zeros(N); Ls_weighted = zeros(N)
+    pc_weights = Float64[optim.losses[index].pc_weight for index in indices]
+    for (i, index) in enumerate(indices)
+        forward_times[i] += @elapsed Ls[i], Ls_MAE[i], Ls_BG[i], Ls_weighted[i] = forward(caches[i][1], optim.losses[index], train_data[index])
     end
     pc_weights_tot = MPI.Allreduce(sum(pc_weights), +, comm)
-    L_train_sum = MPI.Allreduce(sum(Ls_train .* pc_weights), +, comm)
-    
-    L_trains_weights = structure_weights(Ls_train, pc_weights, L_train_sum, pc_weights_tot, system_ls_weight)
-    Ls_train = L_trains_weights .* Ls_train
+    L_weighted_sum = MPI.Allreduce(sum(Ls_weighted .* pc_weights), +, comm)
+    gradient_weights = structure_weights(Ls_weighted, pc_weights, L_weighted_sum, pc_weights_tot, system_ls_weight)
 
     dL_dHr = map(enumerate(indices)) do (i, index)
-        b_time = @elapsed dL_dHr_index = backward(L_trains_weights[i], ham_train, index, optim.losses[index], train_data[index], caches[i], conf)
-        push!(backward_times, b_time)
+        backward_times[i] = @elapsed dL_dHr_index = backward(gradient_weights[i], ham_train, index, optim.losses[index], train_data[index], caches[i], conf)
         return dL_dHr_index
     end
-    all_systems = MPI.gather(ham_train.systems[indices], comm, root=0)
-    all_losses = MPI.gather(Ls_train, comm, root=0)
-    all_losses_MAE = MPI.gather(Ls_train_MAE, comm, root=0)
-    all_losses_BG = MPI.gather(Ls_train_BG, comm, root=0)
-    if rank == 0
-        all_systems = vcat(all_systems...)
-        all_losses = vcat(all_losses...)
-        all_losses_MAE = vcat(all_losses_MAE...)
-        all_losses_BG = vcat(all_losses_BG...)
+    record_system_losses!(prof.L_train_system, prof.L_train_system_MAE, prof.L_train_system_BG, (batch_id, iter),
+                          ham_train.systems[indices], Ls, Ls_MAE, Ls_BG, comm, rank=rank)
 
-        for system in unique(all_systems)
-            if !haskey(prof.L_train_system, system)
-                prof.L_train_system[system] = zeros(size(prof.L_train))
-                prof.L_train_system_MAE[system] = zeros(size(prof.L_train_MAE))
-                prof.L_train_system_BG[system] = zeros(size(prof.L_train_BG))
-            end
-            idxs = findall(s -> s == system, all_systems)
-            loss_system = all_losses[idxs]
-            loss_system_MAE = all_losses_MAE[idxs]
-            loss_system_BG = all_losses_BG[idxs]
-            prof.L_train_system[system][batch_id, iter] = mean(loss_system)
-            prof.L_train_system_MAE[system][batch_id, iter] = mean(loss_system_MAE)
-            prof.L_train_system_BG[system][batch_id, iter] = mean(loss_system_BG)
-        end
-    end
     update_begin = MPI.Wtime()
     for (model_index, model) in enumerate(ham_train.models)
         model_grad_local = get_model_gradient(model, indices, rank_regularization(optim.reg, rank), model_gradient_input(dL_dHr, model_index); soc=ham_train.soc)
         model_grad = MPI.Reduce(model_grad_local, +, comm, root=0)
         if rank == 0; update!(model, optim.adam, model_grad ./ pc_weights_tot); end
         params = get_params(model)
-        #if rank == 0; @info "NZ params $(count(iszero, params))" ; end
-        #if rank == 0; @info "NZ grad params $(count(iszero, model_grad))" ; end
         MPI.Bcast!(params, comm, root=0)
         set_params!(model, params)
     end
-    if uses_offsets(optim, conf) && onsite_shift == "step"
+    if offset_flag && onsite_shift == "step"
         shift_onsite_params!(ham_train, optim.losses, comm, val_losses=optim.val_losses, rank=rank, verbosity=verbosity)
     end
-    #optim.adam.eta = lr_min + 0.5 * (lr - lr_min) * (1 + cos(π * iter / optim.Niter))
     update_time_local = MPI.Wtime() - update_begin
 
-    #L_train = MPI.Reduce(sum(Ls_train.^2), +, comm, root=0)
-    L_train = MPI.Reduce(sum(Ls_train), +, comm, root=0)
-    L_train_MAE = MPI.Reduce(sum(Ls_train_MAE), +, comm, root=0)
-    L_train_BG = MPI.Reduce(sum(Ls_train_BG), +, comm, root=0)
-    # The offset averaging happens once per iteration, so its time is counted once per rank and not per structure
-    forward_time = MPI.Reduce(sum(forward_times) + elapsed, +, comm, root=0)
-    backward_time = MPI.Reduce(sum(backward_times), +, comm, root=0) 
+    L_train, L_train_MAE, L_train_BG = weighted_means(Ls, Ls_MAE, Ls_BG, pc_weights, pc_weights_tot, comm)
+    # The offset averaging happens once per batch, so its time is counted once per rank and not per structure
+    forward_time = MPI.Reduce(sum(forward_times) + offset_elapsed, +, comm, root=0)
+    backward_time = MPI.Reduce(sum(backward_times), +, comm, root=0)
     update_time = MPI.Reduce(update_time_local, +, comm, root=0)
 
     if rank == 0
-        #L_train_MAE = L_train_MAE ./ pc_weights_tot
-        prof.L_train[batch_id, iter] = L_train ./ pc_weights_tot
-        prof.L_train_MAE[batch_id, iter] = L_train_MAE ./ pc_weights_tot
-        prof.L_train_BG[batch_id, iter] = L_train_BG ./ pc_weights_tot
+        prof.L_train[batch_id, iter] = L_train
+        prof.L_train_MAE[batch_id, iter] = L_train_MAE
+        prof.L_train_BG[batch_id, iter] = L_train_BG
         prof.timings[batch_id, iter, 1] = forward_time ./ nranks
         prof.timings[batch_id, iter, 2] = backward_time ./ nranks
         prof.timings[batch_id, iter, 3] = update_time ./ nranks
@@ -402,7 +362,6 @@ function train_step!(ham_train, indices, optim, train_data, prof, iter, batch_id
             println(" Backward time: $(backward_time ./ nranks) s")
             println(" Update time: $(update_time ./ nranks) s")
             println(" Learning rate: $(lr_log)")
-            #println(" MAE: $L_train_MAE eV")
         end
     end
     if load_sms; unload_simmats!(ham_train, indices); end
@@ -415,6 +374,50 @@ The regularization that rank `rank` adds to its part of the model gradient: the 
 only rank 0 adds the gradient of the regularization (otherwise it would enter once per MPI rank).
 """
 rank_regularization(reg::Regularization, rank) = rank == 0 ? reg : Regularization(reg.b, 0.0, reg.n)
+
+"""
+    weighted_means(Ls, Ls_MAE, Ls_BG, weights, weights_tot, comm) -> (L, MAE, BG)
+
+The loss, MAE and band gap error of all structures (on rank 0; reduced over the ranks of `comm`): the means of the
+values `Ls`, `Ls_MAE`, `Ls_BG` of the local structures, weighted with their `weights` (`pc_weight`, summed over all ranks
+`weights_tot`). The band gap error only counts structures with band edges (finite values, see `forward_BG`); `NaN` if
+there is none.
+"""
+function weighted_means(Ls, Ls_MAE, Ls_BG, weights, weights_tot, comm)
+    has_BG = isfinite.(Ls_BG)
+    sums = MPI.Reduce([sum(Ls .* weights, init=0.0), sum(Ls_MAE .* weights, init=0.0),
+                       sum(Ls_BG[has_BG] .* weights[has_BG], init=0.0), sum(weights[has_BG], init=0.0)], +, comm, root=0)
+    isnothing(sums) && return NaN, NaN, NaN
+    return sums[1] / weights_tot, sums[2] / weights_tot, sums[4] > 0 ? sums[3] / sums[4] : NaN
+end
+
+"""
+    record_system_losses!(L_system, L_system_MAE, L_system_BG, position, systems, Ls, Ls_MAE, Ls_BG, comm; rank=0)
+
+Store the mean loss, MAE and band gap error of the structures of every system (gathered on rank 0) at `position` (e.g.
+`(batch_id, iter)`) of the per-system arrays of the profiler. The values of the structures are not weighted
+(`pc_weight` only weights the systems in the total); the band gap error is the mean over the structures with band edges
+(`NaN` if there is none).
+"""
+function record_system_losses!(L_system, L_system_MAE, L_system_BG, position, systems, Ls, Ls_MAE, Ls_BG, comm; rank=0)
+    all_systems = MPI.gather(collect(systems), comm, root=0)
+    all_losses = MPI.gather([collect(zip(Ls, Ls_MAE, Ls_BG))...], comm, root=0)
+    rank == 0 || return nothing
+    all_systems = reduce(vcat, all_systems, init=String[])
+    all_losses = reduce(vcat, all_losses, init=Tuple{Float64, Float64, Float64}[])
+    shape = size(L_system_shape_reference(L_system, position))
+    for system in unique(all_systems)
+        if !haskey(L_system, system)
+            L_system[system] = zeros(shape); L_system_MAE[system] = zeros(shape); L_system_BG[system] = zeros(shape)
+        end
+        values = all_losses[findall(==(system), all_systems)]
+        BGs = filter(isfinite, last.(values))
+        L_system[system][position...] = mean(first.(values))
+        L_system_MAE[system][position...] = mean(getindex.(values, 2))
+        L_system_BG[system][position...] = isempty(BGs) ? NaN : mean(BGs)
+    end
+    return nothing
+end
 
 """
     val_step!(ham_val, loss, val_data, prof, iter, comm, rank=0)
@@ -432,8 +435,9 @@ Evaluates the validation loss for a Hamiltonian model over a given validation da
 - `L_val`: The average validation loss computed over all validation structures. This value is also stored in `prof.L_val` at the index corresponding to `iter`.
 - Updates to `prof.val_times`: The elapsed time for the validation step is stored in `prof.val_times[iter]`.
 """
-function val_step!(ham_val, losses, val_data, prof, iter, comm; rank=0, nranks=1, valeachiter=valeachiter, conf =get_empty_config(), offset_step=get_offset_step(conf))
-    system_ls_weight = get_system_ls_weight(conf)
+function val_step!(ham_val, losses, val_data, prof, iter, comm; rank=0, nranks=1, valeachiter=valeachiter, conf=get_empty_config(), offset_step=get_offset_step(conf))
+    # The energy offset is a loss quantity for eigenvalue data only
+    offset_flag = get_offset(conf) && eltype(val_data) <: EigData
     nbatch = get_nbatch(conf)
     val_begin = MPI.Wtime()
     load_sms = nbatch > 1 && !(uses_device_path(ham_val) && val_data isa AbstractVector{<:EigData})
@@ -444,62 +448,33 @@ function val_step!(ham_val, losses, val_data, prof, iter, comm; rank=0, nranks=1
     for index in 1:ham_val.Nstrc
         cache, offset = forward(ham_val, index, val_data[index], losses[index])
         Es_val[index] = cache[1]
-        push!(systems_offsets, (losses[index].system, offset))
+        offset_flag && push!(systems_offsets, (losses[index].system, offset))
     end
     # Offsets are shared per system as in `train_step!`, but averaged over the validation data. They are updated as long
     # as the training offsets were not frozen at some iteration since the last validation, and frozen afterwards.
-    if iter - valeachiter < offset_step
-        systems_offsets_averages = average_system_offsets(systems_offsets, comm, rank=rank)
+    if offset_flag && iter - valeachiter < offset_step
+        averages = average_system_offsets(systems_offsets, comm, rank=rank)
         for index in 1:ham_val.Nstrc
-            losses[index].offset = systems_offsets_averages[losses[index].system]
+            losses[index].offset = averages[losses[index].system]
         end
     end
     Ls_all = map(index -> forward(Es_val[index], losses[index], val_data[index]), 1:ham_val.Nstrc)
+    Ls = Float64[L[1] for L in Ls_all]
+    Ls_MAE = Float64[L[2] for L in Ls_all]
+    Ls_BG = Float64[L[3] for L in Ls_all]
     pc_weights = Float64[losses[index].pc_weight for index in 1:ham_val.Nstrc]
-    Ls_val = Float64[L[1] for L in Ls_all]
-    pc_weights_tot = MPI.Allreduce(sum(pc_weights), +, comm)
-    Ls_val_sum = MPI.Allreduce(sum(Ls_val .* pc_weights), +, comm)
-    Ls_val_weights = structure_weights(Ls_val, pc_weights, Ls_val_sum, pc_weights_tot, system_ls_weight)
-    Ls_val = Ls_val_weights .* Ls_val
-    Ls_val_MAE = Float64[Ls_all[index][2] * losses[index].pc_weight for index in 1:ham_val.Nstrc]
-    Ls_val_BG = Float64[Ls_all[index][3] * losses[index].pc_weight for index in 1:ham_val.Nstrc]
+    pc_weights_tot = MPI.Allreduce(sum(pc_weights, init=0.0), +, comm)
+    record_system_losses!(prof.L_val_system, prof.L_val_system_MAE, prof.L_val_system_BG, (iter,), ham_val.systems, Ls, Ls_MAE,
+                          Ls_BG, comm, rank=rank)
 
-    all_systems = MPI.gather(ham_val.systems, comm, root=0)
-    all_losses = MPI.gather(Ls_val, comm, root=0)
-    all_losses_MAE = MPI.gather(Ls_val_MAE, comm, root=0)
-    all_losses_BG = MPI.gather(Ls_val_BG, comm, root=0)
-    if rank == 0
-        all_systems = vcat(all_systems...)
-        all_losses = vcat(all_losses...)
-        all_losses_MAE = vcat(all_losses_MAE...)
-        all_losses_BG = vcat(all_losses_BG...)
-
-        for system in unique(all_systems)
-            if !haskey(prof.L_val_system, system)
-                prof.L_val_system[system] = zeros(size(prof.L_val))
-                prof.L_val_system_MAE[system] = zeros(size(prof.L_val_MAE))
-                prof.L_val_system_BG[system] = zeros(size(prof.L_val_BG))
-            end
-            idxs = findall(s -> s == system, all_systems)
-            loss_system = all_losses[idxs]
-            prof.L_val_system[system][iter] = mean(loss_system)
-            loss_system_MAE = all_losses_MAE[idxs]
-            prof.L_val_system_MAE[system][iter] = mean(loss_system_MAE)
-            loss_system_BG = all_losses_BG[idxs]
-            prof.L_val_system_BG[system][iter] = mean(loss_system_BG)
-        end
-    end
-    
     val_time_local = MPI.Wtime() - val_begin
     val_time = MPI.Reduce(val_time_local, +, comm, root=0)
-    L_val = MPI.Reduce(sum(Ls_val), +, comm, root=0)
-    L_val_MAE = MPI.Reduce(sum(Ls_val_MAE), +, comm, root=0)
-    L_val_BG = MPI.Reduce(sum(Ls_val_BG), +, comm, root=0)
+    L_val, L_val_MAE, L_val_BG = weighted_means(Ls, Ls_MAE, Ls_BG, pc_weights, pc_weights_tot, comm)
     if rank == 0
         prof.val_times[iter] = val_time ./ nranks
-        prof.L_val[iter-valeachiter+1:iter] .= L_val ./ pc_weights_tot
-        prof.L_val_MAE[iter-valeachiter+1:iter] .= L_val_MAE ./ pc_weights_tot
-        prof.L_val_BG[iter-valeachiter+1:iter] .= L_val_BG ./ pc_weights_tot
+        prof.L_val[iter-valeachiter+1:iter] .= L_val
+        prof.L_val_MAE[iter-valeachiter+1:iter] .= L_val_MAE
+        prof.L_val_BG[iter-valeachiter+1:iter] .= L_val_BG
     end
     if load_sms; unload_simmats!(ham_val, 1:ham_val.Nstrc); end
 end
