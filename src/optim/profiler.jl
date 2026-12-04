@@ -144,7 +144,7 @@ function print_val_status(prof, iter; verbosity=1)
     _, Niter = size(prof.L_train)
     printit = decide_printit(1, 1, iter, prof.printeachbatch, prof.printeachiter; verbosity=verbosity)
     if printit
-        println(@sprintf("   Iteration: %d / %d | Val Loss: %.4f | Val MAE: %.4f | Val_BG: %.4f | Val_ Time: %.5f s", iter, Niter, prof.L_val[iter], prof.L_val_MAE[iter], prof.L_val_BG[iter], prof.val_times[iter]))
+        println(@sprintf("   Iteration: %d / %d | Val Loss: %.4f | Val MAE: %.4f | Val BG: %.4f | Val Time: %.5f s", iter, Niter, prof.L_val[iter], prof.L_val_MAE[iter], prof.L_val_BG[iter], prof.val_times[iter]))
         flush(stdout)       # stdout redirected to a file (jobs) is buffered otherwise
     end
 end

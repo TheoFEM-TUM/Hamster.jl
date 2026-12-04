@@ -142,21 +142,18 @@ function per_structure_optimizer(dl, local_train_inds, local_val_inds, comm, con
    per_structure(values, inds) = mapreduce(vcat, inds, init=Any[]) do (system, config_inds)
       fill(values isa AbstractDict ? values[system] : system, length(config_inds))
    end
-   # Mean number of k-points per structure over all ranks
-   mean_nk(Nk) = MPI.Allreduce(Float64(sum(Nk, init=0)), +, comm) / max(MPI.Allreduce(length(Nk), +, comm), 1)
-
    Nε_train, Nk_train = get_neig_and_nk_per_structure(dl.train_data)
    Nε_val, Nk_val = get_neig_and_nk_per_structure(dl.val_data)
-   N_VBM_train = per_structure(get_VBM_per_structure(local_train_inds, path=get_train_data(conf), soc=get_soc(conf)), local_train_inds)
-   N_VBM_val = per_structure(get_VBM_per_structure(local_val_inds, path=get_val_data(conf), soc=get_soc(conf)), local_val_inds)
-   N_core_train = per_structure(get_core_band_min_per_structure(local_train_inds, path=get_train_data(conf), soc=get_soc(conf)), local_train_inds)
-   N_core_val = per_structure(get_core_band_min_per_structure(local_val_inds, path=get_val_data(conf), soc=get_soc(conf)), local_val_inds)
+   N_VBM_train = per_structure(get_VBM_per_structure(local_train_inds, path=get_train_data(conf)), local_train_inds)
+   N_VBM_val = per_structure(get_VBM_per_structure(local_val_inds, path=get_val_data(conf)), local_val_inds)
+   N_core_train = per_structure(get_core_band_min_per_structure(local_train_inds, path=get_train_data(conf)), local_train_inds)
+   N_core_val = per_structure(get_core_band_min_per_structure(local_val_inds, path=get_val_data(conf)), local_val_inds)
    N_weight_train = per_structure(get_weight_per_structure(local_train_inds, pc_weight=get_pc_weight(conf)), local_train_inds)
    N_weight_val = per_structure(get_weight_per_structure(local_val_inds, pc_weight=get_pc_weight_val(conf)), local_val_inds)
    systems_train = per_structure(nothing, local_train_inds)
    systems_val = per_structure(nothing, local_val_inds)
 
-   return GDOptimizer(Nε_train, Nk_train, mean_nk(Nk_train), Nε_val, Nk_val, mean_nk(Nk_val), N_VBM_train, N_VBM_val,
+   return GDOptimizer(Nε_train, Nk_train, Nε_val, Nk_val, N_VBM_train, N_VBM_val,
                       N_core_train, N_core_val, N_weight_train, N_weight_val, systems_train, systems_val, conf, val_weights=val_weights)
 end
 

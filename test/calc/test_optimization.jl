@@ -1,9 +1,6 @@
-@isdefined(classic_loss!) || include("loss_helpers.jl")
-
 @testset "Optimization workflow for TB" begin
     path = joinpath(@__DIR__, "test_files")
     conf = get_config(filename = joinpath(path, "hconf"))
-    classic_loss!(conf)
     set_value!(conf, "poscar", joinpath(path, "POSCAR_gaas"))
     set_value!(conf, "rllm_file", joinpath(path, "rllm.dat"))
     set_value!(conf, "train_data", "Optimizer", joinpath(path, "EIGENVAL_gaas"))
@@ -22,7 +19,6 @@ end
     path = joinpath(@__DIR__, "test_files")
     function early_stopping_conf(niter)
         conf = get_config(filename = joinpath(path, "hconf"))
-        classic_loss!(conf)
         set_value!(conf, "poscar", joinpath(path, "POSCAR_gaas"))
         set_value!(conf, "rllm_file", joinpath(path, "rllm.dat"))
         set_value!(conf, "train_data", "Optimizer", joinpath(path, "EIGENVAL_gaas"))
@@ -58,7 +54,6 @@ end
 @testset "Optimization workflow for TB+SOC" begin
     path = joinpath(@__DIR__, "test_files")
     conf = get_config(filename = joinpath(path, "hconf_soc"))
-    classic_loss!(conf)
     set_value!(conf, "poscar", joinpath(path, "POSCAR_gaas"))
     set_value!(conf, "rllm_file", joinpath(path, "rllm.dat"))
     set_value!(conf, "train_data", "Optimizer", joinpath(path, "EIGENVAL_soc"))
@@ -74,7 +69,6 @@ end
 @testset "Optimization workflow for ML+TB" begin
     path = joinpath(@__DIR__, "test_files")
     conf = get_config(filename = joinpath(path, "hconf_ml"))
-    classic_loss!(conf)
     set_value!(conf, "poscar", joinpath(path, "POSCAR_gaas"))
     set_value!(conf, "rllm_file", joinpath(path, "rllm.dat"))
     set_value!(conf, "train_data", "Optimizer", joinpath(path, "EIGENVAL_gaas"))
@@ -91,7 +85,6 @@ end
 @testset "Optimization workflow for ML+TB (sparse)" begin
     path = joinpath(@__DIR__, "test_files")
     conf = get_config(filename = joinpath(path, "hconf_ml"))
-    classic_loss!(conf)
     set_value!(conf, "poscar", joinpath(path, "POSCAR_gaas"))
     set_value!(conf, "rllm_file", joinpath(path, "rllm.dat"))
     set_value!(conf, "sp_mode", true)
@@ -108,7 +101,6 @@ end
 @testset "Optimization workflow for ML+TB+SOC (sparse)" begin
     path = joinpath(@__DIR__, "test_files")
     conf = get_config(filename = joinpath(path, "hconf_cspbbr3"))
-    classic_loss!(conf)
     set_value!(conf, "poscar", joinpath(path, "POSCAR_cspbbr3"))
     set_value!(conf, "rllm_file", joinpath(path, "rllm_cspbbr3.dat"))
     set_value!(conf, "sp_mode", true)
@@ -126,7 +118,6 @@ end
 @testset "Optimization workflow for ML+TB (sparse) using sim_mat" begin
     path = joinpath(@__DIR__, "test_files")
     conf = get_config(filename = joinpath(path, "hconf_ml"))
-    classic_loss!(conf)
     set_value!(conf, "poscar", joinpath(path, "POSCAR_gaas"))
     set_value!(conf, "rllm_file", joinpath(path, "rllm.dat"))
     set_value!(conf, "sp_mode", true)
@@ -144,7 +135,6 @@ end
 @testset "No update for ML+TB (sparse) using sim_mat" begin
     path = joinpath(@__DIR__, "test_files")
     conf = get_config(filename = joinpath(path, "hconf_ml"))
-    classic_loss!(conf)
     set_value!(conf, "poscar", joinpath(path, "POSCAR_gaas"))
     set_value!(conf, "rllm_file", joinpath(path, "rllm.dat"))
     set_value!(conf, "sp_mode", true)
@@ -164,7 +154,6 @@ end
 @testset "Optimization workflow for ML+TB+SOC (sparse) using sim_mat" begin
     path = joinpath(@__DIR__, "test_files")
     conf = get_config(filename = joinpath(path, "hconf_cspbbr3"))
-    classic_loss!(conf)
     set_value!(conf, "poscar", joinpath(path, "POSCAR_cspbbr3"))
     set_value!(conf, "rllm_file", joinpath(path, "rllm_cspbbr3.dat"))
     set_value!(conf, "sp_mode", true)
@@ -183,7 +172,6 @@ end
 @testset "Optimization for MD data (sparse)" begin
     path = joinpath(@__DIR__, "test_files")
     conf = get_config(filename = joinpath(path, "hconf_md"))
-    classic_loss!(conf)
     set_value!(conf, "poscar", joinpath(path, "POSCAR_md"))
     set_value!(conf, "poscar", "Supercell", joinpath(path, "POSCAR_md"))
     set_value!(conf, "xdatcar", "Supercell", joinpath(path, "XDATCAR"))
@@ -199,7 +187,6 @@ end
 @testset "TB optimization with several batches" begin
     path = joinpath(@__DIR__, "test_files")
     conf = get_config(filename = joinpath(path, "hconf_md"))
-    classic_loss!(conf)
     set_value!(conf, "poscar", joinpath(path, "POSCAR_md"))
     set_value!(conf, "poscar", "Supercell", joinpath(path, "POSCAR_md"))
     set_value!(conf, "xdatcar", "Supercell", joinpath(path, "XDATCAR"))
