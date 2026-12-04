@@ -1,8 +1,8 @@
 @testset "Kernel point sorting" begin
 	data_points = [
-		SVector{9, Float64}(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
-		SVector{9, Float64}(0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
-		SVector{9, Float64}(1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+		SVector{ND, Float64}(1.0, 0.0, zeros(ND - 2)...),
+		SVector{ND, Float64}(0.0, 2.0, zeros(ND - 2)...),
+		SVector{ND, Float64}(1.0, 1.0, zeros(ND - 2)...),
 	]
 	weights = Int64[10, 20, 30]
 	params = [1.0, 2.0, 3.0]
@@ -45,8 +45,8 @@
 	end
 
 	bad_datapoints = [
-		SVector{9, Float64}(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
-		SVector{9, Float64}(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+		SVector{ND, Float64}(0.0, 0.0, zeros(ND - 2)...),
+		SVector{ND, Float64}(1.0, 0.0, zeros(ND - 2)...),
 	]
 	bad_kernel_points = Hamster.Kernelpoints(
 		bad_datapoints,
@@ -65,8 +65,8 @@
 end
 
 @testset "Similarity matrix features" begin
-	point = SVector{9, Float64}(zeros(9))
-	far_point = SVector{9, Float64}(10.0, zeros(8)...)
+	point = SVector{ND, Float64}(zeros(ND))
+	far_point = SVector{ND, Float64}(10.0, zeros(ND - 1)...)
 	conf = get_empty_config()
 	set_value!(conf, "verbosity", 0)
 	kp, _ = Hamster.get_sorted_Kernelpoints([point, far_point], ones(Int64, 2), [2.0, 3.0], conf)
@@ -91,7 +91,7 @@ end
 end
 
 @testset "Similarity matrix consistency" begin
-	points = [SVector{9, Float64}(zeros(9))]
+	points = [SVector{ND, Float64}(zeros(ND))]
 	with_logger(NullLogger()) do
 		@test Hamster.check_consistency(points, [1.0], verbose=false)
 		@test !Hamster.check_consistency(points, [1.0, 2.0], verbose=false)

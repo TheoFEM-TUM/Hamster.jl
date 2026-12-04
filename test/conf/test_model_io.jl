@@ -426,3 +426,27 @@ end
         rank == 0 && rm(dir; recursive=true, force=true)
     end
 end
+
+@testset "ML data points of model files without the overlap type (8 dimensions)" begin
+    mktempdir() do dir
+        file = joinpath(dir, "model_8d.h5")
+        points = [0.1i + j for i in 1:8, j in 1:3]
+        h5open(file, "w") do f
+            f["model/ml/params"] = [1.0, 2.0, 3.0]
+            f["model/ml/points"] = points
+        end
+        conf = get_empty_config()
+        set_value!(conf, "model_file", file)
+        params, data_points = Hamster.model_ml_parameters(conf)
+        # overlap_scale = 0 (default): the overlap type 0 in front of every data point
+        @test params == [1.0, 2.0, 3.0]
+        @test data_points == [SVector{Hamster.ML_DESCRIPTOR_DIM}([0.0; points[:, j]]) for j in 1:3]
+        set_value!(conf, "overlap_scale", "ML", 1.0)
+        @test_throws r"need overlap_scale = 0" Hamster.model_ml_parameters(conf)
+        h5open(file, "w") do f
+            f["model/ml/params"] = [1.0]
+            f["model/ml/points"] = ones(7, 1)
+        end
+        @test_throws r"another version of the descriptor" Hamster.model_ml_parameters(conf)
+    end
+end

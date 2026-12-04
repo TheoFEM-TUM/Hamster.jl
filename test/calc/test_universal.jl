@@ -272,3 +272,40 @@ end
         end
     end
 end
+
+@testset "TB model with fixed parameters of a structure (target_directory)" begin
+    path = joinpath(@__DIR__, "test_files")
+    mktempdir() do dir
+        conf = get_config(filename = joinpath(path, "hconf"))
+        set_value!(conf, "poscar", joinpath(path, "POSCAR_gaas"))
+        set_value!(conf, "rllm_file", joinpath(path, "rllm.dat"))
+        set_value!(conf, "verbosity", 0)
+        strc = Structure(conf)
+        basis = Basis(strc, conf)
+        labels = basis.parameters
+        N = length(labels)
+        reference = TBModel([strc, strc], [basis, basis], comm, conf, write_summary=false)
+        # params.dat of the fixed structure with the labels in another order: matched by label
+        values = collect(1.0:N) ./ N
+        Hamster.write_params(reverse(labels), reverse(values), get_empty_config(), filename=joinpath(dir, "params"))
+        model = TBModel([strc, strc], [basis, basis], comm, conf, subdirs=["missing", dir], write_summary=false)
+        @test model.fixed_params[1] == Float64[] && model.fixed_params[2] ≈ values
+        @test Matrix.(get_hr(model, Hamster.Dense(), 2)) ≈ Matrix.(Hamster.get_hr(reference.hs[1], values, Hamster.Dense()))
+        @test Matrix.(get_hr(model, Hamster.Dense(), 1)) ≈ Matrix.(get_hr(reference, Hamster.Dense(), 1))
+        # The fixed structure does not contribute to the gradient of the model parameters
+        reg = Hamster.Regularization(conf)
+        dL = get_hr(reference, Hamster.Sparse(), 1)
+        @test Hamster.get_model_gradient(model, [1, 2], reg, [dL, dL]) ≈ Hamster.get_model_gradient(model, [1], reg, [dL])
+        @test any(!iszero, Hamster.get_model_gradient(model, [1], reg, [dL]))
+        # init_params and the update_tb mask of the config apply to the model parameters
+        Hamster.write_params(labels, fill(0.5, N), get_empty_config(), filename=joinpath(dir, "init"))
+        set_value!(conf, "init_params", joinpath(dir, "init.dat"))
+        set_value!(conf, "update_tb", "Optimizer", "1 2")
+        model = TBModel([strc, strc], [basis, basis], comm, conf, subdirs=["missing", dir], write_summary=false)
+        @test all(==(0.5), model.params)
+        @test model.update == [n ≤ 2 for n in 1:N]
+        # Every parameter of the basis has to be in the params.dat of the directory
+        Hamster.write_params(labels[2:end], values[2:end], get_empty_config(), filename=joinpath(dir, "params"))
+        @test_throws r"is not in" TBModel([strc, strc], [basis, basis], comm, conf, subdirs=["missing", dir], write_summary=false)
+    end
+end

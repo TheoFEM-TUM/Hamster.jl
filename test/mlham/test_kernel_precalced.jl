@@ -1,6 +1,6 @@
 @testset "HamiltonianKernelPrecalced smoke" begin
-    point = SVector{9, Float64}(zeros(9))
-    second_point = SVector{9, Float64}(1.0, zeros(8)...)
+    point = SVector{ND, Float64}(zeros(ND))
+    second_point = SVector{ND, Float64}(1.0, zeros(ND - 1)...)
     descriptor = sparse([1, 1], [1, 2], [point, second_point], 2, 2)
     conf = get_empty_config()
     set_value!(conf, "verbosity", 0)
@@ -38,8 +38,9 @@ end
     set_value!(conf, "overlap_scale", "ML", 1.0)      # random data points: nonzero overlap types
     set_value!(conf, "verbosity", 0)
 
-    # The first three dimensions are the key of a data point (key_dims = 1 2 3)
-    data_points = [SVector{9, Float64}(1, 31, isodd(i) ? 31 : 33, rand(6)...) for i in 1:10]
+    # The first three dimensions are the key of a data point
+    set_value!(conf, "key_dims", "ML", "1 2 3")
+    data_points = [SVector{ND, Float64}(1, 31, isodd(i) ? 31 : 33, rand(ND - 3)...) for i in 1:10]
     params = rand(10)
     base_kernel = HamiltonianKernel(params, data_points, 0.2, [], false)
     kernel = Hamster.HamiltonianKernelPrecalced(base_kernel, 0, String[], conf)
@@ -65,7 +66,9 @@ end
     basis = Basis(strc, conf)
     model = TBModel([strc], [basis], comm, conf)
 
-    # sim_mat = true (default): precalculated similarity matrix, sim_mat = false: similarities to all data points on the fly
+    # sim_mat = true: precalculated similarity matrix, sim_mat = false (default): similarities to all data points on the fly
+    @test !Hamster.get_ml_sim_mat(conf)
+    set_value!(conf, "sim_mat", "ML", true)
     @test HamiltonianKernel([strc], [basis], model, comm, conf) isa Hamster.HamiltonianKernelPrecalced
     set_value!(conf, "sim_mat", "ML", false)
     @test !Hamster.get_ml_sim_mat(conf)
@@ -76,6 +79,12 @@ end
     for k in (base_kernel, kernel)
         Hk = get_hamiltonian(get_hr(k, Hamster.Dense(), 1), strc.Rs, zeros(3, 1))
         @test abs(sum(Hk[1] .- Hermitian(Hk[1]))) < 1e-7
+    end
+    # The descriptor of the matrix element (i, j) at R equals the one of (j, i) at -R, also with the overlap type
+    Rinv = [findfirst(R⃗ -> R⃗ == -strc.Rs[:, R], eachcol(strc.Rs)) for R in axes(strc.Rs, 2)]
+    for overlap_scale in (0.0, 1.0)
+        dR = Hamster.get_tb_descriptor(model.hs[1], model.params, strc, basis, conf, overlap_scale=overlap_scale)
+        @test all(sum(abs.(dR[R][i, j] .- dR[Rinv[R]][j, i])) < 1e-5 for R in axes(strc.Rs, 2) for i in 1:14 for j in i:14)
     end
 
     # Without key buckets and similarity cutoff, the precalculated similarities reproduce the on-the-fly kernel
@@ -145,7 +154,7 @@ end
         set_value!(conf, "rcut_Pb_Pb", 0)
         set_value!(conf, "key_dims", "ML", "1 2")
         set_value!(conf, "sim_params", "ML", 0.1)
-        point = SVector{9, Float64}(0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
+        point = SVector{ND, Float64}((1:ND) ./ 10)
         base_kernel = HamiltonianKernel([1.0], [point], 0.1, [], false)
         write_params(base_kernel, conf, filename=joinpath(dir, "plain"))
         write_params(Hamster.HamiltonianKernelPrecalced(base_kernel, 0, ["test"], conf), conf,

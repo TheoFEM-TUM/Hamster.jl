@@ -17,24 +17,24 @@
 @configtag apply_distance_distortion Bool false "whether distortions (distance only) are considered in descriptor." "ML" category="descriptor"
 @configtag apply_distortion_scaling Bool true "scale the descriptor as main: with apply_distortion or apply_distance_distortion, the distance as Δr / rcut · strc_scale and the angles as angle / 2π · strc_scale; the environment entries always with env_scale (strc_scale and env_scale are then not used as weights in the clustering of the data points). false: distances in Å, angles in radians and the environment unscaled, strc_scale and env_scale only weight the clustering (ML_features_GPU; fits of that branch are read with false)." "ML" category="descriptor" see_also=["apply_distortion", "apply_distance_distortion", "strc_scale", "env_scale"]
 @configtag apply_orthogonality Bool false "enforce orthogonality of atomic orbitals of different l, m (r=0)" "ML" category="descriptor"
-@configtag sim_mat Bool true "precalculate the similarity matrices of the ML descriptors to the data points of the same key (HamiltonianKernelPrecalced, entries below sim_tol dropped); false: the similarities to all data points are evaluated on the fly (HamiltonianKernel), which needs less memory but more time." "ML" category="precomputed similarities" see_also=["sim_tol", "key_dims"]
+@configtag sim_mat Bool false "precalculate the similarity matrices of the ML descriptors to the data points of the same key (HamiltonianKernelPrecalced, entries below sim_tol dropped); false: the similarities to all data points are evaluated on the fly (HamiltonianKernel), which needs less memory but more time." "ML" category="precomputed similarities" see_also=["sim_tol", "key_dims"]
 @configtag sim_tol Float64 0.01 "cutoff tolerance for similarity matrix." "ML" category="precomputed similarities"
-@configtag key_dims Vector{Int64} [1, 2, 3] "descriptor dimensions that form the key of a descriptor (only discrete dimensions: 1 overlap type, 2 and 3 the atomic numbers); data points are sampled per key and only descriptors with the same key are compared. 0: no keys." "ML" getter=:custom value=(conf -> get_ml_key_dims(conf)) category="descriptor"
+@configtag key_dims Vector{Int64} Int64[] "descriptor dimensions that form the key of a descriptor (only discrete dimensions: 1 overlap type, 2 and 3 the atomic numbers); with sim_mat only descriptors and data points of the same key are compared, with sample_strat = split the data points are sampled per key. Default (or 0): no keys, as main; 1 2 3: one key per orbital-pair type and element pair (ML_features_GPU)." "ML" getter=:custom value=(conf -> get_ml_key_dims(conf)) category="descriptor" default_doc="none"
 
 """
-    key_dims=1 2 3
+    key_dims=none
 
 The `key_dims` tag sets the descriptor dimensions that form the key of a descriptor (1: overlap type of the orbital pair,
-2 and 3: atomic numbers). Only use discrete dimensions. `key_dims = 0` switches the keys off. With `overlap_scale = 0`
-(default), the overlap type is 0 for all matrix elements, so dimension 1 does not split the keys. The dimensions are
+2 and 3: atomic numbers). Only use discrete dimensions. By default (or with `key_dims = 0`) there are no keys, as in
+earlier versions: all descriptors are compared with all data points. `key_dims = 1 2 3` gives one key per orbital-pair
+type and element pair (the default of ML_features_GPU). With `overlap_scale = 0` (default), the overlap type is 0 for all
+matrix elements, so dimension 1 does not split the keys. The dimensions are
 counted in the 9-dimensional descriptor: `key_dims` of earlier versions with the 8-dimensional descriptor (without the
 overlap type) shift by one, e.g. `1 2` (atomic numbers) becomes `2 3`.
 """
 function get_ml_key_dims(conf::Config)::Vector{Int64}
     key_dims = conf("key_dims", "ML")
-    if key_dims == "default"
-        return Int64[1, 2, 3]
-    elseif key_dims == 0 || key_dims == "0"
+    if key_dims == "default" || key_dims == 0 || key_dims == "0"
         return Int64[]
     elseif key_dims isa Vector
         return key_dims
@@ -61,7 +61,6 @@ end
 @configtag kernel_strat String "Sampling" "clustering of the descriptors of a key before the data points are drawn (sample_strat = split): Sampling (weighted k-means of Clustering.jl, the keys of a rank in parallel threads), Coreset, Lloyd, Elkan, Hamerly (k-means variants of ParallelKMeans.jl, threaded within a key)." "ML" category="data points" values=["Sampling", "Coreset", "Lloyd", "Elkan", "Hamerly"]
 @configtag sample_norm Bool false "standardize the descriptors (zero mean, unit variance per dimension) before clustering and sampling (sample_strat = split)." "ML" category="data points"
 @configtag weight_factor Float64 -1.0 "exponent f of the weight N_strc^f of the descriptors of a structure with N_strc descriptors in the sampling (sample_strat = split; −1: every structure contributes equally)." "ML" category="data points"
-@configtag kernel_chunk_size Int64 50000 "number of descriptors per chunk in the evaluation of the kernel." "ML" category="data points"
 @configtag alpha Float64 0.5 "share of the variance of the descriptors of a key (vs. their number) that sets the number of clusters of the key (sample_strat = split)." "ML" category="data points" see_also=["nc_min", "nc_max", "n_ratio"]
 @configtag nc_min Float64 -1 "minimum number of clusters per descriptor key (sample_strat = split; ≤ 0: none)." "ML" category="data points"
 @configtag nc_max Float64 -1 "maximum number of clusters per descriptor key (sample_strat = split; ≤ 0: none)." "ML" category="data points"
