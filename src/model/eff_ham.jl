@@ -54,15 +54,9 @@ function EffectiveHamiltonian(strcs, bases, comm, conf=get_empty_config();
     if tb_model
         if rank == 0 && verbosity > 1; println("   Getting TB model..."); end
         begin_time = MPI.Wtime()
-        if isnothing(subdirs) || all(==("missing"), subdirs)
-            models = (models..., TBModel(strcs, bases, comm, conf, rank=rank, nranks=nranks, label=label, write_summary=write_summary,
-                                         keep_rllm=keep_rllm))
-        else
-            # Systems with their own parameters (params.dat in their directory, see target_directory)
-            hs = get_geometry_tensors(strcs, bases, subdirs, conf, comm=comm, rank=rank, nranks=nranks)
-            tb_models = TBModel[TBModel(h, basis, dir, conf) for (basis, h, dir) in zip(bases, hs, subdirs)]
-            models = (models..., TBModel(tb_models, bases, comm, conf, rank=rank, nranks=nranks))
-        end
+        # subdirs: systems with their own fixed parameters (params.dat in their directory, see target_directory)
+        models = (models..., TBModel(strcs, bases, comm, conf, rank=rank, nranks=nranks, label=label, write_summary=write_summary,
+                                     keep_rllm=keep_rllm, subdirs=subdirs))
         tb_time = MPI.Wtime() - begin_time
         if rank == 0 && verbosity > 1; println("    TB time: $tb_time s"); end
     end
