@@ -5,14 +5,14 @@
 A structure containing sorted kernel points and associated metadata for efficient parameter organization.
 
 # Fields
-- `datapoints :: Vector{SVector{9, Float64}}`: Sorted vector of 9-dimensional data points representing kernel sampling points.
+- `datapoints :: Vector{SVector{ML_DESCRIPTOR_DIM, Float64}}`: Sorted vector of data points (ML_DESCRIPTOR_DIM dimensions) representing kernel sampling points.
 - `weights :: Vector{Int64}`: Weight associated with each data point.
 - `keys :: Vector{K}`: List of unique keys (tuples) representing buckets of similar parameters.
 - `key_ranges :: Dict{K, UnitRange{Int}}`: Mapping from keys to index ranges in the sorted datapoints array.
 - `key_sizes :: Dict{K, Int64}`: Number of data points in each key bucket.
 """
 mutable struct Kernelpoints{K<:Tuple}
-    datapoints :: Vector{SVector{9, Float64}}
+    datapoints :: Vector{SVector{ML_DESCRIPTOR_DIM, Float64}}
     weights :: Vector{Int64}
     keys :: Vector{K}
     key_ranges :: Dict{K, UnitRange{Int}}
@@ -25,7 +25,7 @@ end
 Creates a `Kernelpoints` structure by sorting data points into buckets based on their keys.
 
 # Arguments
-- `data_points::Vector{SVector{9, Float64}}`: Input data points to sort.
+- `data_points::Vector{SVector{ML_DESCRIPTOR_DIM, Float64}}`: Input data points to sort.
 - `weights::Vector{Int64}`: Weights for each data point (default: `ones(Int64, length(data_points))`).
 - `params::Vector{Float64}`: Parameters associated with data points (default: `zeros(Float64, length(data_points))`).
 - `conf`: Configuration object containing key dimension specifications (default: `get_empty_config()`).
@@ -38,7 +38,7 @@ Creates a `Kernelpoints` structure by sorting data points into buckets based on 
 - Data points are partitioned into buckets using key dimensions from configuration.
 - The sorting ensures deterministic ordering independent of thread scheduling.
 """
-function get_sorted_Kernelpoints(data_points::Vector{SVector{9, Float64}}, weights = ones(Int64, length(data_points)), params = zeros(Float64, length(data_points)), conf = get_empty_config())
+function get_sorted_Kernelpoints(data_points::Vector{SVector{ML_DESCRIPTOR_DIM, Float64}}, weights = ones(Int64, length(data_points)), params = zeros(Float64, length(data_points)), conf = get_empty_config())
     Xsorted, weights_sorted, params_sorted, key_ranges = sort_by_key(data_points, weights, params, conf)
     ks = sort(collect(keys(key_ranges)))
     sizes = [length(key_ranges[k]) for k in ks]
@@ -52,7 +52,7 @@ end
 Sorts data points, weights, and parameters into buckets based on key dimensions using a thread-safe algorithm.
 
 # Arguments
-- `X::Vector{SVector{9,Float64}}`: Input data points to sort.
+- `X::Vector{SVector{ML_DESCRIPTOR_DIM,Float64}}`: Input data points to sort.
 - `weights::Vector{Int64}`: Weights corresponding to each data point.
 - `params::Vector{Float64}`: Parameters corresponding to each data point.
 - `conf`: Configuration object (default: `get_empty_config()`).
@@ -60,7 +60,7 @@ Sorts data points, weights, and parameters into buckets based on key dimensions 
 - `test_resort`: Boolean flag to force re-sorting within buckets for testing purposes (default: `false`).
 
 # Returns
-- `Xsorted::Vector{SVector{9,Float64}}`: Sorted data points partitioned by key.
+- `Xsorted::Vector{SVector{ML_DESCRIPTOR_DIM,Float64}}`: Sorted data points partitioned by key.
 - `weights_sorted::Vector{Int64}`: Weights reordered to match sorted data points.
 - `params_sorted::Vector{Float64}`: Parameters reordered to match sorted data points.
 - `key_ranges::Dict`: Mapping from keys to index ranges in sorted arrays.
@@ -70,7 +70,7 @@ Sorts data points, weights, and parameters into buckets based on key dimensions 
 - This approach is thread-safe and produces deterministic results independent of thread scheduling.
 """
 function sort_by_key(
-    X::Vector{SVector{9,Float64}},
+    X::Vector{SVector{ML_DESCRIPTOR_DIM,Float64}},
     weights::Vector{Int64},
     params::Vector{Float64},
     conf = get_empty_config();
@@ -78,8 +78,6 @@ function sort_by_key(
 )
     n = length(X)
     @assert length(weights) == n "weights must have one entry per element of X"
-
-    nthreads_total = Threads.maxthreadid()
 
     nkeys = max(length(key_dims), 1)
     KeyT = NTuple{nkeys,Int}
@@ -90,19 +88,14 @@ function sort_by_key(
         p -> ntuple(j -> round(Int, p[key_dims[j]]), nkeys)
     end
 
-    # Pass 1: count rows per key, per thread (order-independent merge)
-    local_counts = [Dict{KeyT,Int}() for _ in 1:nthreads_total]
-    Threads.@threads for i in 1:n
-        tid = Threads.threadid()
-        key = keyfun(X[i])
-        local_counts[tid][key] = get(local_counts[tid], key, 0) + 1
+    # Pass 1: the key of every row (in parallel), counted per key (serially, no per-thread buffers)
+    row_keys = Vector{KeyT}(undef, n)
+    tforeach(1:n) do i
+        row_keys[i] = keyfun(X[i])
     end
-
     counts = Dict{KeyT,Int}()
-    for lc in local_counts
-        for (key, c) in lc
-            counts[key] = get(counts, key, 0) + c
-        end
+    for key in row_keys
+        counts[key] = get(counts, key, 0) + 1
     end
 
     # Canonical key ordering -> fixed, nthreads-independent bucket ranges
@@ -120,14 +113,14 @@ function sort_by_key(
 
     # Pass 2: scatter into buckets using atomics. Intra-bucket order here
     # is racy/nthreads-dependent, but that's fixed up in Pass 3 below.
-    Xsorted = Vector{SVector{9,Float64}}(undef, n)
+    Xsorted = Vector{SVector{ML_DESCRIPTOR_DIM,Float64}}(undef, n)
     weights_sorted = Vector{eltype(weights)}(undef, n)
     params_sorted = Vector{eltype(params)}(undef, n)
     orig_idx = Vector{Int}(undef, n)  # track original index per slot
 
     offset_atomics = Dict(key => Threads.Atomic{Int}(offsets[key]) for key in keys_sorted)
     Threads.@threads for i in 1:n
-        key = keyfun(X[i])
+        key = row_keys[i]
         dest = Threads.atomic_add!(offset_atomics[key], 1)
         Xsorted[dest] = X[i]
         weights_sorted[dest] = weights[i]
