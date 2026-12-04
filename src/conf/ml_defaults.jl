@@ -61,7 +61,6 @@ end
 @configtag kernel_strat String "Sampling" "clustering of the descriptors of a key before the data points are drawn (sample_strat = split): Sampling (weighted k-means of Clustering.jl, the keys of a rank in parallel threads), Coreset, Lloyd, Elkan, Hamerly (k-means variants of ParallelKMeans.jl, threaded within a key)." "ML" category="data points" values=["Sampling", "Coreset", "Lloyd", "Elkan", "Hamerly"]
 @configtag sample_norm Bool false "standardize the descriptors (zero mean, unit variance per dimension) before clustering and sampling (sample_strat = split)." "ML" category="data points"
 @configtag weight_factor Float64 -1.0 "exponent f of the weight N_strc^f of the descriptors of a structure with N_strc descriptors in the sampling (sample_strat = split; −1: every structure contributes equally)." "ML" category="data points"
-@configtag kernel_chunk_size Int64 50000 "number of descriptors per chunk in the evaluation of the kernel." "ML" category="data points"
 @configtag alpha Float64 0.5 "share of the variance of the descriptors of a key (vs. their number) that sets the number of clusters of the key (sample_strat = split)." "ML" category="data points" see_also=["nc_min", "nc_max", "n_ratio"]
 @configtag nc_min Float64 -1 "minimum number of clusters per descriptor key (sample_strat = split; ≤ 0: none)." "ML" category="data points"
 @configtag nc_max Float64 -1 "maximum number of clusters per descriptor key (sample_strat = split; ≤ 0: none)." "ML" category="data points"
