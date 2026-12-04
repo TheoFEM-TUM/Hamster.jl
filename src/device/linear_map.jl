@@ -80,17 +80,10 @@ function linear_terms(kernel::HamiltonianKernel, index; soc=false)
 end
 
 function linear_terms(kernel::HamiltonianKernelPrecalced, index; soc=false)
-    desc_vec = kernel.sm.feature_vec[index]
-    key_ranges = kernel.kp.key_ranges
     terms = SparseTerms(Float64, length(kernel.params))
-    for R in eachindex(desc_vec)
-        features, nnz_ham = desc_vec[R]
-        for m in 1:nnz_ham
-            feature, (i, j, key) = features[m]
-            param_range = key_ranges[key]
-            for (n, val) in zip(findnz(feature)...)
-                push_term!(terms, R, i, j, param_range[n], val, soc=soc)
-            end
+    for (R, b) in enumerate(kernel.sm.feature_vec[index])
+        for m in 1:nelements(b), k in b.ptr[m]:b.ptr[m+1]-1
+            push_term!(terms, R, Int(b.i[m]), Int(b.j[m]), Int(b.idx[k]), b.val[k], soc=soc)
         end
     end
     return terms
@@ -134,10 +127,15 @@ end
 
 Parameters of `model` in the device code path, which builds the Hamiltonian as `A * device_param_values(model)` with the
 linear terms `A` of `linear_terms`: the parameters of the model, except for `EwaldOnsites`, whose shifts are bilinear in
-the couplings `γ` and polarizabilities `p`: `[γ; vec(γ p')]`.
+the couplings `γ` and polarizabilities `p`: `[γ; vec(γ p')]`. With self-consistent induced dipoles
+(`induced_dipoles = "self_consistent"`), the dipole potential is already included in the potentials of the model and the
+shifts are linear in the couplings only: `γ`.
 """
 device_param_values(model) = get_params(model)
-device_param_values(ewald::EwaldOnsites) = vcat(couplings(ewald), vec(couplings(ewald) * polarizabilities(ewald)'))
+function device_param_values(ewald::EwaldOnsites)
+    ewald.induced_dipoles == "self_consistent" && return vcat(couplings(ewald))
+    return vcat(couplings(ewald), vec(couplings(ewald) * polarizabilities(ewald)'))
+end
 
 """
     DeviceSparseBlock

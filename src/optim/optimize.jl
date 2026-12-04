@@ -40,14 +40,73 @@ function optimize_model!(ham_train, ham_val, optim, dl, prof, comm, conf=get_emp
         if validate && mod(iter, valeachiter) == 0
             print_val_start(prof, iter, verbosity=verbosity, write_output=wout)
             copy_params!(ham_val, ham_train)
-            val_step!(ham_val, optim.val_loss, dl.val_data, prof, iter, comm, rank=rank, nranks=nranks, valeachiter=valeachiter)
+            val_step!(ham_val, optim.val_loss, dl.val_data, prof, iter, comm, rank=rank, nranks=nranks, valeachiter=valeachiter, conf=conf)
             print_val_status(prof, iter, verbosity=verbosity, write_output=wout)
         end
         MPI.Barrier(comm)
         iter_time = MPI.Wtime() - iter_begin
         if verbosity > 1 && rank == 0; println("Iteration time: $(format_duration(iter_time))"); end
     end
+    if get_offset(conf) && get_onsite_shift(conf) == "end"
+        shift_onsite_params!(ham_train, optim.loss, comm, val_loss=optim.val_loss, rank=rank, verbosity=verbosity)
+    end
     print_final_status(prof; verbosity=verbosity, write_output=wout)
+end
+
+"""
+    average_system_offsets(systems_offsets, comm; rank=0)
+
+Averages the energy offsets per system over all ranks. `systems_offsets` holds the local `(system, offset)` pairs;
+every rank receives the `Dict` of system => mean offset.
+"""
+function average_system_offsets(systems_offsets, comm; rank=0)
+    all_systems_offsets = MPI.gather(systems_offsets, comm, root=0)
+    all_systems_offsets = MPI.bcast(rank == 0 ? reduce(vcat, all_systems_offsets) : nothing, comm, root=0)
+    sums = Dict{String, Float64}()
+    counts = Dict{String, Int}()
+    for (system, offset) in all_systems_offsets
+        sums[system] = get(sums, system, 0.0) + offset
+        counts[system] = get(counts, system, 0) + 1
+    end
+    return Dict(system => sums[system] / counts[system] for system in keys(sums))
+end
+
+"""
+    shift_onsite_params!(ham, loss::Loss, comm; val_loss=nothing, rank=0, verbosity=1)
+
+Subtracts the mean energy offset across systems from the diagonal onsite parameters of the `TBModel` in `ham`. The
+offsets (model minus reference) stored in `loss.offsets` are averaged per system first, so that every system counts
+once. As the diagonal onsites enter H as an identity block, this shifts the TB spectra rigidly onto the reference
+energies on average. The offsets stored in `loss` (and in `val_loss`, which do not enter the mean) are shifted
+accordingly. Nothing is done if the TB parameters are not updated.
+"""
+function shift_onsite_params!(ham, loss::Loss, comm; val_loss=nothing, rank=0, verbosity=1)
+    any(model -> model isa TBModel && any(model.update), ham.models) || return
+    all_systems_offsets = MPI.gather(collect(pairs(loss.offsets)), comm, root=0)
+    Δ = Ref(0.0)
+    if rank == 0
+        offsets = isempty(all_systems_offsets) ? [] : reduce(vcat, all_systems_offsets)
+        sums = Dict{String, Float64}()
+        counts = Dict{String, Int}()
+        for (system, offset) in offsets
+            sums[system] = get(sums, system, 0.0) + offset
+            counts[system] = get(counts, system, 0) + 1
+        end
+        Δ[] = isempty(sums) ? 0.0 : mean(sums[system] / counts[system] for system in keys(sums))
+    end
+    Δ = MPI.Bcast!(Δ, 0, comm)[]
+
+    for model in ham.models
+        model isa TBModel || continue
+        for (v, label) in enumerate(model.param_labels)
+            if label.nnlabel == 0 && label.overlap_label[3] == 0
+                model.params[v] -= Δ
+            end
+        end
+    end
+    for (key, val) in loss.offsets; loss.offsets[key] = val - Δ; end
+    isnothing(val_loss) || (for (key, val) in val_loss.offsets; val_loss.offsets[key] = val - Δ; end)
+    if rank == 0 && verbosity > 1; println(" Onsite shift: $(-Δ) eV"); end
 end
 
 """
@@ -105,17 +164,51 @@ function train_step!(ham_train, indices, optim, train_data, prof, iter, batch_id
     nranks=1,
     lr=get_lr(conf),
     lr_min=get_lr_min(conf),
-    verbosity=get_verbosity(conf))
+    verbosity=get_verbosity(conf),
+    offset_step=get_offset_step(conf),
+    onsite_shift=get_onsite_shift(conf))
+
+    # The energy offset is a loss quantity for eigenvalue data only
+    offset_flag = get_offset(conf) && eltype(train_data) <: EigData
+    if rank == 0 && offset_flag && batch_id == 1 && iter == offset_step + 1
+        println("-------------Iter $iter : energy offsets frozen (last refitted at iteration $offset_step)------------")
+    end
 
     Nstrc_tot = MPI.Reduce(length(indices), +, comm, root=0)
     forward_times = Float64[]
     backward_times = Float64[]
     Ls_train = Float64[]
 
-    dL_dHr = map(indices) do index
+    # First pass: forward pass with the current offsets. With `offset` on, the raw energy offset of every structure
+    # (model minus reference) is collected as well, to average it per system over all ranks below
+    caches = Vector{Any}(undef, length(indices))
+    systems_offsets = Tuple{String, Float64}[]
+    for (i, index) in enumerate(indices)
         f_time = @elapsed L_train, cache = forward(ham_train, index, optim.loss, train_data[index])
-        b_time = @elapsed dL_dHr_index = backward(ham_train, index, optim.loss, train_data[index], cache, conf)
-        push!(forward_times, f_time); push!(backward_times, b_time); push!(Ls_train, L_train)
+        caches[i] = cache
+        push!(forward_times, f_time); push!(Ls_train, L_train)
+        if offset_flag
+            push!(systems_offsets, (decide_system(ham_train.systems[index], optim.loss.offset_mode),
+                                    offset_scalar(calc_offset(optim.loss, train_data[index].Es, cache[1]))))
+        end
+    end
+    # The offsets are refitted (averaged per system over all MPI ranks) up to `offset_step` and frozen afterwards
+    offset_elapsed = 0.0
+    if offset_flag && offset_step >= iter
+        offset_elapsed = @elapsed averages = average_system_offsets(systems_offsets, comm, rank=rank)
+        merge!(optim.loss.offsets, averages)
+        # Second pass: the loss of the cached eigenvalues with the updated offsets
+        for (i, index) in enumerate(indices)
+            f_time = @elapsed L_train = forward(optim.loss, caches[i][1], train_data[index];
+                                                offset=structure_offset(optim.loss, ham_train.systems[index]))
+            forward_times[i] += f_time
+            Ls_train[i] = L_train
+        end
+    end
+
+    dL_dHr = map(enumerate(indices)) do (i, index)
+        b_time = @elapsed dL_dHr_index = backward(ham_train, index, optim.loss, train_data[index], caches[i], conf)
+        push!(backward_times, b_time)
         return dL_dHr_index
     end
     
@@ -144,11 +237,15 @@ function train_step!(ham_train, indices, optim, train_data, prof, iter, batch_id
         MPI.Bcast!(params, comm, root=0)
         set_params!(model, params)
     end
+    if offset_flag && onsite_shift == "step"
+        shift_onsite_params!(ham_train, optim.loss, comm, val_loss=optim.val_loss, rank=rank, verbosity=verbosity)
+    end
     optim.adam.eta = lr_min + 0.5 * (lr - lr_min) * (1 + cos(π * iter / optim.Niter))
     update_time_local = MPI.Wtime() - update_begin
 
     L_train = MPI.Reduce(sum(Ls_train), +, comm, root=0)
-    forward_time = MPI.Reduce(sum(forward_times), +, comm, root=0)
+    # The offset averaging happens once per batch, so its time is counted once per rank and not per structure
+    forward_time = MPI.Reduce(sum(forward_times) + offset_elapsed, +, comm, root=0)
     backward_time = MPI.Reduce(sum(backward_times), +, comm, root=0) 
     update_time = MPI.Reduce(update_time_local, +, comm, root=0)
 
@@ -189,9 +286,32 @@ Evaluates the validation loss for a Hamiltonian model over a given validation da
 - `L_val`: The average validation loss computed over all validation structures. This value is also stored in `prof.L_val` at the index corresponding to `iter`.
 - Updates to `prof.val_times`: The elapsed time for the validation step is stored in `prof.val_times[iter]`.
 """
-function val_step!(ham_val, loss, val_data, prof, iter, comm; rank=0, nranks=1, valeachiter=valeachiter)
+function val_step!(ham_val, loss, val_data, prof, iter, comm; rank=0, nranks=1, valeachiter=valeachiter, conf=get_empty_config())
+    # The energy offset is a loss quantity for eigenvalue data only
+    offset_flag = get_offset(conf) && eltype(val_data) <: EigData
+    offset_step = get_offset_step(conf)
     val_begin = MPI.Wtime()
-    Ls_val = Float64[forward(ham_val, index, loss, val_data[index])[1] for index in 1:ham_val.Nstrc]
+    caches = Vector{Any}(undef, ham_val.Nstrc)
+    Ls_val = Float64[]
+    systems_offsets = Tuple{String, Float64}[]
+    for index in 1:ham_val.Nstrc
+        L, cache = forward(ham_val, index, loss, val_data[index])
+        caches[index] = cache
+        push!(Ls_val, L)
+        if offset_flag
+            push!(systems_offsets, (decide_system(ham_val.systems[index], loss.offset_mode),
+                                    offset_scalar(calc_offset(loss, val_data[index].Es, cache[1]))))
+        end
+    end
+    # Offsets are shared per system as in `train_step!`, but averaged over the validation data. They are updated as
+    # long as the training offsets were not frozen at some iteration since the last validation, frozen afterwards.
+    if offset_flag && iter - valeachiter < offset_step
+        averages = average_system_offsets(systems_offsets, comm, rank=rank)
+        merge!(loss.offsets, averages)
+        for index in 1:ham_val.Nstrc
+            Ls_val[index] = forward(loss, caches[index][1], val_data[index]; offset=structure_offset(loss, ham_val.systems[index]))
+        end
+    end
 
     all_systems = MPI.gather(ham_val.systems, comm, root=0)
     all_losses = MPI.gather(Ls_val, comm, root=0)
@@ -239,7 +359,7 @@ function forward(ham::EffectiveHamiltonian, index, loss, data::EigData)
     if uses_device_path(ham); return device_forward(ham, index, loss, data); end
     Hk = get_hamiltonian(ham, index, data.kp)
     Es, vs = diagonalize(Hk)
-    L_train = loss(Es, data)
+    L_train = loss(Es, data; offset=structure_offset(loss, ham.systems[index]))
     return L_train, (Es, vs)
 end
 
@@ -268,7 +388,7 @@ The function behavior varies depending on the type of `data`, which can be eithe
 function backward(ham::EffectiveHamiltonian, index, loss, data::EigData, cache, conf=get_empty_config())
     if uses_device_path(ham); return device_backward(ham, index, loss, data, cache); end
     Es_tb, vs = cache
-    dL_dE = backward(loss, Es_tb, data)
+    dL_dE = backward(loss, Es_tb, data; offset=structure_offset(loss, ham.systems[index]))
     return get_loss_gradient_hr(dL_dE, vs, ham.Rs[index], data.kp, ham.sp_mode, ham.sp_iterators[index], sp_tol=ham.sp_tol)
 end
 

@@ -228,13 +228,13 @@ function device_forward(ham, index, loss, data::EigData)
     Hk, phase = get_device_hamiltonian(ham, index, data.kp)
     Neig = ham.sp_diag isa Sparse ? ctx.neig : Hk.Nε
     Es, vs = device_eigen(Hk, ham.sp_diag, Neig=Neig, target=ctx.target, method=ctx.method)
-    L_train = loss(Es, data)
+    L_train = loss(Es, data; offset=structure_offset(loss, ham.systems[index]))
     return L_train, (Es, vs, phase)
 end
 
 function device_backward(ham, index, loss, data::EigData, cache)
     Es, vs, phase = cache
-    dL_dE = backward(loss, Es, data)
+    dL_dE = backward(loss, Es, data; offset=structure_offset(loss, ham.systems[index]))
     return get_device_param_gradient(ham, index, vs, dL_dE, phase)
 end
 
@@ -283,7 +283,12 @@ function get_model_gradient(ewald::EwaldOnsites, indices, reg, g::RawModelGradie
     mask = update_mask(ewald)
     any(!iszero, mask) || return zeros(length(ewald.params))
     nc, np = length(ewald.coupling_labels), length(ewald.pol_labels)
-    Gp = reshape(g.grad[nc+1:end], nc, np)
-    grad = vcat(g.grad[1:nc] .+ Gp * polarizabilities(ewald), Gp' * couplings(ewald))
+    if ewald.induced_dipoles == "self_consistent"
+        # the dipole potential is already in the potentials: the shifts are linear in the couplings only, no p gradient
+        grad = vcat(g.grad[1:nc], zeros(np))
+    else
+        Gp = reshape(g.grad[nc+1:end], nc, np)
+        grad = vcat(g.grad[1:nc] .+ Gp * polarizabilities(ewald), Gp' * couplings(ewald))
+    end
     return mask .* (grad + backward(reg, ewald.params))
 end
