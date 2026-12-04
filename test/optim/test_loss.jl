@@ -294,7 +294,7 @@ end
     # differ in size, see weight_warning) ones
     @test_throws "wE has 6 entries, but the training data has 7 bands" Hamster.Losses([Nε + 1], [Nk], [0], [0], [1], ["sys"], conf, weights=true)
     set_value!(conf, "wE_9", "Optimizer", 2.0)
-    @test_throws "wE_9: band indices out of range" Hamster.Losses([Nε], [Nk], [0], [0], [1], ["sys"], conf, weights=true)
+    @test_throws "we_9: band indices out of range" Hamster.Losses([Nε], [Nk], [0], [0], [1], ["sys"], conf, weights=true)
     @test Hamster.Losses([Nε + 1], [Nk], [0], [0], [1], ["sys"], conf, weights=false)[1].wE == ones(Nε + 1)
     delete!(conf.blocks["Optimizer"], "wE_9")
     @test Hamster.Losses([Nε], [Nk], [0], [0], [1], ["sys"], conf, weights=false)[1].wE == ones(Nε)
