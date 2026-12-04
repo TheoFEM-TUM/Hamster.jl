@@ -53,7 +53,7 @@ Pages = ["adam.jl", "data.jl", "gd_optimizer.jl", "loss.jl", "optimize.jl", "pro
 
 ```@autodocs
 Modules = [Hamster]
-Pages = ["commandline.jl", "eigenval.jl", "poscar.jl", "parse/utils.jl", "wannier90.jl", "xdatcar.jl"]
+Pages = ["commandline.jl", "eigenval.jl", "kpoints.jl", "poscar.jl", "parse/utils.jl", "wannier90.jl", "xdatcar.jl"]
 ```
 
 # Main

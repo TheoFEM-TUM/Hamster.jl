@@ -45,6 +45,8 @@ Performs a standard calculation for an effective Hamiltonian model, computing ei
   - Loss values (for iterative calculations, if applicable)  
   - Timings and profiling data
 - `Es.dat` — Plain text file containing computed eigenvalues for each structure (written unless `skip_diag = true`). With several systems (`train_mode = universal`), one file `Es_<system>.dat` per system.
+- `eval_eigenval.h5` — With more than one structure or named systems: the eigenvalues (and eigenvectors with `save_vecs`) and
+  the configuration indices of each system in the group `<system>` (`eigenvalues[..., i]` belongs to `config_inds[i]`).
 - `dos.h5` — DOS, PDOS and COHP of every structure, generated if the `dos` tag is set (see [DOS, PDOS and COHP](@ref dos-post-processing)).
 """
 function run_calculation(::Val{:standard}, comm, conf::Config; rank=0, nranks=1, verbosity=get_verbosity(conf), write_output=true)
@@ -110,23 +112,29 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
         write_hr=get_write_hr(conf),
         ham_file=get_ham_file(conf),
         skip_diag=get_skip_diag(conf),
+        eigen_file="eval_eigenval.h5",
         verbosity=get_verbosity(conf))
     
     strc_ind = 0
-    ks = get_kpoints_from_config(conf)
-    Nstrc_max = MPI.Reduce(ham.Nstrc, MPI.MAX, comm, root=0)
-    Nstrc_max = MPI.bcast(Nstrc_max, 0, comm)
-    Nstrc_tot = MPI.Reduce(ham.Nstrc, +, comm, root=0)
+    Nstrc_max = MPI.Allreduce(ham.Nstrc, max, comm)
+    Nstrc_tot = MPI.Allreduce(ham.Nstrc, +, comm)
+    # More than one structure or named systems: the eigenvalues of all structures are also collected in `eigen_file`
+    named_systems = MPI.Allreduce(Int(any(!isempty, keys(local_inds))), max, comm) == 1
+    write_h5 = !skip_diag && (Nstrc_tot > 1 || named_systems)
+    if write_h5 && rank == 0 && isfile(eigen_file); rm(eigen_file); end
+    MPI.Barrier(comm)
 
     for (batch_id, indices) in enumerate(chunks(1:Nstrc_max, n=Nbatch))
         for index in indices
+            Es = zeros(1, 1); vs = zeros(ComplexF64, 1, 1, 1)
+            system, config_index = "", 0
             if index ≤ ham.Nstrc
                 strc_ind += 1
                 system, config_index = get_system_and_config_index(index, local_inds)
+                ks = get_kpoints_from_config(conf, system=system)
                 ham_time_local = @elapsed Hk = get_hamiltonian(ham, index, ks, comm, write_hr=write_hr, config_index=config_index, system=system, rank=rank, nranks=nranks, deflate=deflate)
                 Neig = ham.sp_diag isa Sparse ? get_neig(conf) : hamiltonian_dim(Hk)
 
-                Es = zeros(1, 1); vs = zeros(ComplexF64, 1, 1, 1)
                 diag_time_local = @elapsed begin
                     if !skip_diag
                         Es, vs = diagonalize(Hk, Neig=Neig, target=get_eig_target(conf), method=get_eigsolver(conf), vectors=save_vecs)
@@ -151,11 +159,21 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
                 write_time = 0
             end
 
+            # The ranks append to the HDF5 file one after another (also ranks without a structure in this iteration)
+            if write_h5
+                write_time += @elapsed for r in 0:nranks-1
+                    if r == rank && index ≤ ham.Nstrc
+                        append_eigen_output(Es, vs, system, config_index, filename=eigen_file, save_vecs=save_vecs)
+                    end
+                    MPI.Barrier(comm)
+                end
+            end
+
             ham_time = MPI.Reduce(ham_time_local, +, comm, root=0)
             diag_time = MPI.Reduce(diag_time_local, +, comm, root=0)
             
-            prof.timings[1, strc_ind, 3] = write_time
-            if rank == 0 && strc_ind ≤ ham.Nstrc
+            index ≤ ham.Nstrc && (prof.timings[1, strc_ind, 3] = write_time)
+            if rank == 0 && index ≤ ham.Nstrc
                 prof.timings[1, strc_ind, 1] = ham_time / nranks
                 prof.timings[1, strc_ind, 2] = diag_time / nranks
                 # COV_EXCL_START
@@ -167,7 +185,7 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
                 # COV_EXCL_STOP
             end
 
-            print_train_status(prof, strc_ind, batch_id, verbosity=verbosity)
+            index ≤ ham.Nstrc && print_train_status(prof, strc_ind, 1, verbosity=verbosity)   # the profiler has one row
         end
     end
     begin_time = MPI.Wtime()
@@ -179,17 +197,32 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
     end
 end
 
-function get_kpoints_from_config(conf::Config; kpoints_file=get_kpoints(conf))::Matrix{Float64}
+"""
+    get_kpoints_from_config(conf; kpoints_file=get_kpoints(conf), system="") -> Matrix{Float64}
+
+The k-points (fractional, 3 × Nk) of `system`: only the Γ point (`gamma`), from an `EIGENVAL` or a VASP `KPOINTS` file
+(the same k-points for all systems), or from an `.h5` file (dataset `<system>/kpoints`, or `kpoints` for all systems).
+"""
+function get_kpoints_from_config(conf::Config; kpoints_file=get_kpoints(conf), system="")::Matrix{Float64}
     lowercase(strip(kpoints_file)) == "gamma" && return zeros(3, 1)
-    formats = "gamma, a VASP EIGENVAL file (with EIGENVAL in its name) or an HDF5 file (.h5) with the dataset kpoints"
-    (occursin("EIGENVAL", kpoints_file) || occursin(".h5", kpoints_file)) ||
+    formats = "gamma, a VASP EIGENVAL file (with EIGENVAL in its name), a VASP KPOINTS file (with KPOINTS in its name) " *
+              "or an HDF5 file (.h5) with the dataset kpoints (<system>/kpoints with several systems)"
+    is_kpoints = occursin("KPOINTS", basename(kpoints_file))
+    (occursin("EIGENVAL", kpoints_file) || occursin(".h5", kpoints_file) || is_kpoints) ||
         error("kpoints = $kpoints_file: unknown format; use $formats.")
     isfile(kpoints_file) || error("kpoints = $kpoints_file: no such file; use $formats.")
     if occursin("EIGENVAL", kpoints_file)
         ks, _, _ = read_eigenval(kpoints_file)
         return ks
-    elseif occursin(".h5", kpoints_file)
-        ks = h5read(kpoints_file, "kpoints")
+    elseif is_kpoints
+        return read_kpoints(kpoints_file)
+    else
+        dataset = system == "" ? "kpoints" : "$system/kpoints"
+        ks = h5open(kpoints_file, "r") do file
+            haskey(file, dataset) && return read(file[dataset])
+            haskey(file, "kpoints") && return read(file["kpoints"])
+            error("kpoints = $kpoints_file: no dataset $dataset.")
+        end
         if ks isa Matrix{Float64}
             return ks
         elseif ks isa Array{Float64, 3}

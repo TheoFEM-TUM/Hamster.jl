@@ -31,3 +31,13 @@ playground.jl
 
 # Generated documentation of the input tags (docs/make.jl)
 docs/src/conf/tags/
+
+# Local test logs and files written by the tests
+test_log
+test/hamster.out
+test/hamster_out.h5
+test/test_prof.h5
+test/ml_params_temp.dat
+test/tmp/
+test/calc/test_files/eig_file.h5
+test/calc/test_files/strc_file.h5

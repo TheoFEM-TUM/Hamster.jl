@@ -2,10 +2,9 @@ module Hamster
 
 using LinearAlgebra, SparseArrays, StaticArrays, KrylovKit, Dates, PeriodicTable, UnPack, MPI, Clustering, BlockDiagonals, DataStructures,
     CubicSplines, HCubature, Statistics, ChunkSplitters, FiniteDiff, StatsBase, HDF5, Printf, OhMyThreads, TreeParzen, Arpack, Random,
-    FFTW, SpecialFunctions, KernelAbstractions
-import Logging
+    FFTW, SpecialFunctions, KernelAbstractions, Logging
 
-include("parse/utils.jl"); include("parse/poscar.jl"); include("parse/eigenval.jl"); include("parse/xdatcar.jl"); include("parse/wannier90.jl")
+include("parse/utils.jl"); include("parse/poscar.jl"); include("parse/eigenval.jl"); include("parse/kpoints.jl"); include("parse/xdatcar.jl"); include("parse/wannier90.jl")
 include("parse/commandline.jl")
 
 include("conf/config.jl"); include("conf/read_config.jl")
