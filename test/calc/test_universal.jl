@@ -339,7 +339,10 @@ end
             @test occursin("Total : 2 train_inds | 0 val_inds", out)
             @test occursin("Rank 0 : 1 train_inds | 0 val_inds", out)
             set_value!(conf, "verbosity", 0)
-            @test collect(keys(split_ranks(1)[1])) == [smaller]
+            # Rank 1 gets the smaller system. The costs are computed on rank 0 and broadcast, which a single process
+            # cannot imitate for rank 1, so its share is taken from the split with the costs directly
+            train_inds = Dict(system => [1] for system in keys(costs))
+            @test collect(keys(Hamster.split_indices_into_chunks(train_inds, 2, costs, rank=1))) == [smaller]
         end
     end
 end
