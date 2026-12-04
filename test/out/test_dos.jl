@@ -235,6 +235,37 @@ end
     end
 end
 
+@testset "DOS with k-points per system" begin
+    # With several systems, every structure takes the k-points of its system (<system>/kpoints of an HDF5 file)
+    conf = get_dos_test_config()
+    set_value!(conf, "dos", "dos")
+    set_value!(conf, "ne", "DOS", 200)
+    strc = Structure(conf); basis = Basis(strc, conf)
+    ham = EffectiveHamiltonian([strc, strc], [basis, basis], comm, conf, rank=rank, nranks=nranks)
+    ks_A = zeros(3, 1)
+    mktempdir() do dir
+        cd(dir) do
+            h5open("kpoints.h5", "w") do f
+                f["A/kpoints"] = ks_A
+                f["B/kpoints"] = dos_test_ks
+            end
+            set_value!(conf, "kpoints", joinpath(dir, "kpoints.h5"))
+            local_inds = OrderedDict("A" => [1], "B" => [1])
+            Hamster.run_dos(ham, [strc, strc], [basis, basis], local_inds, comm, conf, rank=rank, nranks=nranks)
+            orbitals, atoms = Hamster.orbital_labels(strc, basis)
+            settings = DOSSettings(conf)
+            h5open("dos.h5") do f
+                @test sort(keys(f)) == ["A_1", "B_1"]
+                for (key, ks) in [("A_1", ks_A), ("B_1", dos_test_ks)]
+                    r = compute_dos(Hamster.get_hr(ham, 1), ham.Rs[1], orbitals, atoms, settings, ks=ks)
+                    @test read(f[key]["dos"]) ≈ r.dos
+                end
+                @test !(read(f["A_1"]["dos"]) ≈ read(f["B_1"]["dos"]))
+            end
+        end
+    end
+end
+
 @testset "KPM moments" begin
     rng = Hamster.Random.MersenneTwister(5)
     N, M, Nvec = 40, 12, 3
