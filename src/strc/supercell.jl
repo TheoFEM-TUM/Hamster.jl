@@ -10,18 +10,27 @@ function is_universal_strc_file(file)
 end
 
 """
-    get_systems(conf; xdatcar=get_xdatcar(conf), mode=get_train_mode(conf), pc_weight=get_pc_weight(conf)) -> Vector{String}
+    is_pc_system(system) -> Bool
+
+Whether `system` is a primitive-cell system: an HDF5 group `<system>_PC` of the universal structure file (see
+`pc_weight`).
+"""
+is_pc_system(system) = endswith(system, "_PC")
+
+"""
+    get_systems(conf; xdatcar=get_xdatcar(conf), mode=get_train_mode(conf), pc_weight=get_pc_weight(conf), pc_only=get_pc_only(conf)) -> Vector{String}
 
 Return the list of system names available for a given configuration `conf`.
 
 # Arguments
 - `conf`: A configuration object.
 - `xdatcar`, `mode`: the structure file and its mode (the validation trajectory `val_xdatcar` with `val_mode`).
+- `pc_weight`, `pc_only`: the primitive-cell systems (`<system>_PC`) are only listed with `pc_weight ≠ 0` or `pc_only`.
 
 # Returns
 - `Vector{String}`: A list of system names (HDF5 group names or a single system).
 """
-function get_systems(conf; xdatcar=get_xdatcar(conf), mode=get_train_mode(conf), pc_weight=get_pc_weight(conf))
+function get_systems(conf; xdatcar=get_xdatcar(conf), mode=get_train_mode(conf), pc_weight=get_pc_weight(conf), pc_only=get_pc_only(conf))
     strc_file = xdatcar
     filter_systems = get_systems_conf(conf)
     mode = lowercase(mode)
@@ -29,8 +38,8 @@ function get_systems(conf; xdatcar=get_xdatcar(conf), mode=get_train_mode(conf),
     if mode != "pc" && is_universal_strc_file(strc_file)
         h5open(strc_file, "r") do file
             systems = keys(file)
-            if pc_weight == 0
-                systems = [sys for sys in systems if !endswith(sys, "PC")]
+            if pc_weight == 0 && !pc_only
+                systems = [sys for sys in systems if !is_pc_system(sys)]
             end
             if length(filter_systems) > 0
                 systems = [sys for sys in systems if sys in filter_systems]
@@ -324,7 +333,7 @@ function get_config_inds_for_systems(
             end
         end
 
-        system_train_inds, system_val_inds = if !optimize && get_filter_config_inds(conf) && !endswith(system, "_PC")
+        system_train_inds, system_val_inds = if !optimize && get_filter_config_inds(conf) && !is_pc_system(system)
             get_filtered_config_index_sample(system, conf; Nconf=Nconf, Nconf_max=Nconf_max, rank=rank), Int64[]
         else
             get_config_index_sample(conf; Nconf=Nconf, Nconf_max=Nconf_max, system=system,
@@ -339,9 +348,7 @@ function get_config_inds_for_systems(
         message = MPI.bcast(message, comm, root=0)
         isempty(message) || error(message)
 
-        # -------------------------------------------------
         # Only rank 0 writes output (serial HDF5)
-        # -------------------------------------------------
         if rank == 0 && write_output
             h5open("hamster_out.h5", "cw") do outfile
                 g = system == "" ?
@@ -363,9 +370,7 @@ function get_config_inds_for_systems(
         separate || (val_config_inds[system] = system_val_inds)
     end
 
-    # -------------------------------------------------
     # Close input file collectively
-    # -------------------------------------------------
     if file !== nothing
         close(file)
     end
@@ -434,12 +439,14 @@ function get_config_index_sample(conf=get_empty_config();
                                 val_inds_conf=get_val_config_inds(conf),
                                 pc_weight = get_pc_weight(conf),
                                 pc_weight_val = get_pc_weight_val(conf),
+                                pc_only = get_pc_only(conf),
+                                pc_only_val = get_pc_only_val(conf),
                                 system="") :: Tuple{Vector{Int64}, Vector{Int64}}
 
     # Training config inds
     train_config_inds = read_config_inds(inds_conf, "config_inds", "train_config_inds", system=system)
 
-    if (lowercase(train_mode) ∈ ["md", "universal"] || lowercase(train_mode) == lowercase(val_mode)) && length(train_config_inds) < Nconf && !endswith(system, "_PC")
+    if (lowercase(train_mode) ∈ ["md", "universal"] || lowercase(train_mode) == lowercase(val_mode)) && length(train_config_inds) < Nconf && !is_pc_system(system)
         candidates = isempty(train_config_inds) ? (Nconf_min:Nconf_max) : setdiff(Nconf_min:Nconf_max, train_config_inds)
         Nsample = Nconf - length(train_config_inds)
         Nsample ≤ length(candidates) || error("Nconf = $Nconf configurations are requested, but there are only " *
@@ -453,7 +460,7 @@ function get_config_index_sample(conf=get_empty_config();
     # Validation config inds (an index file of a previous run may have none for a system, e.g. a _PC system with pc_weight_val = 0)
     val_config_inds = read_config_inds(val_inds_conf, "val_config_inds", "val_config_inds", system=system, missing_ok=system != "")
 
-    if length(val_config_inds) < Nconf && (lowercase(val_mode) ∈ ["md", "universal"]) && !endswith(system, "_PC")
+    if length(val_config_inds) < Nconf && (lowercase(val_mode) ∈ ["md", "universal"]) && !is_pc_system(system)
         Nval = train_mode == val_mode ? round(Int64, Nconf * val_ratio) : Nconf
         Nval = max(Nval - length(val_config_inds), 0)
         remaining_indices = lowercase(train_mode) == "pc" ? (Nconf_min:Nconf_max) : setdiff(Nconf_min:Nconf_max, train_config_inds)
@@ -473,22 +480,14 @@ function get_config_index_sample(conf=get_empty_config();
         val_config_inds = Int64[]
     end
 
-    if endswith(system, "_PC")
-        if pc_weight != 0
-            train_config_inds = [1]
-        else
-            train_config_inds = []
-        end
-        if validate && pc_weight_val != 0
-            val_config_inds = [1]
-        else
-            val_config_inds = []
-        end
-    elseif pc_weight > 100000
-        train_config_inds = []
-        if validate && pc_weight_val > 100000
-            val_config_inds = []
-        end
+    # Primitive-cell systems: one configuration, with pc_weight ≠ 0 or pc_only (pc_weight_val, pc_only_val)
+    if is_pc_system(system)
+        train_config_inds = pc_weight != 0 || pc_only ? [1] : Int64[]
+        val_config_inds = validate && (pc_weight_val != 0 || pc_only_val) ? [1] : Int64[]
+    else
+        # pc_only: only the primitive cells are fitted (validated), the supercell configurations are left out
+        pc_only && (train_config_inds = Int64[])
+        validate && pc_only_val && (val_config_inds = Int64[])
     end
 
     return train_config_inds, val_config_inds
@@ -551,7 +550,7 @@ function separate_val_config_inds(conf, comm; rank=0, write_output=false)
     if rank == 0
         message = try
             isfile(xdatcar) || error("val_xdatcar = $xdatcar: file not found.")
-            for system in get_systems(conf, xdatcar=xdatcar, mode=mode, pc_weight=get_pc_weight_val(conf))
+            for system in get_systems(conf, xdatcar=xdatcar, mode=mode, pc_weight=get_pc_weight_val(conf), pc_only=get_pc_only_val(conf))
                 Nframes = number_of_trajectory_frames(xdatcar, system)
                 inds = read_config_inds(get_val_config_inds(conf), "val_config_inds", "val_config_inds", system=system,
                                         missing_ok=system != "")
@@ -801,21 +800,32 @@ function split_indices_into_chunks(indices::AbstractVector{T}, nchunks; rank=0) 
  end
 
 """
-    split_indices_into_chunks(indices::AbstractDict, nchunks, costs=Dict{String, Float64}(); rank=0) -> OrderedDict
+    split_indices_into_chunks(indices::AbstractDict, nchunks, costs=nothing; rank=0) -> OrderedDict
 
 Distributes the configurations `indices` (system => config indices) over `nchunks` ranks and returns those of `rank`.
-The configurations are assigned greedily, largest first (longest-processing-time scheduling): sorted by the cost of
-their system (descending), each goes to the rank with the lowest total cost so far (ties: fewer configurations, then
-lower rank). This balances the memory and the time per step across ranks much better than equal numbers of
-configurations when the systems differ in size. Systems missing in `costs` cost 1, so without costs the configurations
-are spread evenly (the counts differ by at most one). The result is the same on every rank.
+The result is the same on every rank.
+
+- `costs = nothing` (default, `balance_ranks = false`): the (system, configuration) pairs, in the iteration order of
+  `indices`, are split into `nchunks` contiguous chunks of equal size (the sizes differ by at most one).
+- `costs` (system => cost, `balance_ranks = true`): the configurations are assigned greedily, largest first
+  (longest-processing-time scheduling): sorted by the cost of their system (descending), each goes to the rank with
+  the lowest total cost so far (ties: fewer configurations, then lower rank). This balances the memory and the time per
+  step across ranks when the systems differ in size. Systems missing in `costs` cost 1.
 """
-function split_indices_into_chunks(indices::AbstractDict{String, <:AbstractVector{T}}, nchunks, costs=Dict{String, Float64}(); rank=0) where {T}
+function split_indices_into_chunks(indices::AbstractDict{String, <:AbstractVector{T}}, nchunks, costs=nothing; rank=0) where {T}
+    local_inds = OrderedDict{String, Vector{T}}()
+    if isnothing(costs)
+        chunk_indices = collect(chunks([(sys, i) for (sys, idxs) in indices for i in idxs], n=nchunks))
+        length(chunk_indices) ≥ rank + 1 || return local_inds
+        for (sys, i) in chunk_indices[rank+1]
+            push!(get!(local_inds, sys, T[]), i)
+        end
+        return local_inds
+    end
     cost(sys) = Float64(get(costs, sys, 1.0))
     all_pairs = sort!([(sys, i) for (sys, idxs) in indices for i in idxs], by = ((sys, i),) -> (-cost(sys), sys, i))
     loads = zeros(Float64, nchunks)
     counts = zeros(Int64, nchunks)
-    local_inds = OrderedDict{String, Vector{T}}()
     for (sys, i) in all_pairs
         r = argmin(k -> (loads[k], counts[k], k), 1:nchunks)
         loads[r] += cost(sys)
@@ -847,7 +857,8 @@ end
 """
     get_system_costs(systems, conf=get_empty_config(); mode=get_train_mode(conf), xdatcar=get_xdatcar(conf)) -> Dict{String, Float64}
 
-The `estimate_structure_cost` of the reference structure of every system, used by `split_indices_into_chunks`.
+The `estimate_structure_cost` of the reference structure of every system, used by `split_indices_into_chunks` with
+`balance_ranks = true`.
 Only computed in `universal` mode (several systems in one file); otherwise empty (all configurations cost the same).
 """
 function get_system_costs(systems, conf=get_empty_config(); mode=get_train_mode(conf), xdatcar=get_xdatcar(conf))
@@ -906,30 +917,36 @@ function read_system_band_index(path, system, key)
 end
 
 """
-    get_VBM_per_structure(indices; path="eigenval.h5", soc=false) -> Dict{String, Int64}
+    get_VBM_per_structure(indices; path="eigenval.h5") -> Dict{String, Int64}
 
 The index of the valence band maximum among the fitted bands of every system of `indices` (system => configuration
 indices), from the dataset `<system>/N_VBM` of the eigenvalue file `path` (already counted with spin for SOC). 0 if the
 data has no `N_VBM` (the band edges are then unknown, see `Losses`).
 """
-function get_VBM_per_structure(indices; path = "eigenval.h5", soc=false)
+function get_VBM_per_structure(indices; path = "eigenval.h5")
     return Dict{String, Int64}(system => read_system_band_index(path, system, "N_VBM") for system in keys(indices))
 end
 
 """
-    get_core_band_min_per_structure(indices; path="eigenval.h5", soc=false) -> Dict{String, Int64}
+    get_core_band_min_per_structure(indices; path="eigenval.h5") -> Dict{String, Int64}
 
 The number of core bands among the fitted bands of every system (dataset `<system>/N_core_min` of the eigenvalue file
 `path`, already counted with spin for SOC; 0 if there is none).
 """
-function get_core_band_min_per_structure(indices; path = "eigenval.h5", soc=false)
+function get_core_band_min_per_structure(indices; path = "eigenval.h5")
     return Dict{String, Int64}(system => read_system_band_index(path, system, "N_core_min") for system in keys(indices))
 end
 
+"""
+    get_weight_per_structure(indices; pc_weight=1) -> Dict{String, Float64}
+
+The weight of the structures of every system of `indices` (system => configuration indices) in the loss: `pc_weight`
+for the primitive-cell systems (`<system>_PC`, see `is_pc_system`), 1 for all others.
+"""
 function get_weight_per_structure(indices; pc_weight = 1)
     N_weight_all = Dict{String, Float64}()
     for (system, index_list) in indices
-        N_weight = last(system, 2) == "PC" ? pc_weight : 1
+        N_weight = is_pc_system(system) ? pc_weight : 1
         N_weight_all[system] = N_weight
     end
     return N_weight_all
