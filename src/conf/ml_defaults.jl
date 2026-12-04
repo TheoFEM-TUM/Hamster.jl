@@ -15,6 +15,7 @@
 @configtag sampling String "random" "sampling method for each cluster of descriptors: random or farthest (farthest-point sampling); r and f for short." "ML" category="data points" values=["random", "farthest", "r", "f"]
 @configtag apply_distortion Bool false "whether distortions are considered in descriptor." "ML" category="descriptor"
 @configtag apply_distance_distortion Bool false "whether distortions (distance only) are considered in descriptor." "ML" category="descriptor"
+@configtag apply_distortion_scaling Bool true "scale the descriptor as main: with apply_distortion or apply_distance_distortion, the distance as Δr / rcut · strc_scale and the angles as angle / 2π · strc_scale; the environment entries always with env_scale (strc_scale and env_scale are then not used as weights in the clustering of the data points). false: distances in Å, angles in radians and the environment unscaled, strc_scale and env_scale only weight the clustering (ML_features_GPU; fits of that branch are read with false)." "ML" category="descriptor" see_also=["apply_distortion", "apply_distance_distortion", "strc_scale", "env_scale"]
 @configtag apply_orthogonality Bool false "enforce orthogonality of atomic orbitals of different l, m (r=0)" "ML" category="descriptor"
 @configtag sim_mat Bool true "precalculate the similarity matrices of the ML descriptors to the data points of the same key (HamiltonianKernelPrecalced, entries below sim_tol dropped); false: the similarities to all data points are evaluated on the fly (HamiltonianKernel), which needs less memory but more time." "ML" category="precomputed similarities" see_also=["sim_tol", "key_dims"]
 @configtag sim_tol Float64 0.01 "cutoff tolerance for similarity matrix." "ML" category="precomputed similarities"
@@ -81,5 +82,9 @@ const ML_DESCRIPTOR_DIM = 9
 Weights of the 9 descriptor dimensions (overlap type, Z₁, Z₂, distance, φ, θ₁, θ₂ and the two environment entries) in
 the clustering of the data points.
 """
-get_dim_weights(conf::Config)::Vector{Float64} = [get_ml_overlap_scale(conf), get_ml_Z_scale(conf), get_ml_Z_scale(conf), get_ml_R_scale(conf),
-    get_ml_strc_scale(conf), get_ml_strc_scale(conf), get_ml_strc_scale(conf), get_ml_env_scale(conf), get_ml_env_scale(conf)]
+function get_dim_weights(conf::Config)::Vector{Float64}
+    # With apply_distortion_scaling, strc_scale and env_scale are applied in the descriptor (as main), not again here
+    strc_scale, env_scale = get_ml_apply_distortion_scaling(conf) ? (1.0, 1.0) : (get_ml_strc_scale(conf), get_ml_env_scale(conf))
+    return [get_ml_overlap_scale(conf), get_ml_Z_scale(conf), get_ml_Z_scale(conf), get_ml_R_scale(conf),
+            strc_scale, strc_scale, strc_scale, env_scale, env_scale]
+end

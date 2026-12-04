@@ -60,11 +60,14 @@ exact, while the precomputed matrix drops the similarities below `sim_tol`.
 
 A fit writes the ML parameters and data points to `ml_params.dat` (tag `filename` of the `ML` block). Its header lists
 the settings that define the model: `rcut`, `sim_params`, `env_scale`, `Z_scale`, `overlap_scale`, `strc_scale`,
-`R_scale`, `apply_distortion`, `apply_distance_distortion`, `apply_orthogonality` and `key_dims`, and the pair
+`R_scale`, `apply_distortion`, `apply_distance_distortion`, `apply_distortion_scaling`, `apply_orthogonality` and
+`key_dims`, and the pair
 selection of the Options block (`rcut_pair_selection` and the pair cutoffs `rcut_<A>_<B>`, which must agree with the
 config file). The data points have the 9 dimensions of the descriptor. Files with the 8-dimensional data points of
 earlier versions (without the overlap type) are read with `overlap_scale = 0` (the default), as data points with overlap
 type 0; other numbers of dimensions raise an error. When the file is loaded (`init_params` of
 the `ML` block, or `filename` with `mode = expand`), settings that are not given in the `ML` block are taken from the
 header, so the model is used with the settings it was fitted with. Settings that are given and differ raise an error (not in hyperparameter optimizations, which vary them).
-Files of earlier versions, whose header has only some of these settings, use the defaults for the others.
+Files of earlier versions, whose header has only some of these settings, use the defaults for the others; files of the
+`ML_features_GPU` branch (with `overlap_scale` but without `apply_distortion_scaling` in the header) are read with
+`apply_distortion_scaling = false`, the unscaled descriptor they were fitted with.
