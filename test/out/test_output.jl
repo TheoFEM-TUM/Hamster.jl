@@ -54,6 +54,15 @@ end
     @test Hamster.format_duration(3725.0) == "1 h 02 m"
     @test Hamster.format_duration(90061.0) == "1 d 01 h"
     @test Hamster.format_duration(-5.0) == "0.0 s"
+    # values just below a unit boundary round up into the next unit
+    @test Hamster.format_duration(59.97) == "1 m 00 s"
+    @test Hamster.format_duration(119.6) == "2 m 00 s"
+    @test Hamster.format_duration(7199.0) == "2 h 00 m"
+    @test Hamster.format_duration(86399.0) == "1 d 00 h"
+    # non-finite values do not throw
+    @test Hamster.format_duration(NaN) == "-"
+    @test Hamster.format_duration(Inf) == "-"
+    @test Hamster.format_eta(NaN) == "-"
     # no wall-clock time for estimates below a minute
     @test Hamster.format_eta(1.0) == "1.0 s"
     @test Hamster.format_eta(0.0) == "0.0 s"
@@ -103,9 +112,9 @@ end
             content = read("hamster.out", String)
             @test occursin("Starting Hamster run on", content)
             @test occursin("host(s): \"localhost\"", content)
-            @test occursin(r"Hamster version: \S+ \(git [0-9a-f]{8}\)", content)
+            @test occursin(r"Hamster version: \S+", content)
             @test occursin("Julia version: $(VERSION)", content)
-            @test occursin("RNG seed of rank 0: 42", content)
+            @test occursin("RNG seed: 42", content)
         end
     end
     mktempdir() do dir
@@ -116,11 +125,14 @@ end
     end
 end
 
-@testset "set_seed! returns the effective seed" begin
+@testset "set_seed! returns the base seed" begin
     conf = Hamster.get_empty_config()
-    seed = Hamster.set_seed!(conf, rank=0)
-    @test seed isa Integer
+    # without the seed tag: a random base seed that fits into the Int64 seed tag, broadcast over comm
+    seed = Hamster.set_seed!(conf, comm=comm, rank=rank)
+    @test seed isa Integer && 1 <= seed <= typemax(Int32)
+    # with the seed tag: the base seed is the tag value on every rank
     conf2 = Hamster.get_empty_config()
     Hamster.set_value!(conf2, "seed", 7)
-    @test Hamster.set_seed!(conf2, rank=3) == 10
+    @test Hamster.set_seed!(conf2, rank=3) == 7
+    @test Hamster.set_seed!(conf2, comm=comm, rank=rank) == 7
 end

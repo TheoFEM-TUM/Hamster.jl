@@ -93,7 +93,11 @@ function run_calculation(::Val{:optimization}, comm, conf::Config; rank=0, nrank
       end
       data_weight_note(dl, conf, comm_active, rank=active_rank, write_output=write_output)
       if active_rank == 0 && write_output
-         log_to_hamster_out(@sprintf("Training data: %d eigenvalues and %d k-points per structure", Nε, Nk))
+         if Nε == 0 && Nk == 0     # the structures differ in the number of bands or k-points
+            log_to_hamster_out("Training data: different numbers of eigenvalues and k-points between the structures")
+         else
+            log_to_hamster_out(@sprintf("Training data: %d eigenvalues and %d k-points per structure", Nε, Nk))
+         end
       end
       optim = GDOptimizer(Nε, Nk, conf, val_weights=val_weights)
       Nbatch = get_number_of_batches(get_nbatch(conf), ham_train.Nstrc, comm_active, rank=active_rank)

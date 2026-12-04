@@ -58,13 +58,15 @@ get_nhamster(conf::Config)::Int64 = conf("nhamster") == "default" ? 1 : conf("nh
 """
     seed=none
 
-The `seed` tag can be used to set a custom seed for RNG (plus the MPI rank). Without it, a random seed is drawn;
-in both cases the effective seed of rank 0 is returned and written to `hamster.out`.
+The `seed` tag can be used to set a custom base seed for the RNG. Without it, a random base seed is drawn on rank 0
+and broadcast to all ranks. Rank `r` seeds with `base + r`; the function returns the base seed, which is written to
+`hamster.out` (a run is reproduced with `seed = <base seed>`).
 """
-function set_seed!(conf::Config; rank=0)
-    seed = conf("seed") == "default" ? rand(UInt128) : conf("seed")
-    Random.seed!(seed + rank)
-    return seed + rank
+function set_seed!(conf::Config; rank=0, comm=nothing)
+    base = conf("seed") == "default" ? (rank == 0 ? rand(1:typemax(Int32)) : 0) : conf("seed")
+    isnothing(comm) || (base = MPI.bcast(base, 0, comm))
+    Random.seed!(base + rank)
+    return base
 end
 
 # ====================
@@ -79,4 +81,4 @@ end
 
 @configtag threads_per_kpoint String "auto" "threads per k-point in all loops over k-points (H(k), diagonalization, fit gradient, exact DOS): n threads per k-point and nthreads ÷ n k-points at a time, or auto (all threads per k-point for dense Hamiltonians with at least 1000 orbitals, otherwise the k-points in parallel)." getter=:custom value=(conf -> (n = get_threads_per_kpoint(conf); n == 0 ? "auto" : string(n))) category="device and parallelization"
 @configtag nhamster Int64 1 "number of Hamster processes for parallel tasks." getter=:custom category="device and parallelization"
-@configtag seed Int64 0 "seed of the random number generator (plus the MPI rank); without it, runs are not reproducible." getter=:custom value=(conf -> conf("seed") == "default" ? "none" : conf("seed")) default_doc="none" category="model"
+@configtag seed Int64 0 "base seed of the random number generator (rank r uses seed + r); without it, a random base seed is drawn on rank 0 and written to `hamster.out`, so the run can be reproduced with that seed." getter=:custom value=(conf -> conf("seed") == "default" ? "none" : conf("seed")) default_doc="none" category="model"

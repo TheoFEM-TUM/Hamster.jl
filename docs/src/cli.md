@@ -42,9 +42,9 @@ given several times with the same text (e.g., in every trial of a hyperparameter
 the end of `hamster.out` gives the number of warnings of the run. Only the warnings of the first MPI rank are written
 to `hamster.out`; most checks of the input run there.
 
-The header of `hamster.out` lists the start time, the hosts, the BLAS library in use, the Hamster and Julia versions
-with the git commit, and the effective RNG seed of the first rank (the `seed` tag plus the rank, or a drawn random
-seed when `seed = none`). During the run, the status lines that Hamster prints are also appended on the first rank:
+The header of `hamster.out` lists the start time, the hosts, the BLAS library in use, the Hamster and Julia versions,
+and the base RNG seed (the `seed` tag, or a random seed drawn on the first rank when `seed = none`; rank `r` seeds
+with `seed + r`, so the logged base seed reproduces the run). During the run, the status lines that Hamster prints are also appended on the first rank:
 one line per structure of a standard run, one line per training iteration and validation of a fit, with loss, time
 and ETA in a human-readable format, followed by a final summary with the final train and validation loss and the
 total time. The number of structures and k-points of the calculation and, for a fit, the eigenvalues and k-points of
