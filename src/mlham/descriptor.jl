@@ -8,7 +8,8 @@ ML `rcut`.
 function get_tb_descriptor(h, V, strc::Structure, basis, conf::Config; rcut=get_ml_rcut(conf), rcut_tol=get_rcut_tol(conf), apply_distortion=get_ml_apply_distortion(conf), 
     env_scale=get_ml_env_scale(conf), apply_distance_distortion=get_ml_apply_distance_distortion(conf), strc_scale=get_ml_strc_scale(conf),
     Z_scale=get_ml_Z_scale(conf), R_scale=get_ml_R_scale(conf), overlap_scale=get_ml_overlap_scale(conf),
-    apply_orthogonality = get_ml_apply_orthogonality(conf), rcut_pair_selection=get_rcut_pair_selection(conf))
+    apply_orthogonality = get_ml_apply_orthogonality(conf), rcut_pair_selection=get_rcut_pair_selection(conf),
+    apply_distortion_scaling=get_ml_apply_distortion_scaling(conf))
     if rcut_pair_selection == "frame" && get_ml_model(conf) && !apply_distortion
         error("rcut_pair_selection = frame requires apply_distortion = true in the ML block.")
     end
@@ -60,6 +61,10 @@ function get_tb_descriptor(h, V, strc::Structure, basis, conf::Config; rcut=get_
                 (Δr ≤ rcut_pair && fcut(Δr_dist, rcut_pair + rcut_tol) > 0) || continue
             end
             Δr_in = (apply_distance_distortion || apply_distortion) ? Δr_dist : Δr
+            # Scaling of main (apply_distortion_scaling): distances and angles with a distortion tag, the environment always
+            scale_strc = apply_distortion_scaling && (apply_distortion || apply_distance_distortion)
+            scale_strc && (Δr_in = Δr_in / rcut * strc_scale)
+            env_factor = apply_distortion_scaling ? env_scale : 1.0
 
             for iorb in 1:Norb_per_ion[iion], jorb in 1:Norb_per_ion[jion]
                 i = ij_map[(iion, iorb)]
@@ -75,6 +80,10 @@ function get_tb_descriptor(h, V, strc::Structure, basis, conf::Config; rcut=get_
 
                 Zs = orbswap ? reverse(Zs) : Zs
                 θs = angleswap ? reverse(θs) : θs
+                if scale_strc
+                    φ = φ / 2π * strc_scale
+                    θs = θs ./ 2π .* strc_scale
+                end
 
                 orb_i_type = basis.orbitals[iion][iorb].type
                 orb_j_type = basis.orbitals[jion][jorb].type
@@ -100,7 +109,7 @@ function get_tb_descriptor(h, V, strc::Structure, basis, conf::Config; rcut=get_
 
                 if !isorthogonal
                     ii, jj = orbswap ? (j, i) : (i, j)
-                    push!(is[R], i); push!(js[R], j); push!(vals[R], SVector{9, Float64}([Overlap_ID, Zs[1], Zs[2], Δr_in, φ, θs[1], θs[2], env[ii], env[jj]]))
+                    push!(is[R], i); push!(js[R], j); push!(vals[R], SVector{9, Float64}([Overlap_ID, Zs[1], Zs[2], Δr_in, φ, θs[1], θs[2], env[ii] * env_factor, env[jj] * env_factor]))
                 end
             end
         end
@@ -471,7 +480,10 @@ function calc_npoint_ncluster(descr_dict, Npoints, Ncluster, conf; alpha = get_m
     Ncluster_total = 0
     for n in eachindex(keys_list)
         key_tuple = keys_list[n]
-        if key_dims == [1, 2, 3]
+        # overlap type 0 (overlap_scale = 0): all orbital pairs in one key
+        if key_dims == [1, 2, 3] && key_tuple[1] == 0
+            label = "$(elements[key_tuple[2]].symbol)-$(elements[key_tuple[3]].symbol)-all orbitals"
+        elseif key_dims == [1, 2, 3]
             key_overlap, key_Z1, key_Z2 = key_tuple[1], key_tuple[2], key_tuple[3]
             N_overlap_ids = length(orbital_pairs)
             same_ion = key_overlap > N_overlap_ids

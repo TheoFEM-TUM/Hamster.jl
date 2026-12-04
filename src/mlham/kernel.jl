@@ -498,7 +498,8 @@ end
 The tags of the ML block that define an ML model, written to the header of its parameter file (`write_params`).
 """
 const ML_HEADER_TAGS = ["rcut", "sim_params", "env_scale", "Z_scale", "overlap_scale", "strc_scale", "R_scale",
-                        "apply_distortion", "apply_distance_distortion", "apply_orthogonality", "key_dims"]
+                        "apply_distortion", "apply_distance_distortion", "apply_distortion_scaling", "apply_orthogonality",
+                        "key_dims"]
 
 ml_setting(conf, key) = getfield(@__MODULE__, Symbol("get_ml_", key))(conf)
 
@@ -524,7 +525,9 @@ end
 """
     read_ml_header(filename) -> Dict{String, String}
 
-The settings in the header (`begin` ... `end`) of the ML parameter file `filename` (with or without `.dat`).
+The settings in the header (`begin` ... `end`) of the ML parameter file `filename` (with or without `.dat`). Headers
+with `overlap_scale` but without `apply_distortion_scaling` were written by ML_features_GPU, whose descriptor is not
+scaled: they get `apply_distortion_scaling = false` (main's headers have neither).
 """
 function read_ml_header(filename)
     endswith(filename, ".dat") || (filename *= ".dat")
@@ -538,6 +541,7 @@ function read_ml_header(filename)
         key, value = strip.(split(line, '=', limit=2))
         header[lowercase(key)] = value
     end
+    haskey(header, "overlap_scale") && !haskey(header, "apply_distortion_scaling") && (header["apply_distortion_scaling"] = "false")
     return header
 end
 

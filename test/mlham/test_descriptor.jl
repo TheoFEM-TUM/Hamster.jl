@@ -190,9 +190,10 @@ end
     rs = reduce(hcat, [ion.pos for ion in strc_0.ions]); types = [ion.type for ion in strc_0.ions]
     δ = zeros(3, length(types)); δ[:, 1] = [0.10, -0.05, 0.08]
     strc_d = Structure(strc_0.Rs, rs, δ, types, strc_0.lattice, conf)
-    function descriptor(strc; kwargs...)
+    # The positions are tested without the scaling of main (apply_distortion_scaling = false), the scaling below
+    function descriptor(strc; apply_distortion_scaling=false, kwargs...)
         basis = Basis(strc, conf); model = TBModel(strc, basis, conf)
-        return Hamster.get_tb_descriptor(model.hs, model.params, strc, basis, conf; kwargs...)
+        return Hamster.get_tb_descriptor(model.hs, model.params, strc, basis, conf; apply_distortion_scaling=apply_distortion_scaling, kwargs...)
     end
     same_pattern(A, B) = all(findnz(A[R])[1:2] == findnz(B[R])[1:2] for R in eachindex(A))
     # Descriptor entries: 1 overlap ID, 2-3 atomic numbers, 4 distance, 5 angle between the orbital axes, 6-7 angles of
@@ -221,4 +222,27 @@ end
     dist_d = descriptor(strc_d, apply_distance_distortion=true)
     @test all(dist_d[R0][i, j][4] ≈ r_actual for (i, j) in ij)
     @test all(dist_d[R0][i, j][5:7] == off[R0][i, j][5:7] for (i, j) in ij)
+
+    # Scaling of main (apply_distortion_scaling, default): with a distortion tag, distance / rcut · strc_scale and
+    # angles / 2π · strc_scale; the environment always with env_scale. Without the tags only the environment is scaled.
+    rcut = Hamster.get_ml_rcut(conf)
+    @test Hamster.get_ml_apply_distortion_scaling(conf)
+    entry_pairs(A, B) = [(x, y) for R in eachindex(A) for (x, y) in zip(nonzeros(A[R]), nonzeros(B[R]))]
+    for kw in ((apply_distortion=true,), (apply_distance_distortion=true,))
+        raw = descriptor(strc_d; kw...)
+        scaled = descriptor(strc_d; apply_distortion_scaling=true, strc_scale=0.5, env_scale=0.3, kw...)
+        @test same_pattern(raw, scaled)
+        @test all(y[1:3] == x[1:3] for (x, y) in entry_pairs(raw, scaled))
+        @test all(y[4] ≈ x[4] / rcut * 0.5 for (x, y) in entry_pairs(raw, scaled))
+        @test all(y[5:7] ≈ x[5:7] ./ 2π .* 0.5 for (x, y) in entry_pairs(raw, scaled))
+        @test all(y[8:9] ≈ x[8:9] .* 0.3 for (x, y) in entry_pairs(raw, scaled))
+    end
+    scaled_off = descriptor(strc_d; apply_distortion_scaling=true, strc_scale=0.5, env_scale=0.3)
+    @test all(y[1:7] == x[1:7] && y[8:9] ≈ x[8:9] .* 0.3 for (x, y) in entry_pairs(off_d, scaled_off))
+    # strc_scale and env_scale weight the clustering only without the scaling in the descriptor
+    c = deepcopy(conf)
+    set_value!(c, "strc_scale", "ML", 0.5); set_value!(c, "env_scale", "ML", 0.3); set_value!(c, "R_scale", "ML", 0.2)
+    @test Hamster.get_dim_weights(c) == [0.0, 1.0, 1.0, 0.2, 1.0, 1.0, 1.0, 1.0, 1.0]
+    set_value!(c, "apply_distortion_scaling", "ML", false)
+    @test Hamster.get_dim_weights(c) == [0.0, 1.0, 1.0, 0.2, 0.5, 0.5, 0.5, 0.3, 0.3]
 end

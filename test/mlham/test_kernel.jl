@@ -185,6 +185,15 @@ end
         Hamster.apply_ml_settings!(ids)
         @test Hamster.get_ml_overlap_scale(ids) == 1.0
         @test Hamster.read_ml_params(ids, filename=file * "_ids")[2] == [SVector{9}([3.0; fill(0.1, 8)])]
+        # Headers of ML_features_GPU (overlap_scale, no apply_distortion_scaling): fitted with the unscaled descriptor
+        write(file * "_gpu.dat", "begin unknown\n  rcut = 5.5\n  overlap_scale = 1.0\nend\n\n1.0 3.0 " * join(fill("0.1", 8), " ") * "\n")
+        @test Hamster.read_ml_header(file * "_gpu")["apply_distortion_scaling"] == "false"
+        gpu = get_empty_config()
+        set_value!(gpu, "init_params", "ML", file * "_gpu.dat")
+        Hamster.apply_ml_settings!(gpu)
+        @test !Hamster.get_ml_apply_distortion_scaling(gpu) && Hamster.get_ml_overlap_scale(gpu) == 1.0
+        @test !haskey(Hamster.read_ml_header(file * "_old"), "apply_distortion_scaling")   # main's header: default (true)
+        @test Hamster.read_ml_header(file * "_ids")["apply_distortion_scaling"] == "true"
         # ... and not with overlap_scale = 0 (a header without overlap_scale)
         write(file * "_ids_old.dat", "begin unknown\n  rcut = 5.5\nend\n\n1.0 3.0 " * join(fill("0.1", 8), " ") * "\n")
         @test_throws r"have overlap types .* but overlap_scale = 0" Hamster.read_ml_params(get_empty_config(), filename=file * "_ids_old")
