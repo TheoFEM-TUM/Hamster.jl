@@ -53,7 +53,7 @@ Pages = ["adam.jl", "data.jl", "gd_optimizer.jl", "loss.jl", "optimize.jl", "pro
 
 ```@autodocs
 Modules = [Hamster]
-Pages = ["commandline.jl", "eigenval.jl", "poscar.jl", "parse/utils.jl", "wannier90.jl", "xdatcar.jl"]
+Pages = ["commandline.jl", "eigenval.jl", "kpoints.jl", "poscar.jl", "parse/utils.jl", "wannier90.jl", "xdatcar.jl"]
 ```
 
 # Main
@@ -69,7 +69,7 @@ Pages = ["main.jl"]
 Modules = [Hamster]
 Pages = ["conf/read_config.jl", "conf/config.jl", "conf/tag_help.jl", "conf/defaults.jl", "strc_defaults.jl", "atom_defaults.jl",
          "basis_defaults.jl", "model_defaults.jl", "optim_defaults.jl", "supercell_defaults.jl", "ml_defaults.jl",
-         "soc_defaults.jl", "hyperopt_defaults.jl", "ewald_defaults.jl", "dos_defaults.jl"]
+         "soc_defaults.jl", "hyperopt_defaults.jl", "ewald_defaults.jl", "dos_defaults.jl", "unfold_defaults.jl"]
 ```
 
 ```@docs
@@ -104,4 +104,11 @@ Pages = ["out/unfold.jl"]
 ```@autodocs
 Modules = [Hamster]
 Pages = ["device/threads.jl", "device/device.jl", "device/kernels.jl", "device/linear_map.jl", "device/device_ham.jl"]
+```
+
+# Automatic band minimum
+
+```@autodocs
+Modules = [Hamster]
+Pages = ["auto_bandmin/POTCAR_subshells.jl", "auto_bandmin/get_bandmin.jl", "auto_bandmin/hamster_subshells.jl"]
 ```

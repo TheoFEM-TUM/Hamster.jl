@@ -27,16 +27,9 @@ makedocs(
             "calc/hyperopt.md",
             "calc/gpu.md",
             "calc/dos.md",
+            "calc/unfold.md",
             "calc/helper_functions.md"
         ],
-        "Hamiltonian Models" => [
-            "models/tb.md",
-            "models/soc.md",
-            "models/kernel.md",
-            "models/ewald.md"
-        ],
-        "GPU Support" => "calc/gpu.md",
-        "Band Unfolding" => "calc/unfold.md",
         "Hamiltonian Models" => [
             "models/tb.md",
             "models/soc.md",

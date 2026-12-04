@@ -38,6 +38,44 @@ and evaluation models use the data points of the training (or loaded) model, so 
 training data cover new structures, e.g. larger cells.
 
 
+## Descriptor and data points
+
+Every matrix element is described by a 9-dimensional descriptor
+
+```
+[overlap type, Z₁, Z₂, Δr, φ, θ₁, θ₂, env_i, env_j]
+```
+
+with the overlap type of the orbital pair, the atomic numbers, the distance, the angle between the orbital axes, the
+angles of the two orbitals to the bond and the environment of the two orbitals. The ML correction of a matrix element is
+``\sum_k c_k \exp(-|x - d_k|^2 / 2\sigma^2)`` over the data points ``d_k`` (``\sigma`` = `sim_params`).
+
+| Tag (`ML` block) | Default | Effect |
+|---|---|---|
+| `overlap_scale` | `0` | Factor of the overlap type. `0`: the overlap type is 0 for all matrix elements, so all orbital pairs share the data points (the 8-dimensional descriptor of earlier versions; their `ml_params.dat` files are read with a zero first column). `1`: separate data points for every orbital pair and for on-site and neighbor elements. |
+| `apply_distortion_scaling` | `true` | With `apply_distortion` or `apply_distance_distortion`: distance ``\Delta r / r_\mathrm{cut} \cdot`` `strc_scale`, angles ``/ 2\pi \cdot`` `strc_scale`; the environment always ``\cdot`` `env_scale`. `false`: distances in Å, angles in radians, environment unscaled; `strc_scale` and `env_scale` only weight the clustering of `sample_strat = split`. |
+| `sample_strat` | `cluster` | How the data points are drawn, see below. |
+
+The data points are drawn from the descriptors of the training structures:
+
+- `sample_strat = cluster`: k-means with `ncluster` clusters of the descriptors of every MPI rank, then `npoints / nranks`
+  points per rank, shared out over the clusters by size and spread (`alpha`) and drawn randomly or by farthest-point
+  sampling (`sampling`). The random numbers follow `seed`.
+- `sample_strat = split`: the descriptors are grouped by their key (`key_dims`), the clusters are shared out over the
+  keys by the variance and number of their descriptors (`alpha`, `nc_min`, `nc_max`, `n_ratio`), and the keys are
+  distributed over the ranks. Every key is clustered with the weights `overlap_scale`, `Z_scale`, `R_scale` (and
+  `strc_scale`, `env_scale` with `apply_distortion_scaling = false`) per dimension (`kernel_strat`, `sample_norm`), the
+  descriptors of a structure weighted with ``N_\mathrm{strc}^f`` (`weight_factor` = ``f``). The sampling is
+  deterministic (independent of `seed`); identical data points are merged, and their number weights the gradient of
+  their parameter.
+
+`key_dims` counts the dimensions of the 9-dimensional descriptor (1: overlap type, 2 and 3: atomic numbers); `key_dims`
+of the 8-dimensional descriptor of earlier versions shift by one, e.g. `1 2` becomes `2 3`.
+
+Fits of the `ML_features_GPU` branch used `overlap_scale = 1`, `apply_distortion_scaling = false` and, to be refitted
+the same way, need `sample_strat = split`. Their `ml_params.dat` files are read with the first two settings
+automatically (see [Parameter file](#Parameter-file)).
+
 ## Precomputed similarities (`sim_mat`)
 
 With `sim_mat = true` in the `ML` block (default), Hamster computes the similarities between the descriptor of every matrix
