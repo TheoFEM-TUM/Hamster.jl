@@ -377,6 +377,13 @@ end
     @test Hamster.decide_system("CsPbBr3_PC", "system") == "CsPbBr3"
     @test Hamster.decide_system("CsPbBr3", "one") == "one_system"
     @test Hamster.decide_system("CsPbBr3", "individual") == "individual"
+    # Other modes keep the system (a primitive-cell system is its own group)
+    @test Hamster.decide_system("CsPbBr3_PC", "none") == "CsPbBr3_PC"
+
+    # Positional constructor without the band-edge k-point flag (data weights by default, no auto_kpoint_weights)
+    l_pos = Loss(copy(wE), copy(wk), 6.0, 1.0, 1, 0.0, false, 1.0, "A", 0, 0.0, 1.0, false, false)
+    @test l_pos.data_weights && !l_pos.auto_kpoint_weights && l_pos.system == "A"
+    @test !Loss(copy(wE), copy(wk), 6.0, 1.0, 1, 0.0, false, 1.0, "A", 0, 0.0, 1.0, false, false, false).data_weights
 
     # Gradient with a frozen offset matches finite differences
     for n in (1, 2)

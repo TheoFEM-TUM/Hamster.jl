@@ -177,3 +177,12 @@ end
         @test Hamster.distance_dependence(ss.type, ss.orbconfig, R, [1, 1], by_l) ≈ exp(-α * R) * (1 + α * R + (α * R)^2 / 3) atol=1e-6
     end
 end
+
+@testset "Waiting for the combined rllm file" begin
+    mktempdir() do dir
+        file = joinpath(dir, "rllm.dat")
+        @test_throws r"Timed out waiting for" Hamster.wait_for_file(file, timeout=0.2, poll=0.05)
+        touch(file)
+        @test isnothing(Hamster.wait_for_file(file, timeout=0.2, poll=0.05))
+    end
+end

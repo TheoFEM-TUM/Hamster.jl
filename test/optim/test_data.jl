@@ -270,3 +270,21 @@ end
     @test_throws ArgumentError load(fill(NaN, nb))
     @test_throws ArgumentError load(vcat(ones(2), zeros(nb - 2)))
 end
+
+@testset "k-points of the structures in an HDF5 eigenvalue file" begin
+    mktempdir() do dir
+        file = joinpath(dir, "eig.h5")
+        ks = [0.0 0.5; 0.0 0.0; 0.0 0.5]
+        Es = reshape(collect(1.0:12.0), 3, 2, 2)
+        h5open(file, "w") do f
+            f["one/kpoints"] = reshape(ks, 3, 2, 1)           # one set of k-points for all structures
+            f["one/eigenvalues"] = Es
+            f["each/kpoints"] = cat(ks, 2 .* ks, dims=3)      # one set per structure
+            f["each/eigenvalues"] = Es
+        end
+        one = Hamster.read_eigenvalue_data_from_path(file, [1, 2], 1:3, 3, system="one")
+        @test all(d -> d.kp == ks, one) && one[2].Es == Es[:, :, 2]
+        each = Hamster.read_eigenvalue_data_from_path(file, [2], 2:3, 3, system="each")
+        @test only(each).kp == 2 .* ks && only(each).Es == Es[2:3, :, 2]
+    end
+end
