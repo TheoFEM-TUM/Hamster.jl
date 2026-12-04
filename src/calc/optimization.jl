@@ -112,7 +112,9 @@ function run_calculation(::Val{:optimization}, comm, conf::Config; rank=0, nrank
          weight_warning(dl, Nε, Nk, val_weights, conf)
       end
       data_weight_note(dl, conf, comm_active, rank=active_rank, write_output=write_output)
-      optim = per_structure_optimizer(dl, local_train_inds, local_val_inds, comm_active, conf, val_weights=val_weights)
+      # The weights of the config only if all training structures have the same number of bands and k-points (as main)
+      optim = per_structure_optimizer(dl, local_train_inds, local_val_inds, comm_active, conf, val_weights=val_weights,
+                                      weights=(Nε, Nk) ≠ (0, 0))
       Nbatch = get_number_of_batches(get_nbatch(conf), ham_train.Nstrc, comm_active, rank=active_rank)
       prof = HamsterProfiler(3, conf, Nbatch=Nbatch)
 
@@ -132,13 +134,13 @@ function run_calculation(::Val{:optimization}, comm, conf::Config; rank=0, nrank
 end
 
 """
-    per_structure_optimizer(dl, local_train_inds, local_val_inds, comm, conf=get_empty_config(); val_weights=get_val_weights(conf)) -> GDOptimizer
+    per_structure_optimizer(dl, local_train_inds, local_val_inds, comm, conf=get_empty_config(); val_weights=get_val_weights(conf), weights=true) -> GDOptimizer
 
 `GDOptimizer` with one loss per training and validation structure of the data loader `dl` (see `Losses`): the number of
 bands and k-points of the data, the valence band maximum (`N_VBM`) and the core bands (`N_core_min`) of the eigenvalue
 files of the training and validation data, the weight (`pc_weight`, `pc_weight_val`) and the system of every structure.
 """
-function per_structure_optimizer(dl, local_train_inds, local_val_inds, comm, conf=get_empty_config(); val_weights=get_val_weights(conf))
+function per_structure_optimizer(dl, local_train_inds, local_val_inds, comm, conf=get_empty_config(); val_weights=get_val_weights(conf), weights=true)
    per_structure(values, inds) = mapreduce(vcat, inds, init=Any[]) do (system, config_inds)
       fill(values isa AbstractDict ? values[system] : system, length(config_inds))
    end
@@ -154,7 +156,8 @@ function per_structure_optimizer(dl, local_train_inds, local_val_inds, comm, con
    systems_val = per_structure(nothing, local_val_inds)
 
    return GDOptimizer(Nε_train, Nk_train, Nε_val, Nk_val, N_VBM_train, N_VBM_val,
-                      N_core_train, N_core_val, N_weight_train, N_weight_val, systems_train, systems_val, conf, val_weights=val_weights)
+                      N_core_train, N_core_val, N_weight_train, N_weight_val, systems_train, systems_val, conf, val_weights=val_weights,
+                      weights=weights)
 end
 
 """
