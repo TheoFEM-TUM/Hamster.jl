@@ -361,7 +361,11 @@ end
             @eval Hamster.gpu_count() = 0
             @test num_gpus() == 0
         finally
-            foreach(Base.delete_method, methods(Hamster.gpu_count))
+            # Deleting a redefined method restores the one it replaced: delete until none is left
+            for _ in 1:10
+                isempty(methods(Hamster.gpu_count)) && break
+                Base.delete_method(first(methods(Hamster.gpu_count)))
+            end
         end
         @test isempty(methods(Hamster.gpu_count))
     end
