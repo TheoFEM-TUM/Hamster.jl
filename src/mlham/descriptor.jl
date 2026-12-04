@@ -390,6 +390,13 @@ function sample_structure_descriptors(descriptors; Ncluster=1, Npoints=1, alpha=
     return SVector{size(descriptors, 1), Float64}[SVector{size(descriptors, 1)}(descriptors[:, index]) for index in selected_indices]
 end
 
+"""
+    get_descriptor_weights(Np_per_strc, weight_factor=-1.0) -> Vector{Float64}
+
+Weights of the descriptors of all structures, in the order of `reshape_structure_descriptors`: every descriptor of a
+structure with ``N`` descriptors (`Np_per_strc`) gets ``N^f`` (`weight_factor` = ``f``), normalized to mean 1. With
+``f = -1`` every structure has the same total weight; with ``f = 0`` every descriptor has weight 1.
+"""
 function get_descriptor_weights(Np_per_strc, weight_factor = -1.0)
     f = weight_factor
 
