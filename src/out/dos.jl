@@ -294,7 +294,7 @@ end
 `Y = H X` for a Hermitian sparse matrix `H` and the vectors stored as the columns of `transpose(X)`, i.e., `X` is
 Nvec × Nε, so that the entries of all vectors for one orbital are contiguous. Since `H = Hᴴ`, column `j` of `H` gives
 the entries `j` of the products, so the columns are distributed over the threads without write conflicts, and `H` is
-read once for all vectors.
+read once for all vectors. The threads are distributed as in all loops over k-points (`threads_per_kpoint`).
 """
 function hermitian_mul!(Y, H::SparseMatrixCSC, X)
     rows, vals = rowvals(H), nonzeros(H)
@@ -653,23 +653,26 @@ function write_dos(file, key, result, settings)
 end
 
 """
-    run_dos(ham, strcs, bases, local_inds, comm, conf=get_empty_config(); rank=0, nranks=1, ks=get_kpoints_from_config(conf))
+    run_dos(ham, strcs, bases, local_inds, comm, conf=get_empty_config(); rank=0, nranks=1, ks=nothing)
 
 Post-processing step of a standard run: compute the DOS, PDOS, COHP and JDOS of every structure from its real-space Hamiltonian
-and write them to the file `filename` of the `DOS` block (default `dos.h5`), one group per structure.
+and write them to the file `filename` of the `DOS` block (default `dos.h5`), one group per structure. The k-points are
+those of `kpoints` for the system of each structure (`<system>/kpoints` in an HDF5 file with several systems), unless
+`ks` is given.
 """
-function run_dos(ham, strcs, bases, local_inds, comm, conf=get_empty_config(); rank=0, nranks=1, ks=get_kpoints_from_config(conf),
+function run_dos(ham, strcs, bases, local_inds, comm, conf=get_empty_config(); rank=0, nranks=1, ks=nothing,
                  verbosity=get_verbosity(conf))
     settings = DOSSettings(conf)
     filename = get_dos_filename(conf)
     soc = get_soc(conf)
     results = map(eachindex(strcs)) do index
         system, config_index = get_system_and_config_index(index, local_inds)
+        ks_strc = isnothing(ks) ? get_kpoints_from_config(conf, system=system) : ks
         orbitals, atoms = orbital_labels(strcs[index], bases[index], soc=soc)
         Hr = get_hr(ham, index)
         velocity = ("jdos" ∈ settings.quantities && settings.jdos_velocity ≠ "none") ?
             velocity_operator(Hr, get_bonds(strcs[index], bases[index], conf), settings.jdos_velocity) : nothing
-        time = @elapsed result = compute_dos(Hr, ham.Rs[index], orbitals, atoms, settings, ks=ks, soc=soc, velocity=velocity)
+        time = @elapsed result = compute_dos(Hr, ham.Rs[index], orbitals, atoms, settings, ks=ks_strc, soc=soc, velocity=velocity)
         if rank == 0 && verbosity > 1; println(" DOS of structure $config_index ($(result.method)): $(round(time, digits=2)) s"); end
         (system == "" ? "$config_index" : "$(system)_$config_index", result)
     end
