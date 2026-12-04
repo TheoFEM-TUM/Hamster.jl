@@ -290,8 +290,13 @@ end
         @test Hamster.backward(loss, y, ŷ) ≈ Hamster.backward(classic, y, ŷ)
         @test isnan(Hamster.forward_BG(loss, y, ŷ)) == (N_VBM == 0)
     end
-    # Weights of the config that do not fit a structure are replaced by ones
-    @test Hamster.Losses([Nε + 1], [Nk], [0], [0], [1], ["sys"], conf, weights=true)[1].wE == ones(Nε + 1)
+    # Weights of the config that do not fit the structures are an error (as main); without weights (the structures
+    # differ in size, see weight_warning) ones
+    @test_throws "wE has 6 entries, but the training data has 7 bands" Hamster.Losses([Nε + 1], [Nk], [0], [0], [1], ["sys"], conf, weights=true)
+    set_value!(conf, "wE_9", "Optimizer", 2.0)
+    @test_throws "wE_9: band indices out of range" Hamster.Losses([Nε], [Nk], [0], [0], [1], ["sys"], conf, weights=true)
+    @test Hamster.Losses([Nε + 1], [Nk], [0], [0], [1], ["sys"], conf, weights=false)[1].wE == ones(Nε + 1)
+    delete!(conf.blocks["Optimizer"], "wE_9")
     @test Hamster.Losses([Nε], [Nk], [0], [0], [1], ["sys"], conf, weights=false)[1].wE == ones(Nε)
 
     # With N_VBM and the automatic weights: band weights 1 up to some bands above the gap, 0.1 above and for the core
