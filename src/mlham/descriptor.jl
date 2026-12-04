@@ -167,59 +167,30 @@ function reshape_structure_descriptors(descriptors, counts, weight_factor)
     return Float32.(vcat(out, w'))
 end
 
-function build_submatrices(
-    X::AbstractMatrix,
-    conf;
-    Z_scale=get_ml_Z_scale(conf),
-    overlap_scale=get_ml_overlap_scale(conf),
-    key_dims =get_ml_key_dims(conf)
-)
+"""
+    build_submatrices(X, conf; key_dims=get_ml_key_dims(conf)) -> Dict{NTuple, Matrix}
+
+The columns of the descriptor matrix `X` (descriptors with their weights in the last row, see
+`reshape_structure_descriptors`) grouped by their key (the rounded entries `key_dims`; one key `(0,)` without keys),
+in the order of `X` within every key, such that the sampling does not depend on the number of threads.
+"""
+function build_submatrices(X::AbstractMatrix, conf; key_dims=get_ml_key_dims(conf))
     d, n = size(X)
     nkeys = max(length(key_dims), 1)
     KeyT = NTuple{nkeys,Int}
-    
-
-    keyfun = if isempty(key_dims)
-        p -> (0,)
-    else
-        p -> ntuple(j -> round(Int, p[key_dims[j]]), nkeys)
+    keyfun = isempty(key_dims) ? (p -> (0,)) : (p -> ntuple(j -> round(Int, p[key_dims[j]]), nkeys))
+    column_keys = Vector{KeyT}(undef, n)
+    tforeach(1:n) do i
+        column_keys[i] = keyfun(@view X[:, i])
     end
-    # Pass 1: count rows per (k1,k2)
-    nthreads_total = Threads.maxthreadid() 
-    local_counts = [Dict{KeyT,Int}() for _ in 1:nthreads_total]
-
-    Threads.@threads for i in 1:n
-        tid = Threads.threadid()
-        key = keyfun(X[:, i])
-        local_counts[tid][key] = get(local_counts[tid], key, 0) + 1
+    columns = Dict{KeyT,Vector{Int}}()
+    for i in 1:n
+        push!(get!(() -> Int[], columns, column_keys[i]), i)
     end
-
-    # Merge counts
-    counts = Dict{KeyT,Int}()
-
-    for lc in local_counts
-        for (key, c) in lc
-            counts[key] = get(counts, key, 0) + c
-        end
+    submatrices = Dict{KeyT,Matrix{eltype(X)}}(key => Matrix{eltype(X)}(undef, d, length(cols)) for (key, cols) in columns)
+    tforeach(collect(keys(columns))) do key
+        submatrices[key] .= @view X[:, columns[key]]
     end
-
-    # Preallocate submatrices
-    submatrices = Dict{KeyT,Matrix{eltype(X)}}()
-
-    for (key, c) in counts
-        submatrices[key] = Matrix{eltype(X)}(undef, d, c)
-    end
-
-    # Pass 2: fill matrices
-    cursors = Dict(key => Threads.Atomic{Int}(1) for key in keys(counts))
-
-    Threads.@threads for i in 1:n
-        key = keyfun(X[:, i])
-
-        col = Threads.atomic_add!(cursors[key], 1)
-        submatrices[key][:, col] = X[:, i]
-    end
-
     return submatrices
 end
 
@@ -374,8 +345,9 @@ function sample_structure_descriptors(descriptors; Ncluster=1, Npoints=1, alpha=
     indices = result.assignments
     centroids = result.centers
         
-    cluster_sizes = [count(x -> x == c, indices) for c in 1:Ncluster]
-    cluster_variances = [mean([normdiff(descriptors[:, i], centroids[:, c]) for i in findall(x -> x == c, indices)]) for c in 1:Ncluster]
+    members = cluster_members(indices, Ncluster)
+    cluster_sizes = length.(members)
+    cluster_variances = [mean([normdiff(descriptors[:, i], centroids[:, c]) for i in members[c]]) for c in 1:Ncluster]
 
     # Filter empty clusters
     nonzero_clusters = findall(s -> s ≠ 0, cluster_sizes)
@@ -402,7 +374,7 @@ function sample_structure_descriptors(descriptors; Ncluster=1, Npoints=1, alpha=
 
     selected_indices = Int64[]
     for c in eachindex(cluster_sizes)
-        cluster_indices = findall(x -> x == c, indices)
+        cluster_indices = members[c]
         num_to_take = min(points_per_cluster[c], length(cluster_indices))
         
         selected = Int64[]
@@ -559,169 +531,121 @@ function calc_npoint_ncluster(descr_dict, Npoints, Ncluster, conf; alpha = get_m
     return np_nc_dict
 end
 
+"""
+    compute_norm_params(X) -> (μ, σ)
+
+Mean `μ` and standard deviation `σ` of every row (descriptor dimension) of `X`, for `norm_apply`; dimensions without
+spread (e.g. the atomic numbers within a key) get `σ = 1`.
+"""
 function compute_norm_params(X::AbstractMatrix)
-    μ = mean(X, dims=2) |> vec
-    σ = std(X,  dims=2) |> vec
+    μ = vec(mean(X, dims=2))
+    σ = vec(std(X, dims=2))
+    σ[.!(σ .> 0)] .= 1.0
     return μ, σ
 end
 
-function norm_apply(X, μ, σ)
-    return (X .- μ) ./ σ
+"""
+    norm_apply(X, μ, σ)
+
+The descriptors `X` (columns) standardized with the mean `μ` and standard deviation `σ` of `compute_norm_params`.
+"""
+norm_apply(X, μ, σ) = (X .- μ) ./ σ
+
+"""
+    cluster_members(assignments, Ncluster) -> Vector{Vector{Int}}
+
+The indices of the points of every cluster `1:Ncluster` (in ascending order, as `findall(==(c), assignments)`).
+"""
+function cluster_members(assignments, Ncluster)
+    members = [Int[] for _ in 1:Ncluster]
+    for (i, c) in enumerate(assignments)
+        push!(members[c], i)
+    end
+    return members
 end
 
-function norm_invert(X_norm, μ, σ)
-    return X_norm .* σ .+ μ
-end
+const ML_SAMPLING_VALUES = ("random", "farthest", "r", "f")
 
 """
     sample_key_descriptors(descriptors_w; Ncluster=1, Npoints=1, alpha=0.5, ml_sampling="random", dim_weights=nothing,
-                           kernel_strat="Sampling", sample_norm=false)
+                           kernel_strat="Sampling", sample_norm=false, seed=1234)
 
 Data points of one descriptor key (`sample_strat = split`): k-means (`kernel_strat`) of the descriptors (columns of
-`descriptors_w`, their weights in the last row) with the dimension weights `dim_weights`, then `Npoints` points drawn from
-the clusters as in `sample_structure_descriptors`. Deterministic (seed 1234), the random numbers of the caller are
-unchanged.
+`descriptors_w`, their weights in the last row; non-finite descriptors are dropped), then `Npoints` points drawn from the
+clusters as in `sample_structure_descriptors` (at most the cluster size, without duplicates). The clustering uses the
+dimension weights `dim_weights` (as distance weights of `Sampling`, as factors of the descriptors for the other
+`kernel_strat`) and, with `sample_norm`, the standardized descriptors (`compute_norm_params`). With `Npoints` at least
+the number of descriptors, all are taken. Deterministic with the random seed `seed` (the `seed` tag, default 1234); the
+random numbers of the caller are unchanged.
 """
-function sample_key_descriptors(descriptors_w; Ncluster=1, Npoints=1, alpha=0.5, ml_sampling="random", dim_weights=nothing, kernel_strat = "Sampling", sample_norm = false)
-    #d × n
-    # Deterministic sampling (seed 1234) that leaves the random numbers of the caller unchanged (seed tag)
-    rng_state = copy(Random.default_rng())
-    Random.seed!(1234)
+function sample_key_descriptors(descriptors_w; Ncluster=1, Npoints=1, alpha=0.5, ml_sampling="random", dim_weights=nothing,
+                                kernel_strat="Sampling", sample_norm=false, seed=1234)
+    ml_sampling = lowercase(ml_sampling)
+    ml_sampling ∈ ML_SAMPLING_VALUES || error("Unknown ML sampling '$ml_sampling'. Valid options are random and farthest.")
+    kernel_strat ∈ ("Sampling", "Coreset", "Lloyd", "Elkan", "Hamerly") || error("Unknown kernel_strat: $kernel_strat")
     weights = descriptors_w[end, :]
     unique_descriptors = descriptors_w[1:end-1, :]
     valid = vec(all(isfinite, unique_descriptors; dims=1)) .& isfinite.(weights)
     unique_descriptors = unique_descriptors[:, valid]
     w_strc = weights[valid]
     Np = size(unique_descriptors, 2)
-    dw = dim_weights === nothing ? ones(9) : dim_weights
-    if sample_norm
-        μ, σ = compute_norm_params(unique_descriptors)
-        X_scaled = norm_apply(unique_descriptors, μ, σ)
-    end
-    if kernel_strat != "Sampling" && sample_norm != true
-        X_scaled = unique_descriptors .* dw
-    else 
-        X_scaled = unique_descriptors
-    end
-    nthreads = kernel_strat != "Sampling" ? Threads.nthreads() : 1
-    if Npoints < Np
-        #w_strc = descriptors_w[end, :]
-        result = Logging.with_logger(NullLogger()) do
-            if kernel_strat == "Sampling"
-                Clustering.kmeans(X_scaled, Ncluster; weights=w_strc, distance=WeightedSqEuclidean(dw.^2), maxiter=50, init=:kmpp)
-            elseif kernel_strat == "Coreset"
-                ParallelKMeans.kmeans(
-                    Coreset(),
-                    X_scaled,
-                    Ncluster;
-                    n_threads=nthreads,
-                    max_iters=50,
-                    verbose=false
-                )
-            elseif kernel_strat == "Lloyd"
-                ParallelKMeans.kmeans(
-                    Lloyd(),
-                    X_scaled,
-                    Ncluster;
-                    n_threads=nthreads,
-                    max_iters=50,
-                    verbose=false
-                )
-            elseif kernel_strat == "Elkan"
-                ParallelKMeans.kmeans(
-                    Elkan(),
-                    X_scaled,
-                    Ncluster;
-                    n_threads=nthreads,
-                    max_iters=50,
-                    verbose=false
-                )
-            elseif kernel_strat == "Hamerly"
-                ParallelKMeans.kmeans(
-                    Hamerly(),
-                    X_scaled,
-                    Ncluster;
-                    n_threads=nthreads,
-                    max_iters=50,
-                    verbose=false
-                )
-            else
-                error("Unknown kernel_strat: $kernel_strat")
-            end
-        end
-        indices = result.assignments
-        centroids = result.centers
-        cluster_sizes = zeros(Float64, Ncluster)
-        for i in eachindex(indices)
-            #cluster_sizes[indices[i]] += w_strc[i]
-            cluster_sizes[indices[i]] += 1
-        end
-        cluster_sizes = ceil.(cluster_sizes)
-        cluster_variances = [
-            let vals = [normdiff(X_scaled[:, i], centroids[:, c]) for i in findall(x -> x == c, indices)]
-                isempty(vals) ? 0.0 : mean(vals)
-            end
-            for c in 1:Ncluster
-        ]
-        nonzero_clusters = findall(s -> s != 0, cluster_sizes)
-        cluster_ids = nonzero_clusters
-        cluster_sizes = cluster_sizes[cluster_ids]
-        cluster_variances = cluster_variances[cluster_ids]
+    D = size(unique_descriptors, 1)
+    point(index) = SVector{D, Float64}(unique_descriptors[:, index])
+    Npoints >= Np && return [point(index) for index in 1:Np]
 
-        size_weights = cluster_sizes ./ sum(cluster_sizes)
-
-        total_variance = sum(cluster_variances)
-        spread_weights = total_variance > 0 ? cluster_variances ./ total_variance : fill(1.0 / length(cluster_variances), length(cluster_variances))
-
-        final_weights = alpha .* size_weights + (1 - alpha) .* spread_weights
-        final_weights ./= sum(final_weights)
-
-        points_per_cluster = round.(Int, final_weights .* Npoints)
-        points_per_cluster .= max.(1, points_per_cluster)
-        points_per_cluster .= min.(cluster_sizes, points_per_cluster)
-        diff = Npoints - sum(points_per_cluster)
-        if diff != 0
-            sorted_clusters = sortperm(final_weights, rev=true)
-            for i in 1:abs(diff)
-                idx = sorted_clusters[mod1(i, length(sorted_clusters))]
-                points_per_cluster[idx] += sign(diff)
-            end
-        end
-        selected_indices = Int64[]
-        for (i, cid) in enumerate(cluster_ids)
-            cluster_indices = findall(x -> x == cid, indices)
-            num_to_take = min(points_per_cluster[i], length(cluster_indices))
-            selected = Int64[]
-            if ml_sampling[1] == 'r'
-                selected = sample(cluster_indices, num_to_take, replace=false)
-            elseif ml_sampling[1] == 'f'
-                selected = farthest_point_sampling(X_scaled, cluster_indices, num_to_take)
-            end
-            append!(selected_indices, selected)
-        end
-        selected_indices = unique(selected_indices)
-    end
-    selected_indices = Npoints >= Np ? collect(1:Np) : selected_indices
-    copy!(Random.default_rng(), rng_state)
-    return SVector{size(unique_descriptors, 1), Float64}[SVector{size(unique_descriptors, 1)}(unique_descriptors[:, index]) for index in selected_indices]
-end
-
-function sample_structure_descriptors_random(descriptors; Npoints=1)
-    # Deterministic sampling (seed 1234) that leaves the random numbers of the caller unchanged (seed tag)
+    # The random numbers of the caller are restored at the end
     rng_state = copy(Random.default_rng())
-    Random.seed!(1234)
+    Random.seed!(seed)
+    dw = dim_weights === nothing ? ones(D) : dim_weights
+    X_scaled = sample_norm ? norm_apply(unique_descriptors, compute_norm_params(unique_descriptors)...) : unique_descriptors
+    # ParallelKMeans has no distance weights: the dimension weights scale the descriptors
+    kernel_strat != "Sampling" && (X_scaled = X_scaled .* dw)
+    nthreads = kernel_strat != "Sampling" ? Threads.nthreads() : 1
+    result = Logging.with_logger(NullLogger()) do
+        if kernel_strat == "Sampling"
+            Clustering.kmeans(X_scaled, Ncluster; weights=w_strc, distance=WeightedSqEuclidean(dw.^2), maxiter=50, init=:kmpp)
+        else
+            algorithm = Dict("Coreset" => Coreset(), "Lloyd" => Lloyd(), "Elkan" => Elkan(), "Hamerly" => Hamerly())[kernel_strat]
+            ParallelKMeans.kmeans(algorithm, X_scaled, Ncluster; n_threads=nthreads, max_iters=50, verbose=false)
+        end
+    end
+    indices = result.assignments
+    centroids = result.centers
+    members = cluster_members(indices, Ncluster)
+    cluster_sizes = Float64.(length.(members))
+    cluster_variances = [isempty(members[c]) ? 0.0 : mean([normdiff(X_scaled[:, i], centroids[:, c]) for i in members[c]])
+                         for c in 1:Ncluster]
+    cluster_ids = findall(s -> s != 0, cluster_sizes)
+    cluster_sizes = cluster_sizes[cluster_ids]
+    cluster_variances = cluster_variances[cluster_ids]
 
-    total_points = size(descriptors, 2)
-    Npoints = min(Npoints, total_points)
+    size_weights = cluster_sizes ./ sum(cluster_sizes)
+    total_variance = sum(cluster_variances)
+    spread_weights = total_variance > 0 ? cluster_variances ./ total_variance : fill(1.0 / length(cluster_variances), length(cluster_variances))
+    final_weights = alpha .* size_weights + (1 - alpha) .* spread_weights
+    final_weights ./= sum(final_weights)
 
-    selected_indices = sample(1:total_points, Npoints; replace=false)
-
+    points_per_cluster = round.(Int, final_weights .* Npoints)
+    points_per_cluster .= max.(1, points_per_cluster)
+    points_per_cluster .= min.(cluster_sizes, points_per_cluster)
+    diff = Npoints - sum(points_per_cluster)
+    if diff != 0
+        sorted_clusters = sortperm(final_weights, rev=true)
+        for i in 1:abs(diff)
+            idx = sorted_clusters[mod1(i, length(sorted_clusters))]
+            points_per_cluster[idx] += sign(diff)
+        end
+    end
+    selected_indices = Int64[]
+    for (i, cid) in enumerate(cluster_ids)
+        cluster_indices = members[cid]
+        num_to_take = min(points_per_cluster[i], length(cluster_indices))
+        selected = ml_sampling[1] == 'r' ? sample(cluster_indices, num_to_take, replace=false) :
+                                           farthest_point_sampling(X_scaled, cluster_indices, num_to_take)
+        append!(selected_indices, selected)
+    end
     copy!(Random.default_rng(), rng_state)
-
-    return SVector{size(descriptors, 1), Float64}[
-        SVector{size(descriptors, 1)}(descriptors[:, i]) 
-        for i in selected_indices
-    ]
+    return [point(index) for index in unique(selected_indices)]
 end
 
 """
@@ -743,21 +667,22 @@ function farthest_point_sampling(descriptors, cluster_indices, num_to_take)
     selected = Int[]
     if cluster_size > 0 && num_to_take > 0
         dists = fill(Inf, cluster_size)
-        push!(selected, rand(cluster_indices))
-
-        while length(selected) < num_to_take
-            last = selected[end]
-
-            # --- Parallel distance update ---
-            foreach(eachindex(cluster_indices)) do i
-                d = normdiff(descriptors[:, cluster_indices[i]], descriptors[:, last])
-                dists[i] = min(dists[i], d)
+        taken = falses(cluster_size)
+        first_point = rand(cluster_indices)
+        push!(selected, first_point)
+        taken[findfirst(==(first_point), cluster_indices)] = true
+        while length(selected) < min(num_to_take, cluster_size)
+            last_point = @view descriptors[:, selected[end]]
+            for i in eachindex(cluster_indices)
+                dists[i] = min(dists[i], normdiff(@view(descriptors[:, cluster_indices[i]]), last_point))
             end
-
-            # --- Serial selection of farthest unselected point ---
-            sorted_inds = sortperm(dists, rev=true)
-            next = findfirst(i -> cluster_indices[i] ∉ selected, sorted_inds)
-            push!(selected, cluster_indices[sorted_inds[next]])
+            # The farthest point not selected yet (the first of equally far points, as the stable sortperm of main)
+            next, next_dist = 0, -Inf
+            for i in eachindex(cluster_indices)
+                !taken[i] && dists[i] > next_dist && ((next, next_dist) = (i, dists[i]))
+            end
+            taken[next] = true
+            push!(selected, cluster_indices[next])
         end
     end
     return selected
