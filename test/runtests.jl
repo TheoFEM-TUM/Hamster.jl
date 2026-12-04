@@ -6,6 +6,9 @@ comm = MPI.COMM_WORLD
 rank = MPI.Comm_rank(comm)
 nranks = MPI.Comm_size(comm)
 
+# Dimension of the ML descriptor (tests of the ML part)
+const ND = Hamster.ML_DESCRIPTOR_DIM
+
 # Only errors of the code are printed (warnings and infos of the tested runs are noise); @test_logs still sees all
 # messages. Set HAMSTER_TEST_LOGS=1 to print them.
 get(ENV, "HAMSTER_TEST_LOGS", "0") == "1" || global_logger(ConsoleLogger(stderr, Logging.Error))

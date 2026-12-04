@@ -11,8 +11,8 @@
 end
 
 @testset "HamiltonianKernel smoke" begin
-    point = SVector{9, Float64}(zeros(9))
-    second_point = SVector{9, Float64}(1.0, zeros(8)...)
+    point = SVector{ND, Float64}(zeros(ND))
+    second_point = SVector{ND, Float64}(1.0, zeros(ND - 1)...)
     descriptor = sparse([1, 1], [1, 2], [point, second_point], 2, 2)
     conf = get_empty_config()
     @test !Hamster.get_ml_sim_mat(conf)  # similarities evaluated on the fly by default (as main)
@@ -49,7 +49,7 @@ end
 
     N = 10
     params = rand(10)
-    data_points = [SVector{9, Float64}(rand(9)) for i in 1:N]
+    data_points = [SVector{ND, Float64}(rand(ND)) for i in 1:N]
 
     kernel = HamiltonianKernel(params, data_points, 0.2, [], false)
     write_params(kernel, conf)
@@ -75,7 +75,7 @@ end
     @test std(params_4) > 0
     @test data_points_4 == data_points
 
-    data_points_dummy = [SVector{9, Float64}(rand(9)) for i in 1:N+1]
+    data_points_dummy = [SVector{ND, Float64}(rand(ND)) for i in 1:N+1]
     set_value!(conf, "init_params", "ML", "ml_params.dat")
     params_5, data_points_5 = Hamster.init_ml_params!(data_points_dummy, conf)
     @test params_5 == params
@@ -146,7 +146,7 @@ end
             set_value!(fitted, key, "ML", value)
         end
         # data points without overlap type (overlap_scale = 0, default)
-        kernel = HamiltonianKernel([1.0, 2.0], [SVector{9}([0.0; fill(0.1, 8)]), SVector{9}([0.0; fill(0.3, 8)])], 0.2, [], false)
+        kernel = HamiltonianKernel([1.0, 2.0], [SVector{ND}([0.0; fill(0.1, ND - 1)]), SVector{ND}([0.0; fill(0.3, ND - 1)])], 0.2, [], false)
         write_params(kernel, fitted, filename=file)
         header = Hamster.read_ml_header(file)
         @test Set(keys(header)) == Set(vcat(lowercase.(Hamster.ML_HEADER_TAGS), "rcut_pair_selection"))   # + Options tag of the pair set
@@ -169,7 +169,7 @@ end
 
         # Files with the header of earlier versions keep the defaults for the missing settings
         write(file * "_old.dat", "begin unknown\n  rcut = 5.5\n  sim_params = 0.2\n  env_scale = 1.0\n" *
-                                 "  apply_distortion = false\n  apply_orthogonality = false\nend\n\n1.0 0.0 " * join(fill("0.1", 8), " ") * "\n")
+                                 "  apply_distortion = false\n  apply_orthogonality = false\nend\n\n1.0 0.0 " * join(fill("0.1", ND - 1), " ") * "\n")
         old = get_empty_config()
         set_value!(old, "init_params", "ML", file * "_old.dat")
         Hamster.apply_ml_settings!(old)
@@ -179,15 +179,15 @@ end
         # overlap_scale is stored in the header: data points with overlap types are read with the overlap_scale of the fit
         with_ids = get_empty_config()
         set_value!(with_ids, "overlap_scale", "ML", 1.0)
-        write_params(HamiltonianKernel([1.0], [SVector{9}([3.0; fill(0.1, 8)])], 0.1, [], false), with_ids, filename=file * "_ids")
+        write_params(HamiltonianKernel([1.0], [SVector{ND}([3.0; fill(0.1, ND - 1)])], 0.1, [], false), with_ids, filename=file * "_ids")
         @test Hamster.read_ml_header(file * "_ids.dat")["overlap_scale"] == "1.0"
         ids = get_empty_config()
         set_value!(ids, "init_params", "ML", file * "_ids.dat")
         Hamster.apply_ml_settings!(ids)
         @test Hamster.get_ml_overlap_scale(ids) == 1.0
-        @test Hamster.read_ml_params(ids, filename=file * "_ids")[2] == [SVector{9}([3.0; fill(0.1, 8)])]
+        @test Hamster.read_ml_params(ids, filename=file * "_ids")[2] == [SVector{ND}([3.0; fill(0.1, ND - 1)])]
         # Headers of ML_features_GPU (overlap_scale, no apply_distortion_scaling): fitted with the unscaled descriptor
-        write(file * "_gpu.dat", "begin unknown\n  rcut = 5.5\n  overlap_scale = 1.0\nend\n\n1.0 3.0 " * join(fill("0.1", 8), " ") * "\n")
+        write(file * "_gpu.dat", "begin unknown\n  rcut = 5.5\n  overlap_scale = 1.0\nend\n\n1.0 3.0 " * join(fill("0.1", ND - 1), " ") * "\n")
         @test Hamster.read_ml_header(file * "_gpu")["apply_distortion_scaling"] == "false"
         gpu = get_empty_config()
         set_value!(gpu, "init_params", "ML", file * "_gpu.dat")
@@ -198,12 +198,12 @@ end
         @test !haskey(Hamster.read_ml_header(file * "_old"), "apply_distortion_scaling")   # main's header: default (true)
         @test Hamster.read_ml_header(file * "_ids")["apply_distortion_scaling"] == "true"
         # ... and not with overlap_scale = 0 (a header without overlap_scale)
-        write(file * "_ids_old.dat", "begin unknown\nend\n\n1.0 3.0 " * join(fill("0.1", 8), " ") * "\n")
+        write(file * "_ids_old.dat", "begin unknown\nend\n\n1.0 3.0 " * join(fill("0.1", ND - 1), " ") * "\n")
         @test_throws r"have overlap types .* but overlap_scale = 0" Hamster.read_ml_params(get_empty_config(), filename=file * "_ids_old")
 
         # Data points of the 8-dimensional descriptor (without the overlap type): overlap type 0 with overlap_scale = 0
         write(file * "_8d.dat", "begin unknown\nend\n\n1.5 " * join(fill("0.2", 8), " ") * "\n")
-        @test Hamster.read_ml_params(get_empty_config(), filename=file * "_8d") == ([1.5], [SVector{9}([0.0; fill(0.2, 8)])])
+        @test Hamster.read_ml_params(get_empty_config(), filename=file * "_8d") == ([1.5], [SVector{ND}([0.0; fill(0.2, ND - 1)])])
         @test_throws r"files without the overlap type need overlap_scale = 0" Hamster.read_ml_params(ids, filename=file * "_8d")
         write(file * "_7d.dat", "begin unknown\nend\n\n1.5 " * join(fill("0.2", 7), " ") * "\n")
         @test_throws r"another version of the descriptor" Hamster.read_ml_params(get_empty_config(), filename=file * "_7d")
@@ -256,7 +256,7 @@ end
 
 @testset "Data points without parameters in a directory" begin
     mktempdir() do dir
-        points = [SVector{9}([0.0; fill(0.1, 8)]), SVector{9}([0.0; fill(0.3, 8)])]
+        points = [SVector{ND}([0.0; fill(0.1, ND - 1)]), SVector{ND}([0.0; fill(0.3, ND - 1)])]
         @suppress Hamster.write_datapoints(points, dir, filename="points")
         params, read_points = Hamster.read_ml_params(dir, filename="points")
         @test params == zeros(2) && read_points == points
@@ -278,7 +278,7 @@ end
             basis = Basis(strc, conf)
             model = TBModel([strc], [basis], comm, conf)
             # The old model: three data points in old_ml.dat, put in front of the new ones
-            old_points = [SVector{9}([0.0; Float64(k); fill(0.1k, 7)]) for k in 1:3]
+            old_points = [SVector{ND}([0.0; Float64(k); fill(0.1k, ND - 2)]) for k in 1:3]
             write_params(HamiltonianKernel([1.0, 2.0, 3.0], old_points, 0.2, [], false), conf, filename="old_ml")
             set_value!(conf, "mode", "ML", "expand")
             set_value!(conf, "filename", "ML", "old_ml")
