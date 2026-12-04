@@ -38,10 +38,6 @@ function HamiltonianKernelPrecalced(kernel::HamiltonianKernel, rank, systems, co
     if rank == 0 && verbosity > 1; println("    Rank 0 : Starting calculation of similarity matrix..."); end
     time = @elapsed begin
         kp, params = get_sorted_Kernelpoints(kernel.data_points, weights, kernel.params, conf)
-        if get_verbosity(conf) >= 2
-            #ok = check_consistency(kp.datapoints, params; key_ranges=kp.key_ranges)
-            #ok2 = verify_kernelpoints(kp, conf)
-        end
         precalced = HamiltonianKernelPrecalced(params, kp, kernel.sim_params, kernel.structure_descriptors, kernel.update, tol;
                                                conf=conf, rank=rank, systems=systems, simmat_prefix=simmat_prefix)
     end
