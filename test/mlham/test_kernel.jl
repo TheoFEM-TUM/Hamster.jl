@@ -243,6 +243,18 @@ end
             set_value!(conf, "seed", 3)
             points(conf) = (@suppress Logging.with_logger(() -> HamiltonianKernel([strc], [basis], model, comm, conf), NullLogger())).data_points
             @test sort(points(conf)) == sort(points(conf))
+            # k-means of ParallelKMeans (kernel_strat ≠ Sampling): the keys of a rank one after the other; verbosity 2
+            # prints the sampling time and the numbers of data points
+            set_value!(conf, "kernel_strat", "ML", "Hamerly")
+            set_value!(conf, "verbosity", 2)
+            hamerly = Ref{Any}()
+            out = @capture_out hamerly[] = Logging.with_logger(() -> HamiltonianKernel([strc], [basis], model, comm, conf), NullLogger())
+            descriptors = reduce(vcat, [collect(nonzeros(D)) for D in Hamster.get_tb_descriptor(model.hs[1], model.params, strc, basis, conf)])
+            @test !isempty(hamerly[].data_points) && allunique(hamerly[].data_points)
+            @test all(x -> any(y -> isapprox(x, y, atol=1e-5), descriptors), hamerly[].data_points)
+            @test occursin("Sampling data points using split strategy finished", out) && occursin("Npoints_local sampled:", out)
+            set_value!(conf, "kernel_strat", "ML", "Sampling")
+            set_value!(conf, "verbosity", 0)
             # only_sample: the data points are written, then the run stops on all ranks
             set_value!(conf, "only_sample", true)
             @test_throws r"only_sample = true" @suppress HamiltonianKernel([strc], [basis], model, comm, conf)
