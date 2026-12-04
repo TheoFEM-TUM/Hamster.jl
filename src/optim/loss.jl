@@ -17,15 +17,18 @@ is calculated based on a given norm, with optional weights applied to the errors
 - `pc_weight::Float64`: Weight of the structure in the total loss (primitive-cell systems, see `pc_weight`).
 - `system::String`: Group of structures that share the offset (see `offset_mode`); `"individual"`: every evaluation
   subtracts the offset of the structure.
-- `N_VBM::Int64`: Index of the valence band maximum among the fitted bands. With `0 < N_VBM < Nε`, the band edges get
-  extra weights (`gap_weight` and the k-point weights of the band edges); otherwise (e.g. eigenvalue data without
-  `N_VBM`), the loss only uses the band and k-point weights, as in a single-loss fit.
+- `N_VBM::Int64`: Index of the valence band maximum among the fitted bands. With `0 < N_VBM < Nε`, the band edges can
+  get extra weights (`gap_weight`, `auto_kpoint_weights`); otherwise (e.g. eigenvalue data without `N_VBM`), the loss
+  only uses the band and k-point weights, as in a single-loss fit.
 - `min_delta::Float64`: Added to the absolute errors before the relative error weights (`ls_weight`).
 - `gap_weight::Float64`: Extra weight of the two band-gap eigenvalues.
 - `weighted_offset::Bool`: Whether the offset is averaged with the band and k-point weights.
-- `ls_weight::Bool`: Whether every error is weighted by its size relative to the mean error of its band.
+- `ls_weight::Bool`: Whether the gradient of every error is weighted by its size relative to the mean error of its band
+  (see `error_weights`; the reported loss is not reweighted).
 - `data_weights::Bool`: Whether the weights of the data (`weights` dataset of an HDF5 eigenvalue file, see `EigData`)
   multiply the errors.
+- `auto_kpoint_weights::Bool`: Whether the k-points of the band edges get weight 5 and the others 1 instead of `wk`
+  (`auto_kpoint_weights` tag, needs `N_VBM`).
 """
 mutable struct Loss
     wE :: Vector{Float64}
@@ -43,10 +46,11 @@ mutable struct Loss
     weighted_offset :: Bool
     ls_weight :: Bool
     data_weights :: Bool
+    auto_kpoint_weights :: Bool
 end
 
-Loss(wE, wk, N, wStr, n, offset, offset_flag, pc_weight, system, N_VBM, min_delta, gap_weight, weighted_offset, ls_weight) =
-    Loss(wE, wk, N, wStr, n, offset, offset_flag, pc_weight, system, N_VBM, min_delta, gap_weight, weighted_offset, ls_weight, true)
+Loss(wE, wk, N, wStr, n, offset, offset_flag, pc_weight, system, N_VBM, min_delta, gap_weight, weighted_offset, ls_weight, data_weights=true) =
+    Loss(wE, wk, N, wStr, n, offset, offset_flag, pc_weight, system, N_VBM, min_delta, gap_weight, weighted_offset, ls_weight, data_weights, false)
 
 """
     Loss(wE::Vector{Float64}, wk::Vector{Float64}, n::Int64)
@@ -56,10 +60,12 @@ Loss with the band weights `wE` and k-point weights `wk` (normalized by `Σ wE �
 (`Loss(n)`), without offsets, band-edge weights and relative error weights.
 """
 Loss(wE::Vector{Float64}, wk::Vector{Float64}, n::Int64, offset::Float64, offset_flag::Bool, pc_weight::Float64, system::String,
-     N_VBM::Int64, min_delta::Float64, gap_weight::Float64; weighted_offset::Bool=true, ls_weight::Bool=true) =
-    Loss(wE, wk, sum(wE)*sum(wk), 1., n, offset, offset_flag, pc_weight, system, N_VBM, min_delta, gap_weight, weighted_offset, ls_weight, true)
-Loss(wE::Vector{Float64}, wk::Vector{Float64}, n::Int64) = Loss(wE, wk, sum(wE)*sum(wk), 1., n, 0., false, 1., "default_system", 0, 0., 1., true, false, true)
-Loss(n::Int64) = Loss(Float64[], Float64[], 0, 1., n, 0., false, 1., "default_system", 0, 0., 1., true, false, true)
+     N_VBM::Int64, min_delta::Float64, gap_weight::Float64; weighted_offset::Bool=true, ls_weight::Bool=true,
+     auto_kpoint_weights::Bool=false) =
+    Loss(wE, wk, sum(wE)*sum(wk), 1., n, offset, offset_flag, pc_weight, system, N_VBM, min_delta, gap_weight, weighted_offset, ls_weight, true,
+         auto_kpoint_weights)
+Loss(wE::Vector{Float64}, wk::Vector{Float64}, n::Int64) = Loss(wE, wk, sum(wE)*sum(wk), 1., n, 0., false, 1., "default_system", 0, 0., 1., true, false, true, false)
+Loss(n::Int64) = Loss(Float64[], Float64[], 0, 1., n, 0., false, 1., "default_system", 0, 0., 1., true, false, true, false)
 
 """
     without_data_weights(l::Loss) -> Loss
@@ -208,18 +214,17 @@ end
 """
     loss_weights!(l::Loss, Δy, ŷ; min_delta=l.min_delta, gap_weight=l.gap_weight)
 
-Weights of the errors `Δy` of the reference eigenvalues `ŷ`: the relative error weights (`error_weights`) and, with band
-edges (`has_band_edges`), `gap_weight` for the eigenvalues of the valence band maximum and the conduction band minimum.
-With automatic k-point weights (`Σ wk > Nk`), the k-points of the band edges get weight 5 and the others 1 (`l.wk` and
-`l.N` are updated).
+Weights of the errors `Δy` of the reference eigenvalues `ŷ`: the relative error weights (`error_weights`, only with
+`ls_weight = true` and `error_weighting`) and, with band edges (`has_band_edges`), `gap_weight` for the eigenvalues of
+the valence band maximum and the conduction band minimum. With `l.auto_kpoint_weights`, the k-points of the band edges
+get weight 5 and the others 1 (`l.wk` and `l.N` are updated).
 """
-function loss_weights!(l::Loss, Δy, ŷ; min_delta=l.min_delta, gap_weight=l.gap_weight)
-    y_mod = abs.(Δy) .+ min_delta
-    w = error_weights(l, y_mod)
+function loss_weights!(l::Loss, Δy, ŷ; min_delta=l.min_delta, gap_weight=l.gap_weight, error_weighting=true)
+    w = error_weighting ? error_weights(l, abs.(Δy) .+ min_delta) : ones(size(Δy))
     if has_band_edges(l, ŷ)
         k_VBM = argmax(ŷ[l.N_VBM, :])
         k_CBM = argmin(ŷ[l.N_VBM+1, :])
-        if sum(l.wk) > length(l.wk)
+        if l.auto_kpoint_weights
             wk2 = ones(length(l.wk))
             wk2[k_VBM] = 5
             wk2[k_CBM] = 5
@@ -233,23 +238,25 @@ function loss_weights!(l::Loss, Δy, ŷ; min_delta=l.min_delta, gap_weight=l.gap
 end
 
 """
-    forward(l::Loss, y, ŷ; offset=l.offset, offset_flag=l.offset_flag, min_delta=l.min_delta, gap_weight=l.gap_weight, data_w=nothing)
+    forward(l::Loss, y, ŷ; offset=l.offset, offset_flag=l.offset_flag, min_delta=l.min_delta, gap_weight=l.gap_weight, data_w=nothing, error_weighting=true)
 
 Compute the loss of the eigenvalues `y` (bands × k-points) with respect to the reference eigenvalues `ŷ`. The errors are
-shifted by the energy offset (`shifted_errors`) and weighted with the band and k-point weights, the error weights
-(`loss_weights!`) and the weights of the data `data_w` (if given).
+shifted by the energy offset (`shifted_errors`) and weighted with the band and k-point weights, the weights of
+`loss_weights!` and the weights of the data `data_w` (if given). With `error_weighting = false`, the relative error
+weights of `ls_weight` are left out: this is the loss that a fit reports, while the gradient (`backward`) uses them.
 
 # Returns
 -`L::Float64`: The loss between `y` and `ŷ`.
 """
-function forward(l::Loss, y, ŷ; offset = l.offset, offset_flag = l.offset_flag, min_delta = l.min_delta, gap_weight = l.gap_weight, data_w = nothing)
+function forward(l::Loss, y, ŷ; offset = l.offset, offset_flag = l.offset_flag, min_delta = l.min_delta, gap_weight = l.gap_weight, data_w = nothing,
+                 error_weighting = true)
     Δy = shifted_errors(l, y, ŷ, offset=offset, offset_flag=offset_flag)
     L = @. abs(Δy)^l.n
     if isempty(l.wE) && isempty(l.wk)
         isnothing(data_w) && return mean(L)
         return sum(L .* data_w) / length(L)
     end
-    w = loss_weights!(l, Δy, ŷ, min_delta=min_delta, gap_weight=gap_weight)
+    w = loss_weights!(l, Δy, ŷ, min_delta=min_delta, gap_weight=gap_weight, error_weighting=error_weighting)
     isnothing(data_w) || (w .*= data_w)
     return 1/l.N * 1/l.wStr * (l.wE' * (L .* w) * l.wk)
 end
@@ -395,22 +402,29 @@ Compute the gradient of the regularization penalty with respect to the input (pa
 backward(R::Regularization, x) = R.λ .* map(y -> abs(y) > R.b ? sign(y) * R.n * (abs(y)-R.b)^(R.n-1) : 0., x)
 
 """
-    Losses(Nε_all, Nk_all, N_eig_avg, N_VBM_all, N_core_all, N_weight_all, systems, conf=get_empty_config(); weights=false, data_weights=true, kwargs...) -> Vector{Loss}
+    Losses(Nε_all, Nk_all, N_VBM_all, N_core_all, N_weight_all, systems, conf=get_empty_config(); weights=false, data_weights=true, kwargs...) -> Vector{Loss}
 
 One `Loss` per structure with `Nε_all[i]` bands and `Nk_all[i]` k-points.
 
-- With the valence band maximum `N_VBM_all[i]` of the eigenvalue data (`0 < N_VBM < Nε`): automatic band weights
-  (`auto_band_weights`: 1 up to a few bands above the gap, 0.1 above) and k-point weights (`auto_kpoint_weights`), extra
-  weights of the band edges (`band_edge_weight`, `gap_weight`); without the automatic weights, the weights `wE` and `wk`.
-- Without `N_VBM` (0, e.g. eigenvalue data without `N_VBM`): the weights `wE` and `wk` of the `Optimizer` block (if they
-  fit the structure, else ones) and no band-edge weights, as in a single-loss fit.
+By default, every loss is the band and k-point weighted mean of |Δε|ⁿ with the weights `wE` and `wk` of the
+`Optimizer` block (if they fit the structure, else ones), as in a single-loss fit. With the valence band maximum
+`N_VBM_all[i]` of the eigenvalue data (`0 < N_VBM < Nε`), the options of the per-structure losses apply:
 
-The `N_core_all[i]` lowest bands (core bands) get weight 0.1. `N_weight_all[i]` is the weight of the structure
-(`pc_weight` for primitive-cell systems), `systems[i]` its system, which sets the group of the energy offset
-(`offset_mode`). `weights` sets whether `wE` and `wk` are used (else ones), `data_weights` whether the weights of the
-data are used (see `without_data_weights`).
+- `auto_band_weights`: band weights from the band edges instead of `wE` (1 up to a few bands above the gap, 0.1 above
+  and for the `N_core_all[i]` lowest bands, the core bands);
+- `band_edge_weight`: factor of the weights of the valence band maximum and conduction band minimum bands;
+- `auto_kpoint_weights`: k-point weight 5 for the k-points of the band edges, 1 for the others (see `loss_weights!`);
+- `gap_weight`: factor of the weights of the two band-gap eigenvalues.
+
+`N_weight_all[i]` is the weight of the structure (`pc_weight` for primitive-cell systems; 1 for all structures with
+`pc_only`), `systems[i]` its system, which sets the group of the energy offset (`offset_mode`). `weights` sets whether
+`wE` and `wk` are used (else ones), `data_weights` whether the weights of the data are used (see `without_data_weights`).
 """
-function Losses(Nε_all, Nk_all, N_eig_avg, N_VBM_all, N_core_all, N_weight_all, systems, conf=get_empty_config(); weights = false, data_weights = true, loss=get_loss(conf), offset_flag = get_offset(conf), offset_mode = get_offset_mode(conf), min_delta = get_min_delta(conf), gap_weight = get_gap_weight(conf), pc_weight_conf = get_pc_weight(conf), weighted_offset = get_weighted_offset(conf), ls_weight = get_ls_weight(conf), auto_band_weights = get_auto_band_weights(conf), auto_kpoint_weights = get_auto_kpoint_weights(conf))
+function Losses(Nε_all, Nk_all, N_VBM_all, N_core_all, N_weight_all, systems, conf=get_empty_config(); weights = false, data_weights = true,
+                loss=get_loss(conf), offset_flag = get_offset(conf), offset_mode = get_offset_mode(conf), min_delta = get_min_delta(conf),
+                gap_weight = get_gap_weight(conf), pc_only = get_pc_only(conf), weighted_offset = get_weighted_offset(conf),
+                ls_weight = get_ls_weight(conf), auto_band_weights = get_auto_band_weights(conf),
+                auto_kpoint_weights = get_auto_kpoint_weights(conf))
     N_strc = length(Nk_all)
     haskey(loss_to_n, uppercase(loss)) || error("Unknown loss '$loss'. Valid options are MAE and MSE.")
     n = loss_to_n[uppercase(loss)]
@@ -418,28 +432,23 @@ function Losses(Nε_all, Nk_all, N_eig_avg, N_VBM_all, N_core_all, N_weight_all,
     for i in 1:N_strc
         Nε = Nε_all[i]
         Nk = Nk_all[i]
-        pc_weight = pc_weight_conf > 100000 ? 1 : N_weight_all[i]
+        pc_weight = pc_only ? 1.0 : Float64(N_weight_all[i])
         system = decide_system(systems[i], offset_mode)
         N_VBM = N_VBM_all[i]
-        N_core = N_core_all[i]
-        wStr = 1
-        wE_conf, wk_conf = weights ? config_weights_or_ones(conf, Nε, Nk) : (ones(Nε), ones(Nk))
-        if 0 < N_VBM < Nε
+        wE, wk = weights ? config_weights_or_ones(conf, Nε, Nk) : (ones(Nε), ones(Nk))
+        band_edges = 0 < N_VBM < Nε
+        if band_edges && auto_band_weights
             gap_width = ceil(Int, N_VBM/5)
-            wE = ones(Nε) * 0.1
-            wE[1: min(N_VBM + 1 + gap_width, Nε)] .= 1
-            wE = auto_band_weights ? wE : wE_conf
-            wE[N_VBM:N_VBM+1] .= get_band_edge_weight(conf, wE)    # valence band maximum and conduction band minimum
-            wk = auto_kpoint_weights ? 2 * ones(Nk) : wk_conf
-        else
-            # Band edges unknown: weights of the config only
-            wE, wk = wE_conf, wk_conf
+            wE = fill(0.1, Nε)
+            wE[1:min(N_VBM + 1 + gap_width, Nε)] .= 1
+            N_core_all[i] > 0 && (wE[1:min(N_core_all[i], Nε)] .= 0.1)
         end
-        if N_core > 0
-            wE[1:min(N_core, Nε)] .= 0.1
+        if band_edges
+            wE[N_VBM:N_VBM+1] .*= get_band_edge_weight(conf, wE)    # valence band maximum and conduction band minimum
+            auto_kpoint_weights && (wk = ones(Nk))
         end
-        Loss_vec[i] = Loss(wE, wk, sum(wE)*sum(wk), wStr, n, 0., offset_flag, pc_weight, system, N_VBM, min_delta, gap_weight,
-                           weighted_offset, ls_weight, data_weights)
+        Loss_vec[i] = Loss(wE, wk, sum(wE)*sum(wk), 1., n, 0., offset_flag, pc_weight, system, N_VBM, min_delta, gap_weight,
+                           weighted_offset, ls_weight, data_weights, band_edges && auto_kpoint_weights)
     end
     return Loss_vec
 end
@@ -452,7 +461,7 @@ system `<name>_PC` belongs to `<name>`), one group for all (`one`), or every str
 """
 function decide_system(system, offset_mode)
     if startswith(offset_mode, "s")
-        result = endswith(system, "_PC") ? system[1:end-3] : system
+        result = is_pc_system(system) ? system[1:end-3] : system
     elseif startswith(offset_mode, "o")
         result = "one_system"
     elseif startswith(offset_mode, "i")

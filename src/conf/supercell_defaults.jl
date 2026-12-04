@@ -133,13 +133,15 @@ get_filter_config_inds(conf::Config)::Bool = get(conf, "filter_config_inds", "Su
     pc_weight=0
 
 The `pc_weight` tag sets the weight of the primitive-cell systems (HDF5 groups `<system>_PC` in universal mode) relative to
-one configuration of a supercell system, times `Nconf`. `0` leaves the primitive-cell systems out; above `100000 / Nconf`,
-only the primitive cells are fitted.
+one configuration of a supercell system, times `Nconf`. `0` leaves the primitive-cell systems out. To fit only the
+primitive cells, use `pc_only` (`pc_only_val` for the validation set).
 """
 get_pc_weight(conf::Config)::Float64 = conf("pc_weight", "Supercell") == "default" ? 0 : conf("pc_weight", "Supercell") * get_Nconf(conf)
 get_pc_weight_val(conf::Config)::Float64 = conf("pc_weight_val", "Supercell") == "default" ? 0 : conf("pc_weight_val", "Supercell") * get_Nconf(conf)
-@configtag pc_weight Float64 0. "weight of the primitive-cell systems (groups <system>_PC of the universal structure file) relative to one supercell configuration, multiplied by Nconf; 0: no primitive cells, > 100000 / Nconf: only primitive cells." "Supercell" getter=:custom value=(conf -> conf("pc_weight", "Supercell") == "default" ? 0. : conf("pc_weight", "Supercell")) category="structure" see_also=["pc_weight_val", "Nconf"]
+@configtag pc_weight Float64 0. "weight of the primitive-cell systems (groups <system>_PC of the universal structure file) relative to one supercell configuration, multiplied by Nconf; 0: no primitive cells (see pc_only to fit only them)." "Supercell" getter=:custom value=(conf -> conf("pc_weight", "Supercell") == "default" ? 0. : conf("pc_weight", "Supercell")) category="structure" see_also=["pc_weight_val", "Nconf"]
 @configtag pc_weight_val Float64 0. "pc_weight of the validation set." "Supercell" getter=:custom value=(conf -> conf("pc_weight_val", "Supercell") == "default" ? 0. : conf("pc_weight_val", "Supercell")) category="structure" see_also=["pc_weight"]
+@configtag pc_only Bool false "fit only the primitive-cell systems (groups <system>_PC of the universal structure file, one configuration each, all with weight 1): the configurations of the supercell systems are left out of the training set." "Supercell" category="structure" see_also=["pc_weight", "pc_only_val"]
+@configtag pc_only_val Bool false "validate only with the primitive-cell systems (groups <system>_PC, weight 1): the configurations of the supercell systems are left out of the validation set." "Supercell" category="structure" see_also=["pc_weight_val", "pc_only"]
 
 #     strc_format=auto
 #
