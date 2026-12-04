@@ -10,7 +10,7 @@
 
     # Test 3: verbosity > 0
     val_print = @capture_out Hamster.print_val_status(prof, 1)
-    @test val_print == "   Iteration: 1 / 1 | Val Loss: 0.0000 | Val MAE: 0.0000 | Val_BG: 0.0000 | Val_ Time: 0.00000 s\n"
+    @test val_print == "   Iteration: 1 / 1 | Val Loss: 0.0000 | Val MAE: 0.0000 | Val BG: 0.0000 | Val Time: 0.00000 s\n"
 
     # Test 4: verbosity = 0
     val_print = @capture_out Hamster.print_val_status(prof, 1, verbosity=0)
