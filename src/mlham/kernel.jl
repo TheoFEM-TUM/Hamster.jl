@@ -68,106 +68,17 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
         weights = ones(Int, length(data_points))
     elseif get_init_mode(get_ml_init_params(conf)) != :file && data_points === nothing
         Npoints_local = floor(Int64, Npoints / nranks)
-        Ncluster_local = floor(Int64, Ncluster / nranks)
-        #Ncluster_local = Ncluster
-        Np_per_strc = zeros(Int, length(structure_descriptors))
         if sample_strat == "cluster"
-            @info "Sampling data points using clustering strategy with Ncluster = $Ncluster_local"
-            
-            reshaped_descr = reshape_structure_descriptors(structure_descriptors, Np_per_strc, get_ml_weight_factor(conf))
-            data_points_local = sample_structure_descriptors(reshaped_descr, Ncluster=Ncluster_local, Npoints=Npoints_local, ml_sampling=get_ml_sampling(conf), dim_weights=get_dim_weights(conf))
-            #println("Np_per_strc: ", Np_per_strc)
-        elseif sample_strat == "single_rank"
-            @info "Sampling data points using single_rank strategy with Ncluster = $Ncluster"
-
-            # build local descriptor matrix
-            data_points_local = reshape_structure_descriptors(structure_descriptors, Np_per_strc, get_ml_weight_factor(conf))
-
-            #println("local size: ", size(data_points_local))
-
-            dim = size(data_points_local, 1)
-            local_cols = size(data_points_local, 2)
-
-            # gather number of columns from all ranks
-            counts_1 = MPI.Gather(local_cols, 0, comm)
-            counts_1 = MPI.bcast(counts_1, 0, comm)
-
-            data_points_buf = nothing
-            recv_mat = nothing
-
-            if rank == 0
-                total_cols = sum(counts_1)
-
-                println("total columns: ", total_cols)
-
-                recv_mat = Matrix{Float32}(undef, dim, total_cols)
-
-                # MPI expects number of elements
-                counts_elements = counts_1 .* dim
-
-                data_points_buf = MPI.VBuffer(vec(recv_mat), counts_elements)
-            end
-
-            # gather all matrices as flat vectors
-            MPI.Gatherv!(
-                vec(data_points_local),
-                data_points_buf,
-                0,
-                comm
-            )
-
-            # gather structure counts
-            #Np_per_strc_per_rank = MPI.Gather(Np_per_strc, 0, comm)
-
-            if rank == 0
-                total_cols = sum(counts_1)
-
-                reshaped_descr = reshape(data_points_buf.data, dim, total_cols)
-
-                println("size reshaped_descr: ", size(reshaped_descr))
-
-                # combine structure counts
-                #Np_per_strc = vcat(Np_per_strc_per_rank...)
-
-                #println("Np_per_strc: ", Np_per_strc)
-
-                # sampling
-                data_points_local = sample_structure_descriptors(
-                    reshaped_descr,
-                    Ncluster = Ncluster,
-                    Npoints = Npoints,
-                    ml_sampling = get_ml_sampling(conf),
-                    dim_weights = get_dim_weights(conf)
-                )
-
-            else
-                data_points_local = Matrix{Float64}(undef, dim - 1, 0)
-            end
-
-        elseif sample_strat == "cluster_single"
-            
-            data_points_local = Vector{Any}(undef, Nstrc)
-            N_points_vec = [1 for i in 1:Nstrc]
-            tforeach(1:Nstrc) do i
-                strc_descriptors = reshape_structure_descriptor_single_system(structure_descriptors[i])
-                N_descr = size(strc_descriptors)[2]
-                N_points_single = ceil(Int, N_descr/4)
-                Ncluster_single = ceil(Int, N_points_single/4)
-                #N_points_single = Npoints
-                #Ncluster_single = Ncluster
-                N_points_vec[i] = N_points_single
-                data_points_local[i] = sample_structure_descriptors(strc_descriptors, Ncluster=Ncluster_single, Npoints=N_points_single, ml_sampling=get_ml_sampling(conf), dim_weights=get_dim_weights(conf))
-                #println(size(data_points_local[i]))
-                system = systems[i]
-                @info "$system Sampling data points using clustering single strategy with Ncluster = $Ncluster_single and Npoints_local_total = $N_points_single"
-            end
-            data_points_local = reduce(vcat, data_points_local)
+            # As main: k-means with Ncluster clusters of the descriptors of every rank, Npoints / nranks points per rank
+            data_points_local = sample_structure_descriptors(reshape_structure_descriptors(structure_descriptors), Ncluster=Ncluster,
+                                                             Npoints=Npoints_local, ml_sampling=get_ml_sampling(conf))
         elseif sample_strat == "split"
             if rank == 0
                 @info "Sampling data points using split strategy with Ncluster = $Ncluster"
             end
 
             # build local descriptor matrix
+            Np_per_strc = zeros(Int, length(structure_descriptors))
             data_points_local = reshape_structure_descriptors(structure_descriptors, Np_per_strc, get_ml_weight_factor(conf))
 
             #println("local size: ", size(data_points_local))
@@ -239,7 +150,7 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
                 tmap!(sampled_by_key, eachindex(local_keys); scheduler=GreedyScheduler()) do n
                     key = local_keys[n]
                     Np, Nc = Np_Nc_dict[key]
-                    elapsed = @elapsed result = sample_structure_descriptors(
+                    elapsed = @elapsed result = sample_key_descriptors(
                         sub_descr[key],
                         Ncluster=Nc,
                         Npoints=Np,
@@ -259,7 +170,7 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
                     key = local_keys[n]
                     Np, Nc = Np_Nc_dict[key]
 
-                    elapsed = @elapsed result = sample_structure_descriptors(
+                    elapsed = @elapsed result = sample_key_descriptors(
                         sub_descr[key],
                         Ncluster=Nc,
                         Npoints=Np,
@@ -285,6 +196,8 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
             if rank == 0 && verbosity > 0
                 println("Sampling data points using split strategy finished in $sampling_time s.")
             end
+        else
+            error("sample_strat = $sample_strat: unknown, use cluster or split.")
         end
         local_counts::Int32 = length(data_points_local)
         counts = MPI.Gather(local_counts, 0, comm)
@@ -303,23 +216,26 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
         data_points = rank == 0 ? data_points_buf.data : nothing
         weights = nothing
         if rank == 0
-            d_counts = Hamster.countmap(map(x -> round.(x; digits=6), data_points))
-            data_points = collect(keys(d_counts))
-            weights = collect(values(d_counts))
-            #data_points = data_points_buf.data
+            if sample_strat == "split"
+                # identical data points (to 6 digits) are merged, their number weights the gradient of the parameter
+                d_counts = Hamster.countmap(map(x -> round.(x; digits=6), data_points))
+                data_points = collect(keys(d_counts))
+                weights = collect(values(d_counts))
+            else
+                weights = ones(Int, length(data_points))
+            end
         end
         data_points = MPI.bcast(data_points, comm)
         weights = MPI.bcast(weights, comm)
 
-        N_real = length(weights)
-        N_theo = sum(weights)
         # COV_EXCL_START
-        if N_real ≠ Npoints && rank == 0 && verbosity > 0
-            #@info "Number of samples changed from $Npoints to $N_theo"
+        N_real = length(data_points)
+        if sample_strat == "cluster" && N_real ≠ Npoints && rank == 0 && verbosity > 0
+            @info "Number of samples changed from $Npoints to $N_real"
+        elseif sample_strat == "split" && rank == 0 && verbosity > 0
+            @info "Number of datapoints changed from $(sum(weights)) to $N_real"
         end
-        if rank == 0 && verbosity > 0
-            @info "Number of datapoints changed from $N_theo to $N_real"
-        end
+        # COV_EXCL_STOP
 
     elseif data_points === nothing
         _, data_points = read_ml_params(conf, filename=get_ml_init_params(conf))

@@ -195,14 +195,14 @@ end
         @test !haskey(Hamster.read_ml_header(file * "_old"), "apply_distortion_scaling")   # main's header: default (true)
         @test Hamster.read_ml_header(file * "_ids")["apply_distortion_scaling"] == "true"
         # ... and not with overlap_scale = 0 (a header without overlap_scale)
-        write(file * "_ids_old.dat", "begin unknown\n  rcut = 5.5\nend\n\n1.0 3.0 " * join(fill("0.1", 8), " ") * "\n")
+        write(file * "_ids_old.dat", "begin unknown\nend\n\n1.0 3.0 " * join(fill("0.1", 8), " ") * "\n")
         @test_throws r"have overlap types .* but overlap_scale = 0" Hamster.read_ml_params(get_empty_config(), filename=file * "_ids_old")
 
         # Data points of the 8-dimensional descriptor (without the overlap type): overlap type 0 with overlap_scale = 0
-        write(file * "_8d.dat", "begin unknown\n  rcut = 5.5\nend\n\n1.5 " * join(fill("0.2", 8), " ") * "\n")
+        write(file * "_8d.dat", "begin unknown\nend\n\n1.5 " * join(fill("0.2", 8), " ") * "\n")
         @test Hamster.read_ml_params(get_empty_config(), filename=file * "_8d") == ([1.5], [SVector{9}([0.0; fill(0.2, 8)])])
         @test_throws r"files without the overlap type need overlap_scale = 0" Hamster.read_ml_params(ids, filename=file * "_8d")
-        write(file * "_7d.dat", "begin unknown\n  rcut = 5.5\nend\n\n1.5 " * join(fill("0.2", 7), " ") * "\n")
+        write(file * "_7d.dat", "begin unknown\nend\n\n1.5 " * join(fill("0.2", 7), " ") * "\n")
         @test_throws r"another version of the descriptor" Hamster.read_ml_params(get_empty_config(), filename=file * "_7d")
     end
 end

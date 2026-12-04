@@ -140,7 +140,7 @@ begin ML
     Npoints          = 1
     Ncluster         = 1
     key_dims         = 1 2 3      # 0 = no keys
-    sample_strat     = cluster    # cluster | single_rank | cluster_single | split
+    sample_strat     = cluster    # cluster | split
     kernel_strat     = Sampling   # Sampling | Coreset | Lloyd | Elkan | Hamerly
     sampling         = random
     sample_norm      = false

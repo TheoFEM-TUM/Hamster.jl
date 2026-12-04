@@ -98,16 +98,25 @@ end
     @test all(isapprox(z[1], 2 * y[1]) for (E, F) in zip(with_ids, Hamster.get_tb_descriptor(model.hs, model.params, strc, basis, conf, overlap_scale=2.0))
               for (y, z) in zip(nonzeros(E), nonzeros(F)))
 
-    # Test 4: test descriptor sampler
-    # The descriptors (9 dimensions) with the weight of every descriptor in the last row
-    X = vcat(rand(9, 1000), ones(1, 1000))
+    # Test 4: test descriptor sampler (sample_strat = cluster, as main)
+    X = rand(3, 1000)
     num_cluster = 10; num_points = 100
     Xout = Hamster.sample_structure_descriptors(X, Ncluster=num_cluster, Npoints=num_points)
+    @test length(Xout) == num_points
+    @test length(Xout[1]) == 3
+    @test_throws ErrorException Hamster.sample_structure_descriptors(X, Ncluster=num_cluster, Npoints=num_points, ml_sampling="grid")
+    # The descriptors of the structures as columns (main's reshape)
+    @test size(Hamster.reshape_structure_descriptors([descriptors])) == (9, sum(nnz, descriptors))
+
+    # Sampler of one descriptor key (sample_strat = split): the descriptors (9 dimensions) with the weight of every
+    # descriptor in the last row
+    X = vcat(rand(9, 1000), ones(1, 1000))
+    Xout = Hamster.sample_key_descriptors(X, Ncluster=num_cluster, Npoints=num_points)
     @test length(Xout) == num_points
     @test length(Xout[1]) == 9
     # The sampling is deterministic and leaves the random numbers of the caller unchanged (seed tag)
     Hamster.Random.seed!(7); r_ref = rand(3)
-    Hamster.Random.seed!(7); Xout_2 = Hamster.sample_structure_descriptors(X, Ncluster=num_cluster, Npoints=num_points)
+    Hamster.Random.seed!(7); Xout_2 = Hamster.sample_key_descriptors(X, Ncluster=num_cluster, Npoints=num_points)
     @test rand(3) == r_ref
     @test Xout_2 == Xout
 
