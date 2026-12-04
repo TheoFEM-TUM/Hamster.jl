@@ -130,7 +130,6 @@ Hamster.uses_device_path(::MockValHam) = false
     val_data = [fill(1.0, 4); fill(3.0, 4)]
     prof = HamsterProfiler(3, Niter=1, Nbatch=1)
     conf = get_empty_config()
-    set_value!(conf, "system_ls_weight", "Optimizer", false)     # plain mean over the structures
     losses = [Loss(1) for _ in 1:8]
     Hamster.val_step!(ham_val, losses, val_data, prof, 1, MPI.COMM_SELF, valeachiter=1, conf=conf)
     @test prof.L_val[1] ≈ 2
