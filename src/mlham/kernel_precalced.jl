@@ -186,6 +186,8 @@ end
 Set the parameters of a `HamiltonianKernelPrecalced` instance.
 """
 function set_params!(kernel::HamiltonianKernelPrecalced, params)
+    length(params) == length(kernel.kp.datapoints) ||
+        error("Parameter vector is not of correct size ($(length(kernel.kp.datapoints)) ≠ $(length(params)))!")
     kernel.params = params
 end
 

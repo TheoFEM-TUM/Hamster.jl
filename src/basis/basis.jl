@@ -102,7 +102,7 @@ where only on-site terms enter (no smooth cutoff).
 pair_weight(r, rcut, rcut_tol) = iszero(rcut) ? 1.0 : fcut(r, rcut, rcut_tol)
 
 """
-    get_geometry_tensor(strc, basis, conf=get_empty_config(); file=nothing, comm=nothing, npar=Threads.nthreads(),
+    get_geometry_tensor(strc, basis, conf=get_empty_config(); file=nothing, comm=nothing, rllm_dict=nothing, npar=Threads.nthreads(),
                         rcut=get_rcut(conf), sp_tol=get_sp_tol(conf), rcut_tol=get_rcut_tol(conf),
                         rcut_pair_selection=get_rcut_pair_selection(conf))
 
@@ -115,6 +115,7 @@ contribution of parameter `v` to the Hamiltonian between the home cell and the t
 
 # Keyword Arguments
 - `file`, `comm`: HDF5 file and MPI communicator to read the radial functions (rllm) from.
+- `rllm_dict`: radial functions to use instead (e.g. of the rllm file of a directory, see the method with `subdir`).
 - `npar`: number of threads; the grid cells are split into `4 npar` chunks.
 - `rcut`, `rcut_tol`: cutoff radius and width of the smooth cutoff (above `rcut` if positive, below if negative);
   pair cutoffs `rcut_<A>_<B>` of `conf` are applied up to `rcut`.
@@ -125,9 +126,6 @@ function get_geometry_tensor(strc, basis, conf=get_empty_config();
                              file=nothing,
                              comm=nothing,
                              rllm_dict=nothing,
-                             rank=0,
-                             nranks=1,
-                             rllm_type="train",
                              npar=Threads.nthreads(),
                              rcut=get_rcut(conf),
                              sp_tol=get_sp_tol(conf),
@@ -582,17 +580,4 @@ directory `subdir` (systems with their own parameters, see `target_directory`).
 function get_geometry_tensor(strc, basis, subdir::String, conf=get_empty_config(); comm=nothing, rank=0, nranks=1, kwargs...)
     rllm_dict = get_rllm(basis.overlaps, conf, rllm_file=joinpath(subdir, get_rllm_file(conf)), comm=comm, rank=rank, nranks=nranks)
     return get_geometry_tensor(strc, basis, conf; comm=comm, rllm_dict=rllm_dict, kwargs...)
-end
-
-"""
-    get_geometry_tensors(strcs, bases, subdirs, conf=get_empty_config(); comm=nothing, rank=0, nranks=1, verbosity=get_verbosity(conf))
-
-Geometry tensors of the structures `strcs`, each with the rllm file of its directory in `subdirs`.
-"""
-function get_geometry_tensors(strcs, bases, subdirs::Vector{String}, conf=get_empty_config();
-                              comm=nothing, rank=0, nranks=1, verbosity=get_verbosity(conf))
-    return map(zip(strcs, bases, subdirs)) do (strc, basis, subdir)
-        if verbosity > 1; println("Rank $rank: Getting geometry tensor for structure in subdir: ", subdir); end
-        get_geometry_tensor(strc, basis, subdir, conf, comm=comm, rank=rank, nranks=nranks)
-    end
 end
