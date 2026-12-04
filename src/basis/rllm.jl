@@ -49,15 +49,14 @@ Retrieves or computes the radial orbital integral look-up table (RLLM) for a giv
 # Returns
 - `rllm_dict::Dict{String, CubicSpline}`: A dictionary mapping overlap string representations to cubic spline interpolations of the radial integrals. If `load_rllm` is `true`, the data is read from the file. If `interpolate_rllm` is `true`, it is interpolated and saved.
 """
-function get_rllm_from_file(overlaps::Vector{TBOverlap}, conf=get_empty_config(); comm = nothing, file = nothing, load_rllm=get_load_rllm(conf), rllm_file=get_rllm_file(conf),verbosity = get_verbosity(conf))
+function get_rllm_from_file(overlaps::Vector{TBOverlap}, conf=get_empty_config(); comm = nothing, file = nothing, load_rllm=get_load_rllm(conf), rllm_file=get_rllm_file(conf),verbosity = get_verbosity(conf), rank = isnothing(comm) ? 0 : MPI.Comm_rank(comm))
     rllm_dict = Dict{String, CubicSpline{Float64}}()
     yes = true
-    if verbosity > 0; println("     Getting distance dependence..."); end
     time = @elapsed if yes
-        if verbosity > 1; println("     Reading distance dependence from file..."); end
         read_rllm(overlaps, comm, rllm_dict, filename=rllm_file, file = file)
     end
-    if verbosity > 0; println("     Finished in $time s."); end
+    # Called once per structure, so only reported for verbosity > 1
+    if verbosity > 1 && rank == 0; println("     Read distance dependence in $time s."); end
     return rllm_dict
 end
 
@@ -412,4 +411,20 @@ function precalc_rllm(bases, conf=get_empty_config();
     save_rllm(rllm_dict, comm, filename=rank_rllm_file, rank=rank, nranks=nranks)
     MPI.Barrier(comm)
     combine_local_rllm_files(rllm_file, comm; rank, nranks)
+    MPI.Barrier(comm)
+    # On shared file systems, the combined file can become visible on the other nodes with a delay
+    wait_for_file(rllm_file; timeout=30.0, poll=0.1)
+end
+
+"""
+    wait_for_file(path; timeout=30.0, poll=0.1)
+
+Wait until the file `path` exists (checked every `poll` seconds), at most `timeout` seconds; then throw an error.
+"""
+function wait_for_file(path; timeout=30.0, poll=0.1)
+    t0 = time()
+    while !isfile(path)
+        time() - t0 > timeout && error("Timed out waiting for $path to become visible")
+        sleep(poll)
+    end
 end
