@@ -88,7 +88,8 @@ function get_tb_descriptor(h, V, strc::Structure, basis, conf::Config; rcut=get_
                 end
 
 
-                #Overlap_ID *= overlap_scale
+                # overlap_scale = 0: no overlap type (all orbital pairs share the data points)
+                Overlap_ID *= overlap_scale
                 #Zs = Zs .* Z_scale
                 #Δr_in *= R_scale
                 #Overlap_ID *= 100

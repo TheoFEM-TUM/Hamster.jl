@@ -134,9 +134,10 @@ end
     set_value!(conf, "train_data", "Optimizer", joinpath(path, "EIGENVAL_cspbbr3_soc"))
     set_value!(conf, "init_params", joinpath(path, "params_cspbbr3.dat"))
     set_value!(conf, "sim_mat", "ML", true)
-    set_value!(conf, "key_dims", "ML", "1 2")
-    # ml_params_cspbbr3.dat has the 8-dimensional data points of an older descriptor
-    set_value!(conf, "init_params", "ML", "zeros")
+    # ml_params_cspbbr3.dat has the 8-dimensional data points of the descriptor without the overlap type, read with
+    # overlap_scale = 0 (default); key_dims 1 2 of that descriptor (atomic numbers) are 2 3 here
+    set_value!(conf, "key_dims", "ML", "2 3")
+    set_value!(conf, "init_params", "ML", joinpath(path, "ml_params_cspbbr3.dat"))
     prof = Hamster.main(comm, conf, rank=rank)
     @test mean(prof.L_train[:, end]) < 0.20
     rm("hamster.out"); rm("params.dat"); rm("ml_params.dat")
