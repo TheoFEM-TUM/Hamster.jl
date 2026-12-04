@@ -70,13 +70,10 @@ end
 end
 
 @testset "Systems, offsets and weights of the per-structure losses" begin
-    @test Hamster.is_pc_system("CsPbBr3_PC") && !Hamster.is_pc_system("CsPbBr3") && !Hamster.is_pc_system("PC")
     @test Hamster.decide_system("CsPbBr3_PC", "system") == "CsPbBr3"
     @test Hamster.decide_system("CsPbBr3", "system") == "CsPbBr3"
     @test Hamster.decide_system("CsPbBr3", "one") == "one_system"
     @test Hamster.decide_system("CsPbBr3", "individual") == "individual"
-    @test Hamster.get_weight_per_structure(Dict("gaas" => [1, 2], "gaas_PC" => [1]), pc_weight=6.0) ==
-          Dict("gaas" => 1, "gaas_PC" => 6.0)
     means = Hamster.average_system_offsets([("a", 0.1), ("a", 0.3), ("b", 1.0)], MPI.COMM_SELF)
     @test means["a"] ≈ 0.2 && means["b"] ≈ 1.0
 
@@ -161,25 +158,7 @@ end
 end
 
 @testset "Primitive-cell systems (pc_weight, pc_only)" begin
-    # Sampling: _PC systems have one configuration, only with pc_weight or pc_only; pc_only leaves out the supercells
-    conf = get_empty_config()
-    set_value!(conf, "train_mode", "Optimizer", "universal")
-    kw = (Nconf=2, Nconf_max=3, validate=true, val_ratio=0.0)
-    @test Hamster.get_config_index_sample("gaas_PC", conf; kw..., pc_weight=0.0)[1] == Int64[]
-    @test Hamster.get_config_index_sample("gaas_PC", conf; kw..., pc_weight=2.0)[1] == [1]
-    @test Hamster.get_config_index_sample("gaas_PC", conf; kw..., pc_only=true)[1] == [1]
-    @test length(Hamster.get_config_index_sample("gaas", conf; kw..., pc_weight=2.0)[1]) == 2
-    @test length(Hamster.get_config_index_sample("gaas", conf; kw..., pc_weight=1e6)[1]) == 2   # no sentinel any more
-    @test Hamster.get_config_index_sample("gaas", conf; kw..., pc_only=true)[1] == Int64[]
-    @test Hamster.get_config_index_sample("gaas_PC", conf; kw..., pc_weight_val=2.0)[2] == [1]
-    @test Hamster.get_config_index_sample("gaas_PC", conf; kw..., pc_weight_val=0.0)[2] == Int64[]
-    @test Hamster.get_config_index_sample("gaas_PC", conf; kw..., pc_only_val=true)[2] == [1]
-    # The old sentinel is reported
-    set_value!(conf, "pc_weight", "Supercell", 1e6)
-    @test_logs (:warn, r"pc_only = true") Hamster.warn_pc_weight_sentinel(conf)
-    set_value!(conf, "pc_only", "Supercell", true)
-    @test_logs Hamster.warn_pc_weight_sentinel(conf)
-
+    # Sampling, weights and the sentinel warning: test/strc/test_supercell.jl
     # A universal fit with a supercell system and its primitive cell
     mktempdir() do dir
         cd(dir) do
