@@ -35,6 +35,7 @@ end
     set_value!(conf, "sim_params", "ML", 0.2)
     set_value!(conf, "env_scale", "ML", 0.8)
     set_value!(conf, "apply_distortion", "ML", false)
+    set_value!(conf, "overlap_scale", "ML", 1.0)      # random data points: nonzero overlap types
     set_value!(conf, "verbosity", 0)
 
     # The first three dimensions are the key of a data point (key_dims = 1 2 3)

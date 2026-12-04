@@ -156,6 +156,17 @@ Reshapes a nested structure of sparse descriptors into a dense matrix (to be use
 # Returns
 - A matrix (`Matrix{Float64}`) where each column corresponds to a flattened descriptor.
 """
+function reshape_structure_descriptors(descriptors)
+    out = hcat([Vector(descriptor) for n in eachindex(descriptors) for R in eachindex(descriptors[n]) for (i, j, descriptor) in zip(findnz(descriptors[n][R])...)]...)
+    return out
+end
+
+"""
+    reshape_structure_descriptors(descriptors, counts, weight_factor) -> Matrix{Float32}
+
+The descriptors as in `reshape_structure_descriptors(descriptors)` (`Float32`), with the weight N_strc^weight_factor of
+every descriptor (N_strc descriptors in its structure, counted in `counts`) in the last row (`sample_strat = split`).
+"""
 function reshape_structure_descriptors(descriptors, counts, weight_factor)
     out = hcat([begin 
                     counts[n] += 1
@@ -166,12 +177,6 @@ function reshape_structure_descriptors(descriptors, counts, weight_factor)
                 for (i, j, descriptor) 
                 in zip(findnz(descriptors[n][R])...)]...)
     w = get_descriptor_weights(counts, weight_factor)
-    return Float32.(vcat(out, w'))
-end
-
-function reshape_structure_descriptor_single_system(descriptors)
-    out = hcat([Vector(descriptor)  for R in eachindex(descriptors) for (i, j, descriptor) in zip(findnz(descriptors[R])...)]...)
-    w = ones(size(out, 2))
     return Float32.(vcat(out, w'))
 end
 
@@ -375,6 +380,57 @@ Selects a subset of descriptor vectors using K-Means clustering, weighted by clu
 # Returns
 - A matrix of selected descriptor vectors with `Npoints` columns.
 """
+function sample_structure_descriptors(descriptors; Ncluster=1, Npoints=1, alpha=0.5, ml_sampling="random")
+    lowercase(ml_sampling) ∈ ("random", "farthest", "r", "f") ||
+        error("Unknown ML sampling '$ml_sampling'. Valid options are random and farthest.")
+    result = Clustering.kmeans(descriptors, Ncluster)
+    indices = result.assignments
+    centroids = result.centers
+        
+    cluster_sizes = [count(x -> x == c, indices) for c in 1:Ncluster]
+    cluster_variances = [mean([normdiff(descriptors[:, i], centroids[:, c]) for i in findall(x -> x == c, indices)]) for c in 1:Ncluster]
+
+    # Filter empty clusters
+    nonzero_clusters = findall(s -> s ≠ 0, cluster_sizes)
+    cluster_sizes = cluster_sizes[nonzero_clusters]
+    cluster_variances = cluster_variances[nonzero_clusters]
+
+    # Compute weights
+    size_weights = cluster_sizes ./ sum(cluster_sizes)
+    spread_weights = cluster_variances ./ sum(cluster_variances)
+    final_weights = alpha .* size_weights + (1 - alpha) .* spread_weights
+    final_weights ./= sum(final_weights)  # Normalize
+
+    points_per_cluster = round.(Int, final_weights .* Npoints)
+    points_per_cluster .= max.(1, points_per_cluster)
+
+    # Adjust to ensure the exact number of `Npoints` is selected
+    diff = Npoints - sum(points_per_cluster)
+    if diff != 0
+        sorted_clusters = sortperm(final_weights, rev=true)
+        for i in 1:abs(diff)
+            points_per_cluster[sorted_clusters[i]] += sign(diff)
+        end
+    end
+
+    selected_indices = Int64[]
+    for c in eachindex(cluster_sizes)
+        cluster_indices = findall(x -> x == c, indices)
+        num_to_take = min(points_per_cluster[c], length(cluster_indices))
+        
+        selected = Int64[]
+        if lowercase(ml_sampling)[1] == 'r'
+            selected = sample(cluster_indices, num_to_take, replace=false)
+        elseif lowercase(ml_sampling)[1] == 'f'
+            selected = farthest_point_sampling(descriptors, cluster_indices, num_to_take)
+        end
+        append!(selected_indices, selected)
+    end
+    summary = (nz_clusters = length(cluster_sizes), cluster_sizes = cluster_sizes, points_per_cluster = points_per_cluster, cluster_variances = cluster_variances)
+
+    return SVector{size(descriptors, 1), Float64}[SVector{size(descriptors, 1)}(descriptors[:, index]) for index in selected_indices]
+end
+
 function get_descriptor_weights(Np_per_strc, weight_factor = -1.0)
     f = weight_factor
 
@@ -530,7 +586,16 @@ function norm_invert(X_norm, μ, σ)
     return X_norm .* σ .+ μ
 end
 
-function sample_structure_descriptors(descriptors_w; Ncluster=1, Npoints=1, alpha=0.5, ml_sampling="random", dim_weights=nothing, kernel_strat = "Sampling", sample_norm = false)
+"""
+    sample_key_descriptors(descriptors_w; Ncluster=1, Npoints=1, alpha=0.5, ml_sampling="random", dim_weights=nothing,
+                           kernel_strat="Sampling", sample_norm=false)
+
+Data points of one descriptor key (`sample_strat = split`): k-means (`kernel_strat`) of the descriptors (columns of
+`descriptors_w`, their weights in the last row) with the dimension weights `dim_weights`, then `Npoints` points drawn from
+the clusters as in `sample_structure_descriptors`. Deterministic (seed 1234), the random numbers of the caller are
+unchanged.
+"""
+function sample_key_descriptors(descriptors_w; Ncluster=1, Npoints=1, alpha=0.5, ml_sampling="random", dim_weights=nothing, kernel_strat = "Sampling", sample_norm = false)
     #d × n
     # Deterministic sampling (seed 1234) that leaves the random numbers of the caller unchanged (seed tag)
     rng_state = copy(Random.default_rng())

@@ -54,18 +54,18 @@ end
 # ====================
 # Descriptor scales and data point sampling (per descriptor key)
 # ====================
-@configtag Z_scale Float64 1.0 "scaling factor of the atomic numbers in the descriptor." "ML" category="descriptor" see_also=["R_scale", "overlap_scale"]
-@configtag R_scale Float64 1.0 "scaling factor of the distance in the descriptor." "ML" category="descriptor"
-@configtag overlap_scale Float64 0.0 "scaling factor of the overlap type (orbital pair; first descriptor dimension). 0: no overlap type, i.e. matrix elements of all orbital pairs share the data points, as with the 8-dimensional descriptor of earlier versions (whose ml_params.dat files can then be read); 1: separate data points for every orbital pair and for on-site and neighbor elements." "ML" category="descriptor" see_also=["key_dims"]
-@configtag sample_strat String "cluster" "strategy for sampling the data points: cluster (k-means per rank), single_rank (all descriptors on rank 0), cluster_single (per structure) or split (per descriptor key, the keys distributed over the ranks)." "ML" category="data points" values=["cluster", "single_rank", "cluster_single", "split"] see_also=["npoints", "ncluster", "key_dims"]
-@configtag kernel_strat String "Sampling" "clustering of the descriptors of a key before the data points are drawn: Sampling, Coreset, Lloyd, Elkan, Hamerly (k-means variants)." "ML" category="data points" values=["Sampling", "Sample", "Coreset", "Lloyd", "Elkan", "Hamerly"]
-@configtag sample_norm Bool false "standardize the descriptors (zero mean, unit variance per dimension) before clustering and sampling." "ML" category="data points"
-@configtag weight_factor Float64 -1.0 "exponent f of the weight N_strc^f of the descriptors of a structure with N_strc descriptors in the sampling (−1: every structure contributes equally)." "ML" category="data points"
+@configtag Z_scale Float64 1.0 "weight of the atomic numbers in the clustering of the data points (sample_strat = split)." "ML" category="descriptor" see_also=["R_scale", "overlap_scale"]
+@configtag R_scale Float64 1.0 "weight of the distance in the clustering of the data points (sample_strat = split)." "ML" category="descriptor"
+@configtag overlap_scale Float64 0.0 "scaling factor of the overlap type (orbital pair; first descriptor dimension). 0: no overlap type, i.e. matrix elements of all orbital pairs share the data points, as with the 8-dimensional descriptor of earlier versions (whose ml_params.dat files can then be read); 1: separate data points for every orbital pair and for on-site and neighbor elements. Also the weight of the overlap type in the clustering of sample_strat = split." "ML" category="descriptor" see_also=["key_dims"]
+@configtag sample_strat String "cluster" "strategy for sampling the data points: cluster (as main: k-means with ncluster clusters of the descriptors of every rank, npoints / nranks points per rank) or split (per descriptor key with the clusters shared out by variance and number of descriptors, the keys distributed over the ranks, weighted k-means, identical data points merged)." "ML" category="data points" values=["cluster", "split"] see_also=["npoints", "ncluster", "key_dims"]
+@configtag kernel_strat String "Sampling" "clustering of the descriptors of a key before the data points are drawn (sample_strat = split): Sampling, Coreset, Lloyd, Elkan, Hamerly (k-means variants)." "ML" category="data points" values=["Sampling", "Sample", "Coreset", "Lloyd", "Elkan", "Hamerly"]
+@configtag sample_norm Bool false "standardize the descriptors (zero mean, unit variance per dimension) before clustering and sampling (sample_strat = split)." "ML" category="data points"
+@configtag weight_factor Float64 -1.0 "exponent f of the weight N_strc^f of the descriptors of a structure with N_strc descriptors in the sampling (sample_strat = split; −1: every structure contributes equally)." "ML" category="data points"
 @configtag kernel_chunk_size Int64 50000 "number of descriptors per chunk in the evaluation of the kernel." "ML" category="data points"
 @configtag alpha Float64 0.5 "share of the variance of the descriptors of a key (vs. their number) that sets the number of clusters of the key (sample_strat = split)." "ML" category="data points" see_also=["nc_min", "nc_max", "n_ratio"]
-@configtag nc_min Float64 -1 "minimum number of clusters per descriptor key (≤ 0: none)." "ML" category="data points"
-@configtag nc_max Float64 -1 "maximum number of clusters per descriptor key (≤ 0: none)." "ML" category="data points"
-@configtag n_ratio Float64 0 "data points per cluster of a key; < 1: npoints / ncluster." "ML" category="data points"
+@configtag nc_min Float64 -1 "minimum number of clusters per descriptor key (sample_strat = split; ≤ 0: none)." "ML" category="data points"
+@configtag nc_max Float64 -1 "maximum number of clusters per descriptor key (sample_strat = split; ≤ 0: none)." "ML" category="data points"
+@configtag n_ratio Float64 0 "data points per cluster of a key (sample_strat = split); < 1: npoints / ncluster." "ML" category="data points"
 @configtag zero_params Bool false "set the ML parameters read from init_params to zero (keep only the data points)." "ML" category="parameters"
 
 """
@@ -80,10 +80,11 @@ const ML_DESCRIPTOR_DIM = 9
     get_dim_weights(conf) -> Vector{Float64}
 
 Weights of the 9 descriptor dimensions (overlap type, Z₁, Z₂, distance, φ, θ₁, θ₂ and the two environment entries) in
-the clustering of the data points.
+the clustering of the data points with `sample_strat = split`.
 """
 function get_dim_weights(conf::Config)::Vector{Float64}
-    # With apply_distortion_scaling, strc_scale and env_scale are applied in the descriptor (as main), not again here
+    # Weights of the clustering of sample_strat = split. With apply_distortion_scaling, strc_scale and env_scale are
+    # applied in the descriptor (as main), not again here
     strc_scale, env_scale = get_ml_apply_distortion_scaling(conf) ? (1.0, 1.0) : (get_ml_strc_scale(conf), get_ml_env_scale(conf))
     return [get_ml_overlap_scale(conf), get_ml_Z_scale(conf), get_ml_Z_scale(conf), get_ml_R_scale(conf),
             strc_scale, strc_scale, strc_scale, env_scale, env_scale]
