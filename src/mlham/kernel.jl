@@ -19,8 +19,6 @@ mutable struct HamiltonianKernel{T1, T2, T3}
     update :: Bool
 end
 
-#ham_val = EffectiveHamiltonian(val_strcs, val_bases, comm_active, conf, rank=active_rank, nranks=active_size, ml_data_points=get_ml_data_points(ham_train, conf))
-
 """
     HamiltonianKernel(strcs, bases, model, conf)
 
@@ -39,7 +37,6 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
                             update_ml=get_ml_update(conf),
                             sample_strat = get_ml_sample_strat(conf),
                             only_sample = get_only_sample(conf),
-                            kernel_chunck_size = get_ml_kernel_chunk_size(conf),
                             kernel_strat = get_ml_kernel_strat(conf),
                             sample_norm = get_ml_sample_norm(conf),
                             sim_mat = get_ml_sim_mat(conf),
@@ -73,15 +70,11 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
             data_points_local = sample_structure_descriptors(reshape_structure_descriptors(structure_descriptors), Ncluster=Ncluster,
                                                              Npoints=Npoints_local, ml_sampling=get_ml_sampling(conf))
         elseif sample_strat == "split"
-            if rank == 0
-                @info "Sampling data points using split strategy with Ncluster = $Ncluster"
-            end
+            rank == 0 && verbosity > 0 && @info "Sampling data points using split strategy with Ncluster = $Ncluster"
 
             # build local descriptor matrix
             Np_per_strc = zeros(Int, length(structure_descriptors))
             data_points_local = reshape_structure_descriptors(structure_descriptors, Np_per_strc, get_ml_weight_factor(conf))
-
-            #println("local size: ", size(data_points_local))
 
             dim = size(data_points_local, 1)
             local_cols = size(data_points_local, 2)
@@ -96,7 +89,7 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
             if rank == 0
                 total_cols = sum(counts_1)
 
-                println("total columns: ", total_cols)
+                verbosity > 1 && println("Descriptors of all ranks: ", total_cols)
 
                 recv_mat = Matrix{Float32}(undef, dim, total_cols)
 
@@ -114,9 +107,6 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
                 comm
             )
 
-            # gather structure counts
-            #Np_per_strc_per_rank = MPI.Gather(Np_per_strc, 0, comm)
-
             sampling_start_time = MPI.Wtime()
             sampling_data = nothing
             if rank == 0
@@ -125,7 +115,7 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
 
                 sub_descr = build_submatrices(reshaped_descr, conf)
                 keys_list = collect(keys(sub_descr))
-                Np_Nc_dict = calc_npoint_ncluster(sub_descr, Npoints, Ncluster, conf)
+                Np_Nc_dict = calc_npoint_ncluster(sub_descr, Npoints, Ncluster, conf, verbosity=verbosity)
 
                 sort!(keys_list; by = k -> Np_Nc_dict[k][1], rev = true)
                 keys_by_rank = [eltype(keys_list)[] for _ in 1:nranks]
@@ -144,6 +134,8 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
             sort!(local_keys; by = key -> Np_Nc_dict[key][1])
             data_points_local = SVector{dim - 1, Float64}[]
 
+            # The seed tag (without the rank), else 1234: the data points do not depend on the ranks of the keys
+            sampling_seed = conf("seed") == "default" ? 1234 : conf("seed")
             sampled_by_key = Vector{Vector{SVector{dim - 1, Float64}}}(undef, length(local_keys))
             N_key_finished = Threads.Atomic{Int}(0)
             if kernel_strat == "Sampling"
@@ -157,11 +149,12 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
                         ml_sampling=get_ml_sampling(conf),
                         dim_weights=get_dim_weights(conf),
                         kernel_strat = kernel_strat,
-                        sample_norm = sample_norm
+                        sample_norm = sample_norm,
+                        seed = sampling_seed
                     )
                     finished = Threads.atomic_add!(N_key_finished, 1) + 1
                     
-                    @info "Rank $rank thread $(Threads.threadid()) finished key $key with Np=$Np, Nc=$Nc in $(round(elapsed, digits=2)) s. ($finished / $(length(local_keys)) local keys)"
+                    verbosity > 1 && @info "Rank $rank thread $(Threads.threadid()) finished key $key with Np=$Np, Nc=$Nc in $(round(elapsed, digits=2)) s. ($finished / $(length(local_keys)) local keys)"
                     result
                 end
             else
@@ -177,11 +170,12 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
                         ml_sampling=get_ml_sampling(conf),
                         dim_weights=get_dim_weights(conf),
                         kernel_strat=kernel_strat,
-                        sample_norm=sample_norm
+                        sample_norm=sample_norm,
+                        seed=sampling_seed
                     )
 
                     finished = Threads.atomic_add!(N_key_finished, 1) + 1
-                    @info "Rank $rank finished key $key with Np=$Np, Nc=$Nc in $(round(elapsed, digits=2)) s. ($finished / $(length(local_keys)) local keys)"
+                    verbosity > 1 && @info "Rank $rank finished key $key with Np=$Np, Nc=$Nc in $(round(elapsed, digits=2)) s. ($finished / $(length(local_keys)) local keys)"
 
                     result
                 end
@@ -247,14 +241,11 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
     # mode = expand puts the data points of the old model in front of the new ones
     length(weights) < length(data_points) && (weights = vcat(ones(Int, length(data_points) - length(weights)), weights))
 
-    if rank == 0
-        filename = only_sample ? "ml_params_sample" : "ml_params_temp"
-        write_params((params, data_points), conf, filename=filename)
-        if only_sample
-            @info "Only sampling data points and writing to file because only_sample=true. Stopping program now."
-            sleep(10)
-            throw(ErrorException("Forcefully stopping programm because of only_sample=true"))
-        end
+    rank == 0 && write_params((params, data_points), conf, filename=only_sample ? "ml_params_sample" : "ml_params_temp")
+    if only_sample
+        # All ranks stop once the data points are written
+        MPI.Barrier(comm)
+        throw(ErrorException("only_sample = true: the data points were written to ml_params_sample.dat, the run stops."))
     end
 
     kernel = HamiltonianKernel(params, data_points, sim_params, structure_descriptors, update_ml)

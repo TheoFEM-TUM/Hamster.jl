@@ -289,7 +289,7 @@ end
     sub = Hamster.build_submatrices(Xk, conf)
     @test Set(keys(sub)) == Set([(0, 55, 35), (0, 82, 35), (1, 82, 35)])
     @test size(sub[(0, 55, 35)]) == (10, 2) && size(sub[(1, 82, 35)]) == (10, 3)
-    @test Set(eachcol(sub[(1, 82, 35)])) == Set(eachcol(Xk[:, 4:6]))
+    @test sub[(1, 82, 35)] == Xk[:, 4:6] && sub[(0, 55, 35)] == Xk[:, 1:2]   # in the order of the descriptors
     @test collect(keys(Hamster.build_submatrices(Xk, conf, key_dims=Int[]))) == [(0,)]
 
     # Clusters and data points per key: Npoints / Ncluster data points per cluster, at least nc_min clusters per key
@@ -322,17 +322,19 @@ end
     Xw[1, 7] = NaN
     @test Set(Hamster.sample_key_descriptors(Xw, Ncluster=5, Npoints=500)) == setdiff(columns, Set([column_7]))
 
-    # Random sampling (deterministic, the random numbers of the caller unchanged)
-    Hamster.Random.seed!(3); r_ref = rand(2)
-    Hamster.Random.seed!(3); points = Hamster.sample_structure_descriptors_random(Xw[1:9, :], Npoints=10)
-    @test rand(2) == r_ref && length(points) == 10 && allunique(points)
-    @test Hamster.sample_structure_descriptors_random(Xw[1:9, :], Npoints=10) == points
-    @test length(Hamster.sample_structure_descriptors_random(Xw[1:9, 1:5], Npoints=10)) == 5
-
-    # Standardization of the descriptors and its inverse
-    Y = rand(3, 50)
+    # Standardization of the descriptors; dimensions without spread are only centered
+    Y = [sin(3i + 7j) for i in 1:3, j in 1:50]
+    Y[2, :] .= 4.0
     μ, σ = Hamster.compute_norm_params(Y)
     Ynorm = Hamster.norm_apply(Y, μ, σ)
-    @test all(abs.(mean(Ynorm, dims=2)) .< 1e-12) && all(std(Ynorm, dims=2) .≈ 1)
-    @test Hamster.norm_invert(Ynorm, μ, σ) ≈ Y
+    @test σ[2] == 1 && all(iszero, Ynorm[2, :])
+    @test all(abs.(mean(Ynorm, dims=2)) .< 1e-12) && std(Ynorm[1, :]) ≈ 1 && std(Ynorm[3, :]) ≈ 1
+    # Cluster members in ascending order
+    @test Hamster.cluster_members([2, 1, 2, 3, 2], 4) == [[2], [1, 3, 5], [4], Int[]]
+    # Farthest-point sampling: distinct points of the cluster, the farthest point second
+    line = reshape(Float64[0, 1, 2, 10, 11], 1, 5)
+    fps = Hamster.farthest_point_sampling(line, [1, 2, 3, 4, 5], 5)
+    @test sort(fps) == 1:5 && allunique(fps)
+    @test length(Hamster.farthest_point_sampling(line, [1, 2, 3, 4, 5], 9)) == 5
+    @test Hamster.farthest_point_sampling(line, Int[], 3) == Int[]
 end

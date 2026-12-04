@@ -456,8 +456,16 @@ function water_fill(total::Real, weights::Vector{Float64}, caps::Vector{<:Real},
     return baseline .+ surplus_alloc
 end
 
-function calc_npoint_ncluster(descr_dict, Npoints, Ncluster, conf; alpha = get_ml_alpha(conf), Nc_min = get_ml_nc_min(conf), Nc_max = get_ml_nc_max(conf), N_ratio = get_ml_n_ratio(conf))
-    verbosity = get_verbosity(conf)
+"""
+    calc_npoint_ncluster(descr_dict, Npoints, Ncluster, conf; alpha, Nc_min, Nc_max, N_ratio, verbosity) -> Dict
+
+Numbers of data points and clusters `(Np, Nc)` of every key of `descr_dict` (descriptor matrices per key with the weights
+in the last row, see `build_submatrices`; `sample_strat = split`): the `Ncluster` clusters are distributed over the keys
+by the weight `alpha` · variance + (1 - alpha) · summed weight of their descriptors (`water_fill`, at least `nc_min` and
+at most `nc_max` per key), with `n_ratio` data points per cluster (`Npoints / Ncluster` for `n_ratio < 1`). Without keys
+(key `(0,)`), all `Npoints` and `Ncluster` go to the one key.
+"""
+function calc_npoint_ncluster(descr_dict, Npoints, Ncluster, conf; alpha = get_ml_alpha(conf), Nc_min = get_ml_nc_min(conf), Nc_max = get_ml_nc_max(conf), N_ratio = get_ml_n_ratio(conf), verbosity = get_verbosity(conf))
     keys_list = collect(keys(descr_dict))
     N_key = length(keys_list)
     key_dims = get_ml_key_dims(conf)
@@ -527,7 +535,7 @@ function calc_npoint_ncluster(descr_dict, Npoints, Ncluster, conf; alpha = get_m
             np_nc_dict[keys_list[n]] = (Np, Nc)
         end
     end
-    @info "Total Np requested: $Np_total, Total Ncluster requested: $Ncluster_total, Total number of keys: $N_key"
+    verbosity > 0 && @info "Total Np requested: $Np_total, Total Ncluster requested: $Ncluster_total, Total number of keys: $N_key"
     return np_nc_dict
 end
 

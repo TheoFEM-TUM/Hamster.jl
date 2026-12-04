@@ -239,6 +239,15 @@ end
                 @test abs(sum(Hk[1] .- Hermitian(Hk[1]))) < 1e-7
                 @test isfile("ml_params_temp.dat")
             end
+            # The same data points with the same seed (the seed tag, else 1234), independent of the random numbers before
+            set_value!(conf, "seed", 3)
+            points(conf) = (@suppress Logging.with_logger(() -> HamiltonianKernel([strc], [basis], model, comm, conf), NullLogger())).data_points
+            @test sort(points(conf)) == sort(points(conf))
+            # only_sample: the data points are written, then the run stops on all ranks
+            set_value!(conf, "only_sample", true)
+            @test_throws r"only_sample = true" @suppress HamiltonianKernel([strc], [basis], model, comm, conf)
+            @test isfile("ml_params_sample.dat")
+            set_value!(conf, "only_sample", false)
             set_value!(conf, "sample_strat", "ML", "random")
             @test_throws r"unknown, use cluster or split" HamiltonianKernel([strc], [basis], model, comm, conf)
         end
