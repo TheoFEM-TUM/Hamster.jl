@@ -11,7 +11,7 @@ calculations (`ISPIN = 2`) are not supported and give an error.
 # Returns
 - `kpoints::Array{Float64, 2}`: A 3 x nkpts array where each column represents a k-point.
 - `E_bands::Array{Float64, 2}`: An nbands x nkpts array of energy bands.
-- `occs::Array{Float64, 2}`: An nbrand × nkpts array of band occupancies.
+- `occs::Array{Float64, 2}`: An nbands × nkpts array of band occupancies (zero if the file has none).
 """
 function read_eigenval(file::AbstractString, nmax::Int=1000000)
     lines = open_and_read(file)

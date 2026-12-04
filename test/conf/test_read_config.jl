@@ -132,3 +132,10 @@ end
         @test_throws r"loss \(Optimizer block\): \"RMSE\" is not one of MAE, MSE" Hamster.read_config(file)
     end
 end
+
+@testset "Option values begin and end do not open or close blocks" begin
+    blocks = Hamster.split_blocks(["begin Optimizer", "onsite_shift = end", "train_mode = universal", "end",
+                                   "begin Supercell", "XDATCAR = data.h5", "end"])
+    @test [block.header for block in blocks] == [["Optimizer"], ["Supercell"]]
+    @test blocks[1].content == ["onsite_shift = end", "train_mode = universal"]
+end

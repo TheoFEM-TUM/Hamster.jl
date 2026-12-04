@@ -11,7 +11,7 @@ struct EffectiveHamiltonian{T, S1, S2, IT, DC}
     device_ctx :: DC
 end
 
-function EffectiveHamiltonian(strcs, bases, comm, conf=get_empty_conf(); 
+function EffectiveHamiltonian(strcs, bases, comm, conf=get_empty_config(); 
                               tb_model=get_tb_model(conf), 
                               ml_model=get_ml_model(conf),
                               ewald=get_ewald(conf), 
