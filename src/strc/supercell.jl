@@ -18,18 +18,19 @@ Whether `system` is a primitive-cell system: an HDF5 group `<system>_PC` of the 
 is_pc_system(system) = endswith(system, "_PC")
 
 """
-    get_systems(conf; xdatcar=get_xdatcar(conf), mode=get_train_mode(conf), pc_weight=get_pc_weight(conf)) -> Vector{String}
+    get_systems(conf; xdatcar=get_xdatcar(conf), mode=get_train_mode(conf), pc_weight=get_pc_weight(conf), pc_only=get_pc_only(conf)) -> Vector{String}
 
 Return the list of system names available for a given configuration `conf`.
 
 # Arguments
 - `conf`: A configuration object.
 - `xdatcar`, `mode`: the structure file and its mode (the validation trajectory `val_xdatcar` with `val_mode`).
+- `pc_weight`, `pc_only`: the primitive-cell systems (`<system>_PC`) are only listed with `pc_weight ≠ 0` or `pc_only`.
 
 # Returns
 - `Vector{String}`: A list of system names (HDF5 group names or a single system).
 """
-function get_systems(conf; xdatcar=get_xdatcar(conf), mode=get_train_mode(conf), pc_weight=get_pc_weight(conf))
+function get_systems(conf; xdatcar=get_xdatcar(conf), mode=get_train_mode(conf), pc_weight=get_pc_weight(conf), pc_only=get_pc_only(conf))
     strc_file = xdatcar
     filter_systems = get_systems_conf(conf)
     mode = lowercase(mode)
@@ -37,7 +38,7 @@ function get_systems(conf; xdatcar=get_xdatcar(conf), mode=get_train_mode(conf),
     if mode != "pc" && is_universal_strc_file(strc_file)
         h5open(strc_file, "r") do file
             systems = keys(file)
-            if pc_weight == 0
+            if pc_weight == 0 && !pc_only
                 systems = [sys for sys in systems if !is_pc_system(sys)]
             end
             if length(filter_systems) > 0
@@ -483,17 +484,10 @@ function get_config_index_sample(conf=get_empty_config();
         val_config_inds = Int64[]
     end
 
+    # Primitive-cell systems: one configuration, with pc_weight ≠ 0 or pc_only (pc_weight_val, pc_only_val)
     if is_pc_system(system)
-        if pc_weight != 0
-            train_config_inds = [1]
-        else
-            train_config_inds = []
-        end
-        if validate && pc_weight_val != 0
-            val_config_inds = [1]
-        else
-            val_config_inds = []
-        end
+        train_config_inds = pc_weight != 0 || pc_only ? [1] : Int64[]
+        val_config_inds = validate && (pc_weight_val != 0 || pc_only_val) ? [1] : Int64[]
     else
         # pc_only: only the primitive cells are fitted (validated), the supercell configurations are left out
         pc_only && (train_config_inds = Int64[])
@@ -560,7 +554,7 @@ function separate_val_config_inds(conf, comm; rank=0, write_output=false)
     if rank == 0
         message = try
             isfile(xdatcar) || error("val_xdatcar = $xdatcar: file not found.")
-            for system in get_systems(conf, xdatcar=xdatcar, mode=mode, pc_weight=get_pc_weight_val(conf))
+            for system in get_systems(conf, xdatcar=xdatcar, mode=mode, pc_weight=get_pc_weight_val(conf), pc_only=get_pc_only_val(conf))
                 Nframes = number_of_trajectory_frames(xdatcar, system)
                 inds = read_config_inds(get_val_config_inds(conf), "val_config_inds", "val_config_inds", system=system,
                                         missing_ok=system != "")
