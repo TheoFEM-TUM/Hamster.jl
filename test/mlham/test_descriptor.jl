@@ -260,6 +260,8 @@ end
     conf = get_empty_config()
     set_value!(conf, "verbosity", 0)
     quiet(f) = Logging.with_logger(f, NullLogger())
+    # Deterministic, irregular data in [0, 1)
+    pseudo(d, n; s=1) = [mod(sin(12.9898 * (i + 17s) + 78.233 * j) * 43758.5453, 1.0) for i in 1:d, j in 1:n]
 
     # Weight N_strc^weight_factor of every descriptor (N_strc descriptors in its structure), normalized to mean 1
     @test Hamster.get_descriptor_weights([2, 1, 1], -1.0) ≈ [2, 2, 4, 4] ./ 3
@@ -285,7 +287,7 @@ end
 
     # Descriptor matrices per key: overlap type 0 (overlap_scale = 0), Cs-Br and Pb-Br; overlap type 1 for Pb-Br
     cols = [[0, 55, 35], [0, 55, 35], [0, 82, 35], [1, 82, 35], [1, 82, 35], [1, 82, 35]]
-    Xk = Float32.(reduce(hcat, [vcat(c, rand(6), 1.0) for c in cols]))
+    Xk = Float32.(reduce(hcat, [vcat(c, pseudo(6, 1, s=n)[:, 1], 1.0) for (n, c) in enumerate(cols)]))
     sub = Hamster.build_submatrices(Xk, conf)
     @test Set(keys(sub)) == Set([(0, 55, 35), (0, 82, 35), (1, 82, 35)])
     @test size(sub[(0, 55, 35)]) == (10, 2) && size(sub[(1, 82, 35)]) == (10, 3)
@@ -308,7 +310,7 @@ end
     @test Hamster.get_ml_key_dims(conf) == [2]
 
     # Sampling of one key: all k-means variants, standardized descriptors, farthest-point sampling
-    Xw = vcat(rand(9, 200), ones(1, 200))
+    Xw = vcat(pseudo(9, 200), ones(1, 200))
     columns = Set(SVector{9}(c) for c in eachcol(Xw[1:9, :]))
     for kernel_strat in ["Sampling", "Lloyd", "Elkan", "Hamerly", "Coreset"], ml_sampling in ["random", "farthest"]
         points = Hamster.sample_key_descriptors(Xw, Ncluster=5, Npoints=20, kernel_strat=kernel_strat, ml_sampling=ml_sampling,
