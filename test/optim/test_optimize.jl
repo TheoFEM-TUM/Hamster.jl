@@ -115,8 +115,8 @@ end
     set_value!(conf, "offset", "Optimizer", true)
     strc = Structure(conf); basis = Basis(strc, conf)
     ham_train = EffectiveHamiltonian([strc], [basis], comm, conf, rank=rank, nranks=nranks)
-    # Per-structure losses (see Losses) carry the offsets: Nε, Nk, N_eig_avg, N_VBM, N_core, N_weight, systems
-    losses(conf) = Hamster.Losses([8], [56], 8, [0], [0], [1], [""], conf, weights=true)
+    # Per-structure losses (see Losses) carry the offsets: Nε, Nk, N_VBM, N_core, N_weight, systems
+    losses(conf) = Hamster.Losses([8], [56], [0], [0], [1], [""], conf, weights=true)
     optim = GDOptimizer(losses(conf), losses(conf), Hamster.Regularization(conf), Hamster.Adam(Hamster.get_lr(conf)), 3)
     @test all(l -> l.offset_flag, optim.losses) && all(l -> l.offset_flag, optim.val_losses)
     dl = DataLoader(Dict(""=>[1]), Dict(""=>[1]), Dict(""=>8), Dict(""=>8), conf)
