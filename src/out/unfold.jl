@@ -138,12 +138,14 @@ function UnfoldMap(strc, basis, pc_lattice, pc_positions, pc_types; soc=false, t
     Nj = (soc ? 2 : 1) * offset[end]
 
     # Vacancies: site images without an atom
-    vacant = Int64[]; vacant_positions = zeros(3, 0)
-    for q in eachindex(pc_types), Tc in cell_translations(M)
+    vacant = Int64[]; vacant_positions = Vector{Float64}[]
+    translations = cell_translations(M)
+    for q in eachindex(pc_types), Tc in translations
         if (q, Tc) ∉ occupied
-            push!(vacant, q); vacant_positions = hcat(vacant_positions, pc_cart[:, q] + pc_lattice * Tc)
+            push!(vacant, q); push!(vacant_positions, pc_cart[:, q] + pc_lattice * Tc)
         end
     end
+    vacant_positions = isempty(vacant_positions) ? zeros(3, 0) : reduce(hcat, vacant_positions)
     return UnfoldMap(group, reshape(T, 3, :), Nj, Nc, M, site, substituted, unmapped, vacant, vacant_positions)
 end
 
@@ -465,7 +467,7 @@ function kpm_unfold_moments(H̃, V, M; ntasks=4 * Threads.nthreads())
     columns = chunks(1:Nε, n=ntasks)
     μ = zeros(M, Nvec)
     t_prev = copy(V)
-    t_curr = hermitian_mul!(similar(V), H̃, V, ntasks=ntasks)       # T₁ V
+    t_curr = hermitian_mul!(similar(V), H̃, V)       # T₁ V
     μ[1, :] .= vec(real(sum(abs2, V, dims=2)))
     M ≥ 2 && (μ[2, :] .= vec(real(sum(conj(V) .* t_curr, dims=2))))
     t_next = similar(V)
@@ -490,15 +492,15 @@ where the reconstruction has the factor 1/√(1 - x²).
 kpm_interval(Emin, Emax, M) = ((Emin + Emax) / 2, (Emax - Emin) / 2 * (1 + 3π / M) / (1 - 0.005))
 
 """
-    spectral_bounds(H; M=nothing, margin=0.01, ntasks) -> (center, halfwidth)
+    spectral_bounds(H; M=nothing, margin=0.01) -> (center, halfwidth)
 
 Center and half width of an interval that contains the spectrum of the Hermitian sparse matrix `H` (extremal
 eigenvalues from Lanczos), widened by the factor 1 + margin, or for a KPM with `M` moments, see `kpm_interval`.
 """
-function spectral_bounds(H; M=nothing, margin=0.01, ntasks=4 * Threads.nthreads())
+function spectral_bounds(H; M=nothing, margin=0.01)
     x0 = rand(Random.MersenneTwister(1), ComplexF64, size(H, 1))
-    Emax = real(eigsolve(x -> hermitian_mul(H, x, ntasks=ntasks), x0, 1, :LR, ishermitian=true)[1][1])
-    Emin = real(eigsolve(x -> hermitian_mul(H, x, ntasks=ntasks), x0, 1, :SR, ishermitian=true)[1][1])
+    Emax = real(eigsolve(x -> hermitian_mul(H, x), x0, 1, :LR, ishermitian=true)[1][1])
+    Emin = real(eigsolve(x -> hermitian_mul(H, x), x0, 1, :SR, ishermitian=true)[1][1])
     return isnothing(M) ? ((Emin + Emax) / 2, (Emax - Emin) / (2 - 2margin)) : kpm_interval(Emin, Emax, M)
 end
 
@@ -533,7 +535,7 @@ function kpm_unfold_structure(ham, index, umap, ks, M; bands=nothing, band_energ
         end
         Hk isa DeviceHk && return device_kpm_unfold(Hk, V, M)
         H = sparse(first(Hk))
-        c, h = spectral_bounds(H, M=M, ntasks=ntasks)
+        c, h = spectral_bounds(H, M=M)
         return kpm_unfold_moments((H - c * I) ./ h, V, M, ntasks=ntasks), c, h
     end
     results = parallel_k ? tmap(moments, axes(Ks, 2)) : map(moments, axes(Ks, 2))
