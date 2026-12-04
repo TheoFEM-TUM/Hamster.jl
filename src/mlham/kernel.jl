@@ -258,9 +258,9 @@ function HamiltonianKernel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, m
     end
 
     kernel = HamiltonianKernel(params, data_points, sim_params, structure_descriptors, update_ml)
-    sim_mat && return HamiltonianKernelPrecalced(kernel, rank, systems, conf, weights=weights, tol=sp_tol, simmat_prefix=simmat_prefix)
-    # The coverage summary compares every descriptor with every data point, as the kernel evaluated on the fly
+    # As main: the model summary (with the coverage of the descriptors by the data points) also with sim_mat
     write_summary && write_model_summary(kernel, summary_strcs, summary_bases, comm, conf, rank=rank, label=label)
+    sim_mat && return HamiltonianKernelPrecalced(kernel, rank, systems, conf, weights=weights, tol=sp_tol, simmat_prefix=simmat_prefix)
     return kernel
 end
 
@@ -443,7 +443,8 @@ end
 
 The settings in the header (`begin` ... `end`) of the ML parameter file `filename` (with or without `.dat`). Headers
 with `overlap_scale` but without `apply_distortion_scaling` were written by ML_features_GPU, whose descriptor is not
-scaled: they get `apply_distortion_scaling = false` (main's headers have neither).
+scaled and whose keys are the orbital-pair type and the element pair: they get `apply_distortion_scaling = false` and
+`key_dims = 1 2 3` (main's headers have neither).
 """
 function read_ml_header(filename)
     endswith(filename, ".dat") || (filename *= ".dat")
@@ -457,7 +458,11 @@ function read_ml_header(filename)
         key, value = strip.(split(line, '=', limit=2))
         header[lowercase(key)] = value
     end
-    haskey(header, "overlap_scale") && !haskey(header, "apply_distortion_scaling") && (header["apply_distortion_scaling"] = "false")
+    # ML_features_GPU: unscaled descriptor and one key per orbital-pair type and element pair (its defaults)
+    if haskey(header, "overlap_scale") && !haskey(header, "apply_distortion_scaling")
+        header["apply_distortion_scaling"] = "false"
+        haskey(header, "key_dims") || (header["key_dims"] = "1 2 3")
+    end
     return header
 end
 

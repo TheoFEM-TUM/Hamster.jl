@@ -16,7 +16,7 @@ function get_summary_test_config()
     set_value!(conf, "npoints", "ML", 40)
     set_value!(conf, "ncluster", "ML", 10)
     set_value!(conf, "init_params", "ML", "rand")
-    # ML kernel evaluated on the fly (the coverage summary is written for it; precalculated with sim_mat = true)
+    # ML kernel evaluated on the fly (default, as main)
     set_value!(conf, "sim_mat", "ML", false)
     return conf
 end
