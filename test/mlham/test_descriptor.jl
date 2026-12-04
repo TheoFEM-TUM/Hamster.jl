@@ -87,6 +87,20 @@ end
     φ, θs = Hamster.get_angular_descriptors(ri, rj, iaxis, jaxis)
     @test isapprox(φ, 0.0, atol=1e-6)  # Parallel axes should have angle 0
 
+    # Orbitals: d orbitals have no single axis, φ = 0 and θ = acos(T) with T = √(4π/5) Y(n̂) along the bond
+    # (dz2: T = (3cos²θ - 1)/2, i.e. 0 along z and 120° in the xy-plane); p orbitals: angle between axis and bond
+    orb_dz2 = Hamster.Orbital(UInt8(31), Hamster.dz2(), SVector(0.0, 0.0, 1.0))
+    orb_pz = Hamster.Orbital(UInt8(33), Hamster.pz(), SVector(0.0, 0.0, 1.0))
+    orb_px = Hamster.Orbital(UInt8(33), Hamster.px(), SVector(1.0, 0.0, 0.0))
+    φ, θs = Hamster.get_angular_descriptors(SVector(0.0, 0.0, 0.0), SVector(0.0, 0.0, 2.0), orb_dz2, orb_pz)
+    @test φ == 0 && isapprox(θs[1], 0, atol=1e-6) && isapprox(θs[2], π, atol=1e-6)
+    φ, θs = Hamster.get_angular_descriptors(SVector(0.0, 0.0, 0.0), SVector(2.0, 0.0, 0.0), orb_dz2, orb_px)
+    @test φ == 0 && isapprox(θs[1], 2π/3, atol=1e-4) && isapprox(θs[2], π, atol=1e-6)
+    φ, θs = Hamster.get_angular_descriptors(SVector(0.0, 0.0, 0.0), SVector(2.0, 0.0, 0.0), orb_pz, orb_px)
+    @test isapprox(φ, π/2, atol=1e-6) && isapprox(θs, [π/2, π], atol=1e-6)
+    # The same site: the angle of the axis with itself
+    @test Hamster.get_angular_descriptors(SVector(0.0, 0.0, 0.0), SVector(0.0, 0.0, 0.0), orb_dz2, orb_pz)[2] == [0.0, 0.0]
+
     # Test 3: test complete descriptor set
     descriptors = Hamster.get_tb_descriptor(model.hs, model.params, strc, basis, conf)
     @test descriptors isa Vector{SparseMatrixCSC{SVector{ND, Float64}, Int64}}

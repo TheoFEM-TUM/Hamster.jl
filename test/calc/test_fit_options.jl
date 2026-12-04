@@ -244,6 +244,16 @@ end
             no_offset = fit(offset=false)
             with_offset = fit(offset=true, onsite_shift="none")
             @test all(isfinite, with_offset.L_train) && all(isfinite, no_offset.L_train)
+            # onsite_shift = end: the same fit, the onsite parameters shifted once after it; verbosity 2 prints the steps
+            params_none = Hamster.read_params("params.dat")[2]
+            conf = gaas_test_config(data="shifted.h5", niter=10)
+            set_value!(conf, "offset", "Optimizer", true); set_value!(conf, "onsite_shift", "Optimizer", "end")
+            set_value!(conf, "verbosity", 2)
+            shifted_end = Ref{Any}()
+            out = @capture_out shifted_end[] = Hamster.main(comm, conf, rank=rank)
+            @test shifted_end[].L_train ≈ with_offset.L_train
+            @test Hamster.read_params("params.dat")[2] ≠ params_none
+            @test occursin("Learning rate:", out) && occursin("Forward time:", out) && occursin("Onsite shift:", out)
             @test mean(with_offset.L_train[:, end]) < mean(no_offset.L_train[:, end])
             # The onsite shift moves the TB spectrum onto the reference (without changing the loss of the shifted errors)
             shifted = fit(offset=true, onsite_shift="step")
@@ -277,6 +287,22 @@ end
             @test plain.L_train_MAE[1, 1] ≈ weighted.L_train_MAE[1, 1]
             @test !(plain.L_train[1, 1] ≈ weighted.L_train[1, 1])           # the reported loss includes the weights
             @test plain.L_train_BG[1, 1] ≈ weighted.L_train_BG[1, 1]
+        end
+    end
+end
+
+@testset "Training indices of a system with fewer structures than requested (reindex)" begin
+    mktempdir() do dir
+        cd(dir) do
+            conf = gaas_test_config(data="unused.h5")
+            set_value!(conf, "verbosity", 0)
+            # pc mode has one structure: the requested indices 1:3 become 1:1 with reindex, else they are kept
+            local_inds = Dict("" => [1, 2, 3])
+            _, strcs, bases = Hamster.build_hamiltonian(conf, comm, local_inds, mode="pc", reindex=true, write_summary=false)
+            @test length(strcs) == length(bases) == 1 && local_inds[""] == [1]
+            local_inds = Dict("" => [1, 2, 3])
+            Hamster.build_hamiltonian(conf, comm, local_inds, mode="pc", write_summary=false)
+            @test local_inds[""] == [1, 2, 3]
         end
     end
 end
