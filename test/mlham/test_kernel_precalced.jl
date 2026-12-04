@@ -38,7 +38,8 @@ end
     set_value!(conf, "overlap_scale", "ML", 1.0)      # random data points: nonzero overlap types
     set_value!(conf, "verbosity", 0)
 
-    # The first three dimensions are the key of a data point (key_dims = 1 2 3)
+    # The first three dimensions are the key of a data point
+    set_value!(conf, "key_dims", "ML", "1 2 3")
     data_points = [SVector{9, Float64}(1, 31, isodd(i) ? 31 : 33, rand(6)...) for i in 1:10]
     params = rand(10)
     base_kernel = HamiltonianKernel(params, data_points, 0.2, [], false)
@@ -65,7 +66,9 @@ end
     basis = Basis(strc, conf)
     model = TBModel([strc], [basis], comm, conf)
 
-    # sim_mat = true (default): precalculated similarity matrix, sim_mat = false: similarities to all data points on the fly
+    # sim_mat = true: precalculated similarity matrix, sim_mat = false (default): similarities to all data points on the fly
+    @test !Hamster.get_ml_sim_mat(conf)
+    set_value!(conf, "sim_mat", "ML", true)
     @test HamiltonianKernel([strc], [basis], model, comm, conf) isa Hamster.HamiltonianKernelPrecalced
     set_value!(conf, "sim_mat", "ML", false)
     @test !Hamster.get_ml_sim_mat(conf)

@@ -15,7 +15,7 @@ end
     second_point = SVector{9, Float64}(1.0, zeros(8)...)
     descriptor = sparse([1, 1], [1, 2], [point, second_point], 2, 2)
     conf = get_empty_config()
-    @test Hamster.get_ml_sim_mat(conf)  # precalculated similarity matrices by default
+    @test !Hamster.get_ml_sim_mat(conf)  # similarities evaluated on the fly by default (as main)
     kernel = HamiltonianKernel([2.0, 3.0], [point, second_point], 0.5, [[descriptor]], true)
 
     expected = [2.0 * Hamster.exp_sim(point, point, σ=0.5) + 3.0 * Hamster.exp_sim(second_point, point, σ=0.5),
@@ -107,7 +107,8 @@ end
     basis = Basis(strc, conf)
     model = TBModel([strc], [basis], comm, conf)
 
-    # Precalculated similarity matrices (default) and similarities evaluated on the fly (sim_mat = false)
+    # Precalculated similarity matrices (sim_mat = true) and similarities evaluated on the fly (sim_mat = false, default)
+    set_value!(conf, "sim_mat", "ML", true)
     precalced = HamiltonianKernel([strc], [basis], model, comm, conf)
     @test precalced isa Hamster.HamiltonianKernelPrecalced
     Hk = get_hamiltonian(get_hr(precalced, Hamster.Dense(), 1), strc.Rs, zeros(3, 1))
@@ -192,6 +193,8 @@ end
         set_value!(gpu, "init_params", "ML", file * "_gpu.dat")
         Hamster.apply_ml_settings!(gpu)
         @test !Hamster.get_ml_apply_distortion_scaling(gpu) && Hamster.get_ml_overlap_scale(gpu) == 1.0
+        @test Hamster.get_ml_key_dims(gpu) == [1, 2, 3]   # the keys of ML_features_GPU
+        @test Hamster.get_ml_key_dims(get_empty_config()) == Int64[]   # default: no keys (as main)
         @test !haskey(Hamster.read_ml_header(file * "_old"), "apply_distortion_scaling")   # main's header: default (true)
         @test Hamster.read_ml_header(file * "_ids")["apply_distortion_scaling"] == "true"
         # ... and not with overlap_scale = 0 (a header without overlap_scale)
