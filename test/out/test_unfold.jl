@@ -213,6 +213,31 @@
         # Two As vacancies
         strc_2, basis_2, _ = model(gaas_config(defect_poscar("POSCAR_2vac", sites(1), sites(2)[[1, 2, 3, 5, 6, 7]])))
         @test length(Hamster.UnfoldMap(strc_2, basis_2, pc.lattice, pc.rs_atom, pc.atom_types).vacant) == 2
+
+        # Substituted atom with other orbitals than the site: orbitals assigned by type, those without a counterpart unmapped
+        let ga = Hamster.element_to_number("Ga"), as = Hamster.element_to_number("As")
+            orbital(type) = (type = type,)
+            strc_x = (lattice = [6.0 0 0; 0 3.0 0; 0 0 3.0],
+                      ions = [Hamster.Ion(ga, SVector(0.0, 0.0, 0.0), zeros(3)), Hamster.Ion(as, SVector(3.0, 0.0, 0.0), zeros(3))])
+            basis_x = (orbitals = [orbital.([:s, :px, :py, :pz]), orbital.([:px, :s, :dz2])],)
+            umap_x = Hamster.UnfoldMap(strc_x, basis_x, Matrix(3.0I, 3, 3), zeros(3, 1), [ga])
+            @test umap_x.substituted == [2] && isempty(umap_x.unmapped) && isempty(umap_x.vacant)
+            @test umap_x.Nc == 2 && umap_x.Nj == 4
+            @test umap_x.group == [1, 2, 3, 4, 2, 1, 0]
+        end
+
+        # Standard run of the supercell with a vacancy: the defects are reported, and no effective bands (states missing)
+        cd(dir) do
+            conf = gaas_config(joinpath(dir, "POSCAR_vacancy"))
+            set_value!(conf, "verbosity", 1)
+            set_value!(conf, "poscar", "Unfold", joinpath(path, "POSCAR_gaas"))
+            set_value!(conf, "kpoints", "Unfold", joinpath(dir, "kpoints_pc.h5"))
+            out = @capture_out Hamster.main(comm, conf, rank=rank)
+            @test occursin("Unfolding: 0 substituted and 0 unmapped atoms, 1 vacant sites", out)
+            @test occursin("Unfolding: no effective bands, the spectral function does not contain all states", out)
+            @test h5open(f -> !haskey(f, "effective_bands") && haskey(f, "spectral_function"), "unfold.h5")
+        end
+
         # Displaced positions (pos - dist): an atom moved by 0.4 Å is still mapped with tol = 1, not with the default tol
         strc_m = Hamster.Structure(strc.system, strc.lattice, strc.Rs,
                                    [Hamster.Ion(ion.type, ion.pos, i == 1 ? [0.4, 0, 0] : zeros(3)) for (i, ion) in enumerate(strc.ions)],

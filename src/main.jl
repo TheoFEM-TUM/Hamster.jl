@@ -145,21 +145,22 @@ function decide_which_task_to_perform(conf::Config)
 end
 
 """
-    cgroup_memory_limit() -> Union{UInt64, Nothing}
+    cgroup_memory_limit(; cgroup_file="/proc/self/cgroup", root="/sys/fs/cgroup") -> Union{UInt64, Nothing}
 
 Returns the smallest memory limit (`memory.max`, cgroup v2) of the cgroup of this process and all its parent cgroups, or
 `nothing` if there is none (or it cannot be read). Slurm sets the memory limit of a job (`--mem`) on the cgroup of the job,
-a parent of the cgroup of the job step, which Julia itself does not take into account.
+a parent of the cgroup of the job step, which Julia itself does not take into account. `cgroup_file` (the cgroup of the
+process) and `root` (the mount point of the cgroup file system) are only changed in the tests.
 """
-function cgroup_memory_limit()
+function cgroup_memory_limit(; cgroup_file="/proc/self/cgroup", root="/sys/fs/cgroup")
     limit = nothing
     try
-        isfile("/proc/self/cgroup") || return nothing
-        for line in eachline("/proc/self/cgroup")
+        isfile(cgroup_file) || return nothing
+        for line in eachline(cgroup_file)
             startswith(line, "0::") || continue
             path = String(line[4:end])
             while true
-                file = joinpath("/sys/fs/cgroup", lstrip(path, '/'), "memory.max")
+                file = joinpath(root, lstrip(path, '/'), "memory.max")
                 if isfile(file)
                     value = strip(read(file, String))
                     if value != "max"

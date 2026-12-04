@@ -296,6 +296,38 @@ end
     end
 end
 
+@testset "Device path with fixed TB parameters of a structure (target_directory)" begin
+    mktempdir() do dir
+        conf = get_config(filename=joinpath(device_path, "hconf"))
+        set_value!(conf, "poscar", joinpath(device_path, "POSCAR_gaas"))
+        set_value!(conf, "rllm_file", joinpath(device_path, "rllm.dat"))
+        set_value!(conf, "verbosity", 0)
+        strc = Structure(conf); basis = Basis(strc, conf)
+        labels = basis.parameters
+        Hamster.write_params(labels, collect(1.0:length(labels)) ./ length(labels), get_empty_config(), filename=joinpath(dir, "params"))
+        # Structure 2 with the parameters of dir: constant contributions to the device Hamiltonian
+        hams = [EffectiveHamiltonian([strc, strc], [basis, basis], comm, conf, rank=rank, nranks=nranks, subdirs=["missing", dir], device=device)
+                for device in (nothing, ArrayDevice(Array))]
+        ham_cpu, ham_dev = hams
+        @test any(block -> block isa Hamster.DeviceConstantBlock, ham_dev.device_ctx.maps[2].blocks)
+        for index in 1:2
+            @test maxdiff(Matrix.(get_hr(ham_cpu, index)), get_dense_device_hr(ham_dev, index)) < 1e-10
+        end
+        # Gradients: none from the fixed structure; the gradients of a batch are summed per model
+        loss = Loss(2)
+        grads = map(1:2) do index
+            Es, _ = diagonalize(get_hamiltonian(ham_cpu, index, ks_device_test))
+            data = Hamster.EigData(ks_device_test, Es .+ 0.1)
+            _, cache = Hamster.forward(ham_dev, index, loss, data)
+            g = Hamster.device_backward(ham_dev, index, loss, data, cache)
+            @test g.grads[1] ≈ Hamster.backward(ham_dev, index, loss, data, cache, conf).grads[1]
+            g
+        end
+        @test iszero(grads[2].grads[1]) && !iszero(grads[1].grads[1])
+        @test Hamster.model_gradient_input(grads, 1).grad ≈ grads[1].grads[1]
+    end
+end
+
 @testset "Device selection" begin
     conf = get_empty_config()
     @test Hamster.init_device(conf) isa CPUDevice
@@ -313,6 +345,30 @@ end
     @test 0 ≤ Hamster.get_node_local_rank(comm) < MPI.Comm_size(comm)
     H = [rand(ComplexF64, 2, 2)]
     @test Hamster.host_hamiltonians(H) === H
+end
+
+@testset "Number of GPUs of the ranks" begin
+    conf = get_empty_config()
+    @test Hamster.get_num_gpus(conf, comm, "node") == 0                  # device = cpu
+    # Without the CUDA extension, gpu_count is defined here: the distinct (node, GPU) pairs of the ranks
+    if isempty(methods(Hamster.gpu_count))
+        try
+            @eval Hamster.gpu_count() = 2
+            # (methods defined in this testset: called in the latest world)
+            num_gpus() = Base.invokelatest(Hamster.get_num_gpus, conf, comm, "node"; device="gpu")
+            ngpus = num_gpus()
+            rank == 0 && @test ngpus == min(nranks, 2)
+            @eval Hamster.gpu_count() = 0
+            @test num_gpus() == 0
+        finally
+            # Deleting a redefined method restores the one it replaced: delete until none is left
+            for _ in 1:10
+                isempty(methods(Hamster.gpu_count)) && break
+                Base.delete_method(first(methods(Hamster.gpu_count)))
+            end
+        end
+        @test isempty(methods(Hamster.gpu_count))
+    end
 end
 
 @testset "Device SOC parameter gradient and Hr output" begin
