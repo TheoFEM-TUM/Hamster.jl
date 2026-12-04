@@ -90,6 +90,13 @@ end
     # Test 3: test complete descriptor set
     descriptors = Hamster.get_tb_descriptor(model.hs, model.params, strc, basis, conf)
     @test descriptors isa Vector{SparseMatrixCSC{SVector{9, Float64}, Int64}}
+    # overlap_scale = 0 (default): no overlap type; overlap_scale scales the overlap ID, the other entries are unchanged
+    @test all(iszero(d[1]) for D in descriptors for d in nonzeros(D))
+    with_ids = Hamster.get_tb_descriptor(model.hs, model.params, strc, basis, conf, overlap_scale=1.0)
+    @test all(d[1] ≥ 1 for D in with_ids for d in nonzeros(D))
+    @test all(x[2:9] == y[2:9] for (D, E) in zip(descriptors, with_ids) for (x, y) in zip(nonzeros(D), nonzeros(E)))
+    @test all(isapprox(z[1], 2 * y[1]) for (E, F) in zip(with_ids, Hamster.get_tb_descriptor(model.hs, model.params, strc, basis, conf, overlap_scale=2.0))
+              for (y, z) in zip(nonzeros(E), nonzeros(F)))
 
     # Test 4: test descriptor sampler
     # The descriptors (9 dimensions) with the weight of every descriptor in the last row
@@ -136,6 +143,7 @@ end
     #set_value!(conf, "init_params", "ML", joinpath(path, "ml_params.dat"))
     set_value!(conf, "init_params", "ML", "zeros")
     set_value!(conf, "verbosity", 0)
+    set_value!(conf, "overlap_scale", "ML", 1.0)        # with the overlap IDs (on-site IDs tested below)
 
     strc_1 = Structure(conf); basis_1 = Basis(strc_1, conf); model_1 = TBModel(strc_1, basis_1, conf)
     descriptors_1 = Hamster.get_tb_descriptor(model_1.hs, model_1.params, strc_1, basis_1, conf)

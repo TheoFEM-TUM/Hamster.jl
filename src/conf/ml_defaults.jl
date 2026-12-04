@@ -24,7 +24,10 @@
     key_dims=1 2 3
 
 The `key_dims` tag sets the descriptor dimensions that form the key of a descriptor (1: overlap type of the orbital pair,
-2 and 3: atomic numbers). Only use discrete dimensions. `key_dims = 0` switches the keys off.
+2 and 3: atomic numbers). Only use discrete dimensions. `key_dims = 0` switches the keys off. With `overlap_scale = 0`
+(default), the overlap type is 0 for all matrix elements, so dimension 1 does not split the keys. The dimensions are
+counted in the 9-dimensional descriptor: `key_dims` of earlier versions with the 8-dimensional descriptor (without the
+overlap type) shift by one, e.g. `1 2` (atomic numbers) becomes `2 3`.
 """
 function get_ml_key_dims(conf::Config)::Vector{Int64}
     key_dims = conf("key_dims", "ML")
@@ -52,7 +55,7 @@ end
 # ====================
 @configtag Z_scale Float64 1.0 "scaling factor of the atomic numbers in the descriptor." "ML" category="descriptor" see_also=["R_scale", "overlap_scale"]
 @configtag R_scale Float64 1.0 "scaling factor of the distance in the descriptor." "ML" category="descriptor"
-@configtag overlap_scale Float64 1.0 "scaling factor of the overlap type (orbital pair) in the descriptor." "ML" category="descriptor"
+@configtag overlap_scale Float64 0.0 "scaling factor of the overlap type (orbital pair; first descriptor dimension). 0: no overlap type, i.e. matrix elements of all orbital pairs share the data points, as with the 8-dimensional descriptor of earlier versions (whose ml_params.dat files can then be read); 1: separate data points for every orbital pair and for on-site and neighbor elements." "ML" category="descriptor" see_also=["key_dims"]
 @configtag sample_strat String "cluster" "strategy for sampling the data points: cluster (k-means per rank), single_rank (all descriptors on rank 0), cluster_single (per structure) or split (per descriptor key, the keys distributed over the ranks)." "ML" category="data points" values=["cluster", "single_rank", "cluster_single", "split"] see_also=["npoints", "ncluster", "key_dims"]
 @configtag kernel_strat String "Sampling" "clustering of the descriptors of a key before the data points are drawn: Sampling, Coreset, Lloyd, Elkan, Hamerly (k-means variants)." "ML" category="data points" values=["Sampling", "Sample", "Coreset", "Lloyd", "Elkan", "Hamerly"]
 @configtag sample_norm Bool false "standardize the descriptors (zero mean, unit variance per dimension) before clustering and sampling." "ML" category="data points"

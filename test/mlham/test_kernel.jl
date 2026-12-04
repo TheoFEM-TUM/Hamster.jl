@@ -45,6 +45,7 @@ end
     set_value!(conf, "sim_params", "ML", 0.2)
     set_value!(conf, "env_scale", "ML", 0.8)
     set_value!(conf, "apply_distortion", "ML", false)
+    set_value!(conf, "overlap_scale", "ML", 1.0)      # random data points: nonzero overlap types
 
     N = 10
     params = rand(10)
@@ -143,7 +144,8 @@ end
                              ("key_dims", "1 3"))
             set_value!(fitted, key, "ML", value)
         end
-        kernel = HamiltonianKernel([1.0, 2.0], [SVector{9}(fill(0.1, 9)), SVector{9}(fill(0.3, 9))], 0.2, [], false)
+        # data points without overlap type (overlap_scale = 0, default)
+        kernel = HamiltonianKernel([1.0, 2.0], [SVector{9}([0.0; fill(0.1, 8)]), SVector{9}([0.0; fill(0.3, 8)])], 0.2, [], false)
         write_params(kernel, fitted, filename=file)
         header = Hamster.read_ml_header(file)
         @test Set(keys(header)) == Set(vcat(lowercase.(Hamster.ML_HEADER_TAGS), "rcut_pair_selection"))   # + Options tag of the pair set
@@ -166,11 +168,32 @@ end
 
         # Files with the header of earlier versions keep the defaults for the missing settings
         write(file * "_old.dat", "begin unknown\n  rcut = 5.5\n  sim_params = 0.2\n  env_scale = 1.0\n" *
-                                 "  apply_distortion = false\n  apply_orthogonality = false\nend\n\n1.0 " * join(fill("0.1", 9), " ") * "\n")
+                                 "  apply_distortion = false\n  apply_orthogonality = false\nend\n\n1.0 0.0 " * join(fill("0.1", 8), " ") * "\n")
         old = get_empty_config()
         set_value!(old, "init_params", "ML", file * "_old.dat")
         Hamster.apply_ml_settings!(old)
         @test Hamster.get_ml_strc_scale(old) == 1.0 && Hamster.get_ml_sim_params(old) == 0.2
         @test Hamster.read_ml_params(old, filename=file * "_old")[1] == [1.0]
+
+        # overlap_scale is stored in the header: data points with overlap types are read with the overlap_scale of the fit
+        with_ids = get_empty_config()
+        set_value!(with_ids, "overlap_scale", "ML", 1.0)
+        write_params(HamiltonianKernel([1.0], [SVector{9}([3.0; fill(0.1, 8)])], 0.1, [], false), with_ids, filename=file * "_ids")
+        @test Hamster.read_ml_header(file * "_ids.dat")["overlap_scale"] == "1.0"
+        ids = get_empty_config()
+        set_value!(ids, "init_params", "ML", file * "_ids.dat")
+        Hamster.apply_ml_settings!(ids)
+        @test Hamster.get_ml_overlap_scale(ids) == 1.0
+        @test Hamster.read_ml_params(ids, filename=file * "_ids")[2] == [SVector{9}([3.0; fill(0.1, 8)])]
+        # ... and not with overlap_scale = 0 (a header without overlap_scale)
+        write(file * "_ids_old.dat", "begin unknown\n  rcut = 5.5\nend\n\n1.0 3.0 " * join(fill("0.1", 8), " ") * "\n")
+        @test_throws r"have overlap types .* but overlap_scale = 0" Hamster.read_ml_params(get_empty_config(), filename=file * "_ids_old")
+
+        # Data points of the 8-dimensional descriptor (without the overlap type): overlap type 0 with overlap_scale = 0
+        write(file * "_8d.dat", "begin unknown\n  rcut = 5.5\nend\n\n1.5 " * join(fill("0.2", 8), " ") * "\n")
+        @test Hamster.read_ml_params(get_empty_config(), filename=file * "_8d") == ([1.5], [SVector{9}([0.0; fill(0.2, 8)])])
+        @test_throws r"files without the overlap type need overlap_scale = 0" Hamster.read_ml_params(ids, filename=file * "_8d")
+        write(file * "_7d.dat", "begin unknown\n  rcut = 5.5\nend\n\n1.5 " * join(fill("0.2", 7), " ") * "\n")
+        @test_throws r"another version of the descriptor" Hamster.read_ml_params(get_empty_config(), filename=file * "_7d")
     end
 end
