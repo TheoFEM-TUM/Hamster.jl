@@ -30,7 +30,8 @@ function EffectiveHamiltonian(strcs, bases, comm, conf=get_empty_config();
                               training=false,
                               keep_rllm=false,
                               sparse_iterators=true,
-                              subdirs=nothing)
+                              subdirs=nothing,
+                              simmat_prefix="simmat_train")
 
     if isempty(strcs) && isempty(bases)
         return EffectiveHamiltonian(0, Nothing[], String[], Dense(), Dense(), 1e-10, Tuple{Int64, Int64, Int64}[], false, [zeros(3, 1)], nothing)
@@ -63,8 +64,8 @@ function EffectiveHamiltonian(strcs, bases, comm, conf=get_empty_config();
         if rank == 0 && verbosity > 1; println("   Getting ML model..."); end
         begin_time = MPI.Wtime()
         isnothing(ml_data_points) && apply_ml_settings!(conf)
-        kernel = HamiltonianKernel(strcs, bases, models[1], comm, conf, rank=rank, nranks=nranks, data_points=ml_data_points,
-                                   label=label, write_summary=write_summary)
+        kernel = HamiltonianKernel(strcs, bases, models[1], comm, conf, ml_data_points, rank=rank, nranks=nranks,
+                                   simmat_prefix=simmat_prefix, label=label, write_summary=write_summary)
         models = (models..., kernel)
         ml_time = MPI.Wtime() - begin_time
         if rank == 0 && verbosity > 1; println("    ML time: $ml_time s"); end

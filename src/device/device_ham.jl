@@ -15,13 +15,19 @@ struct DeviceContext{D, L}
     param_cache :: Dict{Int64, Tuple{Vector{Float64}, Any}}
 end
 
-function DeviceContext(device, models, strcs, bases, conf=get_empty_config(); soc=get_soc(conf))
-    # The host arrays of the structures are built in parallel, the transfers to the device one after another
-    hosts = tmap(eachindex(strcs)) do index
-        Nε = soc ? 2 * length(bases[index]) : length(bases[index])
-        host_linear_map(models, index, Nε, size(strcs[index].Rs, 2), soc=soc)
+function DeviceContext(device, models, strcs, bases, conf=get_empty_config(); soc=get_soc(conf), nbatch=get_nbatch(conf))
+    # The host arrays of the structures are built in parallel, the transfers to the device one after another.
+    # With nbatch > 1, the SimMats of the kernel models are only loaded for one batch of structures at a time.
+    batches = map(chunks(eachindex(strcs), n=nbatch)) do indices
+        nbatch > 1 && foreach(model -> model isa HamiltonianKernelPrecalced && load_simmats!(model, indices), models)
+        hosts = tmap(indices) do index
+            Nε = soc ? 2 * length(bases[index]) : length(bases[index])
+            host_linear_map(models, index, Nε, size(strcs[index].Rs, 2), soc=soc)
+        end
+        nbatch > 1 && foreach(model -> model isa HamiltonianKernelPrecalced && unload_simmats!(model, indices), models)
+        return [DeviceLinearMap(host, device) for host in hosts]
     end
-    maps = [DeviceLinearMap(host, device) for host in hosts]
+    maps = reduce(vcat, batches, init=DeviceLinearMap[])
     return DeviceContext(device, maps, get_neig(conf), get_eig_target(conf), get_eigsolver(conf),
         Dict{Tuple{Int64, UInt64}, Any}(), Dict{Int64, Tuple{Vector{Float64}, Any}}())
 end

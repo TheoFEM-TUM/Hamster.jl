@@ -147,7 +147,8 @@ end
 function save_model_parameters(file, model::Union{HamiltonianKernel,HamiltonianKernelPrecalced})
     points = model isa HamiltonianKernel ? model.data_points : model.kp.datapoints
     file["model/ml/params"] = model.params
-    file["model/ml/points"] = reshape(collect(Iterators.flatten(points)), 8, length(points))
+    D = isempty(points) ? ML_DESCRIPTOR_DIM : length(first(points))
+    file["model/ml/points"] = reshape(collect(Iterators.flatten(points)), D, length(points))
     file["model/ml/sim_params"] = model.sim_params
 end
 
@@ -291,7 +292,16 @@ function model_ml_parameters(conf)
     h5open(get_model_file(conf), "r") do file
         params = read(file["model/ml/params"])
         points = read(file["model/ml/points"])
-        size(points) == (8, length(params)) || error("Invalid ML support-point dimensions")
-        params, [SVector{8,Float64}(points[:,i]) for i in axes(points, 2)]
+        size(points, 2) == length(params) || error("Invalid ML support-point dimensions")
+        # Models of the 8-dimensional descriptor (without the overlap type) are the descriptor with overlap_scale = 0
+        if size(points, 1) == ML_DESCRIPTOR_DIM - 1 && iszero(get_ml_overlap_scale(conf))
+            points = vcat(zeros(1, size(points, 2)), points)
+        end
+        size(points, 1) == ML_DESCRIPTOR_DIM ||
+            error("The ML data points of the model file have $(size(points, 1)) dimensions, but the ML descriptor has " *
+                  "$ML_DESCRIPTOR_DIM (overlap type, atomic numbers, distance, angles, environment)" *
+                  (size(points, 1) == ML_DESCRIPTOR_DIM - 1 ? ": models without the overlap type need overlap_scale = 0 in the ML block." :
+                                                              "; the model was saved with another version of the descriptor."))
+        params, [SVector{ML_DESCRIPTOR_DIM,Float64}(points[:,i]) for i in axes(points, 2)]
     end
 end

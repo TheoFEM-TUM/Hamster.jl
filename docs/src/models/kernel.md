@@ -38,18 +38,68 @@ and evaluation models use the data points of the training (or loaded) model, so 
 training data cover new structures, e.g. larger cells.
 
 
+## Descriptor and data points
+
+Every matrix element is described by a 9-dimensional descriptor
+
+```
+[overlap type, Z₁, Z₂, Δr, φ, θ₁, θ₂, env_i, env_j]
+```
+
+with the overlap type of the orbital pair, the atomic numbers, the distance, the angle between the orbital axes, the
+angles of the two orbitals to the bond and the environment of the two orbitals. The ML correction of a matrix element is
+``\sum_k c_k \exp(-|x - d_k|^2 / 2\sigma^2)`` over the data points ``d_k`` (``\sigma`` = `sim_params`).
+
+| Tag (`ML` block) | Default | Effect |
+|---|---|---|
+| `overlap_scale` | `0` | Factor of the overlap type. `0`: the overlap type is 0 for all matrix elements, so all orbital pairs share the data points (the 8-dimensional descriptor of earlier versions; their `ml_params.dat` files are read with a zero first column). `1`: separate data points for every orbital pair and for on-site and neighbor elements. |
+| `apply_distortion_scaling` | `true` | With `apply_distortion` or `apply_distance_distortion`: distance ``\Delta r / r_\mathrm{cut} \cdot`` `strc_scale`, angles ``/ 2\pi \cdot`` `strc_scale`; the environment always ``\cdot`` `env_scale`. `false`: distances in Å, angles in radians, environment unscaled; `strc_scale` and `env_scale` only weight the clustering of `sample_strat = split`. |
+| `sample_strat` | `cluster` | How the data points are drawn, see below. |
+
+The data points are drawn from the descriptors of the training structures:
+
+- `sample_strat = cluster`: k-means with `ncluster` clusters of the descriptors of every MPI rank, then `npoints / nranks`
+  points per rank, shared out over the clusters by size and spread (`alpha`) and drawn randomly or by farthest-point
+  sampling (`sampling`). The random numbers follow `seed`.
+- `sample_strat = split`: the descriptors are grouped by their key (`key_dims`), the clusters are shared out over the
+  keys by the variance and number of their descriptors (`alpha`, `nc_min`, `nc_max`, `n_ratio`), and the keys are
+  distributed over the ranks. Every key is clustered with the weights `overlap_scale`, `Z_scale`, `R_scale` (and
+  `strc_scale`, `env_scale` with `apply_distortion_scaling = false`) per dimension (`kernel_strat`, `sample_norm`), the
+  descriptors of a structure weighted with ``N_\mathrm{strc}^f`` (`weight_factor` = ``f``). The sampling is
+  deterministic (independent of `seed`); identical data points are merged, and their number weights the gradient of
+  their parameter.
+
+`key_dims` (default: none) counts the dimensions of the 9-dimensional descriptor (1: overlap type, 2 and 3: atomic
+numbers); `key_dims` of the 8-dimensional descriptor of earlier versions shift by one, e.g. `1 2` becomes `2 3`. Without
+`key_dims`, `sample_strat = split` treats all descriptors as one key.
+
+The defaults (`overlap_scale = 0`, `apply_distortion_scaling = true`, `sample_strat = cluster`, no `key_dims`,
+`sim_mat = false`) give the model of the `main` branch. Fits of the `ML_features_GPU` branch used other settings; to be
+refitted the same way, the `ML` block needs
+
+```
+overlap_scale = 1
+apply_distortion_scaling = false
+sample_strat = split
+key_dims = 1 2 3
+sim_mat = true
+```
+
+Their `ml_params.dat` files are read with `overlap_scale`, `apply_distortion_scaling` and `key_dims` from the header
+automatically (see [Parameter file](#Parameter-file)); `sim_mat = true` must still be set.
+
 ## Precomputed similarities (`sim_mat`)
 
-With `sim_mat = true` in the `ML` block, Hamster computes the similarities between the descriptor of every matrix
+With `sim_mat = true` in the `ML` block (default: `false`), Hamster computes the similarities between the descriptor of every matrix
 element and the kernel points once, when the model is built, and keeps those above `sim_tol`. With `key_dims`, only the
 kernel points with the same values of these (discrete) descriptor dimensions are compared, e.g. the same pair of
 species. Building a Hamiltonian is then a sparse product of the stored similarities with the parameters, which saves
 the kernel evaluation in every iteration of a fit.
 
-The stored similarities take about 12 bytes each (one `Float64` value and one `Int32` index, packed per lattice
-vector). How many are kept depends on the number of kernel points and their width `sim_params`: with thousands of kernel
+The stored similarities take about 8 bytes each (one `Float32` value and one `Int32` index, packed per lattice
+vector; the similarities lie between `sim_tol` and 1, so `Float32` is accurate to about 1e-7). How many are kept depends on the number of kernel points and their width `sim_params`: with thousands of kernel
 points, every matrix element can keep hundreds of them, and the precomputed matrix then needs far more memory than the
-descriptors themselves (64 bytes per matrix element). For a single evaluation, e.g. a standard run of large cells, the
+descriptors themselves (72 bytes per matrix element). For a single evaluation, e.g. a standard run of large cells, the
 direct evaluation (`sim_mat = false`) is therefore usually faster and needs less memory. The direct evaluation is also
 exact, while the precomputed matrix drops the similarities below `sim_tol`.
 
@@ -59,8 +109,16 @@ exact, while the precomputed matrix drops the similarities below `sim_tol`.
 ## Parameter file
 
 A fit writes the ML parameters and data points to `ml_params.dat` (tag `filename` of the `ML` block). Its header lists
-the settings that define the model: `rcut`, `sim_params`, `env_scale`, `strc_scale`, `apply_distortion`,
-`apply_distance_distortion`, `apply_orthogonality` and `key_dims` (if set). When the file is loaded (`init_params` of
+the settings that define the model: `rcut`, `sim_params`, `env_scale`, `Z_scale`, `overlap_scale`, `strc_scale`,
+`R_scale`, `apply_distortion`, `apply_distance_distortion`, `apply_distortion_scaling`, `apply_orthogonality` and
+`key_dims`, and the pair
+selection of the Options block (`rcut_pair_selection` and the pair cutoffs `rcut_<A>_<B>`, which must agree with the
+config file). The data points have the 9 dimensions of the descriptor. Files with the 8-dimensional data points of
+earlier versions (without the overlap type) are read with `overlap_scale = 0` (the default), as data points with overlap
+type 0; other numbers of dimensions raise an error. When the file is loaded (`init_params` of
 the `ML` block, or `filename` with `mode = expand`), settings that are not given in the `ML` block are taken from the
-header, so the model is used with the settings it was fitted with. Settings that are given and differ raise an error.
-Files of earlier versions, whose header has only some of these settings, use the defaults for the others.
+header, so the model is used with the settings it was fitted with. Settings that are given and differ raise an error (not in hyperparameter optimizations, which vary them).
+Files of earlier versions, whose header has only some of these settings, use the defaults for the others; files of the
+`ML_features_GPU` branch (with `overlap_scale` but without `apply_distortion_scaling` in the header) are read with
+`apply_distortion_scaling = false`, the unscaled descriptor they were fitted with, and, if their header has no
+`key_dims`, with `key_dims = 1 2 3`.
