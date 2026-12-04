@@ -351,3 +351,31 @@ When the model is built in a Hamster run, a summary of the model size is appende
 are not included, since the summary is written at initialization):
 
 ```
+================================================================================
+  TB Model Summary (training set)
+--------------------------------------------------------------------------------
+      structures:                  6
+      atoms per structure:         96
+      orbitals per structure:      104 (total 624)
+      R vectors per structure:     23
+      parameters:                  15
+        per shell:                 onsite 6, NN1 9
+        per ion pair:              Br+Br 4, Br+Pb 3, Pb+Pb 8
+      geometry tensor entries:     35056 (0.5 MB)
+================================================================================
+```
+
+With `sepNN = true`, the summary also lists the nearest-neighbor cutoff of every ion pair and the number of bonds of
+all structures with the `NN1` and `NN2` parameters:
+
+```
+  Nearest-neighbor labels (sepNN): bonds of all structures
+    ion pair          cutoff (Å)    NN1 bonds    NN2 bonds
+    Si+Si                  3.096          128          768
+```
+
+In distorted structures, all nearest-neighbor bonds should keep the `NN1` label (here 4 bonds per Si atom).
+
+Ranges (`min - max`) are given if the structures differ in size. The geometry tensor entries are the stored non-zero
+elements of ``h_{vR}`` of all structures, which dominate the memory of the TB model.
+
