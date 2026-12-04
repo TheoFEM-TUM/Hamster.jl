@@ -24,6 +24,7 @@ function local_structure_indices(conf, comm; optimize, rank=0, nranks=1, write_o
               "or give val_config_inds.")
     end
     verbosity = get_verbosity(conf)
+    rank == 0 && optimize && warn_pc_weight_sentinel(conf)
     if rank == 0 && verbosity > 0
         Nval = optimize && get_validate(conf) ? sum(length, values(val_inds), init=0) : 0
         keys(train_inds) ≠ Set([""]) && println("Number of systems: ", length(train_inds), ", number of ranks: $nranks")
@@ -48,6 +49,22 @@ function local_structure_indices(conf, comm; optimize, rank=0, nranks=1, write_o
                 "$(sum(length, values(local_val_inds), init=0)) val_inds")
     end
     return local_train_inds, local_val_inds
+end
+
+"""
+    warn_pc_weight_sentinel(conf)
+
+Warn if `pc_weight × Nconf` (or `pc_weight_val × Nconf`) exceeds 100000 without `pc_only` (`pc_only_val`): earlier
+versions fitted only the primitive cells then, now the supercell configurations stay in the data with weight 1.
+"""
+function warn_pc_weight_sentinel(conf)
+    for (weight, only, tag) in ((get_pc_weight(conf), get_pc_only(conf), "pc_weight"),
+                                (get_pc_weight_val(conf), get_pc_only_val(conf), "pc_weight_val"))
+        if weight > 100000 && !only
+            @warn "$tag × Nconf = $weight > 100000 no longer leaves out the supercell configurations; set " *
+                  "$(tag == "pc_weight" ? "pc_only" : "pc_only_val") = true to use only the primitive cells."
+        end
+    end
 end
 
 """
