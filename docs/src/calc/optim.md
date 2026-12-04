@@ -31,18 +31,20 @@ eigenvalues and structures, as in earlier versions.
 
 ### Reported loss and gradient weights
 
-Two options only reweight the gradient, to put more weight on badly fitted eigenvalues or structures:
+Two options put more weight on badly fitted eigenvalues or structures (both off by default):
 
-- `ls_weight = true`: the gradient of every error is multiplied by its size relative to the mean error of its band over
-  the k-points (`|Δε| / mean_k |Δε|`, with `min_delta` added to `|Δε|`).
-- `system_ls_weight = true`: the gradient of every structure is multiplied by its loss relative to the
-  (`pc_weight`-weighted) mean loss of all structures.
+- `ls_weight = true`: every error is weighted by its size relative to the mean error of its band over the k-points
+  (`|Δε| / mean_k |Δε|`, with `min_delta` added to `|Δε|`). The weights are held fixed in the gradient.
+- `system_ls_weight = true`: the loss of every structure is weighted by its loss relative to the (`pc_weight`-weighted)
+  mean loss of all structures.
 
-The reported losses are not affected: the training and validation loss in `hamster.out` and `hamster_out.h5`, the
-objective of a hyperparameter optimization and the metric of early stopping are always the loss above (without these
-factors), so fits with and without the options can be compared directly. The MAE is the plain mean absolute error of
-the eigenvalues, the band gap error (`BG`) the mean over the structures with `N_VBM` (`NaN` if no structure has it).
-The losses per system are the plain means over the structures of the system.
+The reported loss is the loss that the fit minimizes, with these weights: the training and validation loss in
+`hamster.out` and `hamster_out.h5`, the objective of a hyperparameter optimization (`metric = loss`) and the metric of
+early stopping (`early_stopping_metric = loss`). With both options off, it is the loss above, as in earlier versions
+of main; with them, it is larger than the plain loss, since large errors count more, so compare fits with different
+settings by the MAE and the band gap error. The MAE is the plain mean absolute error of the eigenvalues, the band gap
+error (`BG`) the mean over the structures with `N_VBM` (`NaN` if no structure has it). The losses per system are the
+means of the structure losses (with `ls_weight`) over the structures of the system.
 
 ### Learning rate
 

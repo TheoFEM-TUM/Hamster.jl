@@ -99,7 +99,7 @@ end
 end
 
 @testset "Reported losses and gradient weights" begin
-    # Per system: the plain mean over the structures (pc_weight only weights the total); band gap errors only of the
+    # Per system: the mean of the structure losses (pc_weight only weights the total); band gap errors only of the
     # structures with band edges
     prof = HamsterProfiler(3, Niter=2, Nbatch=1)
     Hamster.record_system_losses!(prof.L_train_system, prof.L_train_system_MAE, prof.L_train_system_BG, (1, 2),
@@ -112,6 +112,10 @@ end
     L, MAE, BG = Hamster.weighted_means([1.0, 2.0, 4.0], [0.1, 0.2, 0.3], [NaN, 0.5, 1.5], [2.0, 1.0, 1.0], 4.0, MPI.COMM_SELF)
     @test L ≈ 2 && MAE ≈ 0.175 && BG ≈ 1
     @test isnan(Hamster.weighted_means([1.0], [0.1], [NaN], [1.0], 1.0, MPI.COMM_SELF)[3])
+    # The loss with the structure weights of system_ls_weight (normalized by the summed pc_weight), MAE and BG without
+    L, MAE, BG = Hamster.weighted_means([1.0, 2.0, 4.0], [0.1, 0.2, 0.3], [NaN, 0.5, 1.5], [2.0, 1.0, 1.0], 4.0, MPI.COMM_SELF,
+                                        loss_weights=[1.0, 1.0, 2.0])
+    @test L ≈ 2.75 && MAE ≈ 0.175 && BG ≈ 1
 
     # With ls_weight, the gradient is that of the loss with the relative error weights held fixed (finite differences)
     Nε, Nk = 4, 6
@@ -123,8 +127,8 @@ end
         frozen(y′) = wE' * (abs.(y′ - ŷ) .^ n .* w) * wk / (sum(wE) * sum(wk))
         @test Hamster.forward(l, y, ŷ) ≈ frozen(y)
         @test Hamster.backward(l, y, ŷ) ≈ FiniteDiff.finite_difference_gradient(frozen, y)
-        # The reported loss leaves the error weights out
-        @test Hamster.forward(y, l, Hamster.EigData(rand(3, Nk), ŷ))[1] ≈ wE' * (abs.(y - ŷ) .^ n) * wk / (sum(wE) * sum(wk))
+        # The reported loss is the minimized one, with the error weights
+        @test Hamster.forward(y, l, Hamster.EigData(rand(3, Nk), ŷ))[1] ≈ frozen(y)
     end
 end
 

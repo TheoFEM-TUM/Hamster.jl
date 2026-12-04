@@ -257,12 +257,12 @@ end
     # With ls_weight, each error is additionally weighted by its size relative to the mean error of its band ...
     w = abs.(Δy) ./ vec(mean(abs.(Δy), dims=2))
     @test Hamster.forward(weighted, y, ŷ) ≈ wE' * (Δy .^ 2 .* w) * wk / (sum(wE) * sum(wk))
-    # ... in the loss that the gradient minimizes; the reported loss leaves these weights out
+    # ... in the loss that the gradient minimizes, which is also the reported loss
     @test Hamster.forward(weighted, y, ŷ, error_weighting=false) ≈ Hamster.forward(unweighted, y, ŷ)
     data = Hamster.EigData(rand(3, Nk), ŷ)
     L, MAE, BG, L_weighted = Hamster.forward(y, weighted, data)
-    @test L ≈ Hamster.forward(unweighted, y, ŷ)
-    @test L_weighted ≈ Hamster.forward(weighted, y, ŷ)
+    @test L ≈ Hamster.forward(weighted, y, ŷ)
+    @test L_weighted == L
     @test MAE ≈ mean(abs.(Δy)) && BG ≥ 0
     @test Hamster.forward(y, unweighted, data)[4] == Hamster.forward(y, unweighted, data)[1]
 
