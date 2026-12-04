@@ -2,7 +2,7 @@
 
 ## Model Summary
 
-When the model is built in a Hamster run with `sim_mat = false`, a summary is appended to `hamster.out`, with the number of descriptor
+When the model is built in a Hamster run, a summary is appended to `hamster.out`, with the number of descriptor
 vectors (one per matrix element of all structures) and the coverage of the descriptors by the data points of the
 kernel:
 
@@ -69,16 +69,28 @@ The data points are drawn from the descriptors of the training structures:
   deterministic (independent of `seed`); identical data points are merged, and their number weights the gradient of
   their parameter.
 
-`key_dims` counts the dimensions of the 9-dimensional descriptor (1: overlap type, 2 and 3: atomic numbers); `key_dims`
-of the 8-dimensional descriptor of earlier versions shift by one, e.g. `1 2` becomes `2 3`.
+`key_dims` (default: none) counts the dimensions of the 9-dimensional descriptor (1: overlap type, 2 and 3: atomic
+numbers); `key_dims` of the 8-dimensional descriptor of earlier versions shift by one, e.g. `1 2` becomes `2 3`. Without
+`key_dims`, `sample_strat = split` treats all descriptors as one key.
 
-Fits of the `ML_features_GPU` branch used `overlap_scale = 1`, `apply_distortion_scaling = false` and, to be refitted
-the same way, need `sample_strat = split`. Their `ml_params.dat` files are read with the first two settings
-automatically (see [Parameter file](#Parameter-file)).
+The defaults (`overlap_scale = 0`, `apply_distortion_scaling = true`, `sample_strat = cluster`, no `key_dims`,
+`sim_mat = false`) give the model of the `main` branch. Fits of the `ML_features_GPU` branch used other settings; to be
+refitted the same way, the `ML` block needs
+
+```
+overlap_scale = 1
+apply_distortion_scaling = false
+sample_strat = split
+key_dims = 1 2 3
+sim_mat = true
+```
+
+Their `ml_params.dat` files are read with `overlap_scale`, `apply_distortion_scaling` and `key_dims` from the header
+automatically (see [Parameter file](#Parameter-file)); `sim_mat = true` must still be set.
 
 ## Precomputed similarities (`sim_mat`)
 
-With `sim_mat = true` in the `ML` block (default), Hamster computes the similarities between the descriptor of every matrix
+With `sim_mat = true` in the `ML` block (default: `false`), Hamster computes the similarities between the descriptor of every matrix
 element and the kernel points once, when the model is built, and keeps those above `sim_tol`. With `key_dims`, only the
 kernel points with the same values of these (discrete) descriptor dimensions are compared, e.g. the same pair of
 species. Building a Hamiltonian is then a sparse product of the stored similarities with the parameters, which saves
@@ -108,4 +120,5 @@ the `ML` block, or `filename` with `mode = expand`), settings that are not given
 header, so the model is used with the settings it was fitted with. Settings that are given and differ raise an error (not in hyperparameter optimizations, which vary them).
 Files of earlier versions, whose header has only some of these settings, use the defaults for the others; files of the
 `ML_features_GPU` branch (with `overlap_scale` but without `apply_distortion_scaling` in the header) are read with
-`apply_distortion_scaling = false`, the unscaled descriptor they were fitted with.
+`apply_distortion_scaling = false`, the unscaled descriptor they were fitted with, and, if their header has no
+`key_dims`, with `key_dims = 1 2 3`.
