@@ -105,10 +105,3 @@ Pages = ["out/unfold.jl"]
 Modules = [Hamster]
 Pages = ["device/threads.jl", "device/device.jl", "device/kernels.jl", "device/linear_map.jl", "device/device_ham.jl"]
 ```
-
-# Automatic band minimum
-
-```@autodocs
-Modules = [Hamster]
-Pages = ["auto_bandmin/POTCAR_subshells.jl", "auto_bandmin/get_bandmin.jl", "auto_bandmin/hamster_subshells.jl"]
-```

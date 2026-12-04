@@ -154,9 +154,12 @@ function run_precompile_workload(make_configs)
             run_dir = mkpath(joinpath(dir, "run$n"))
             hconf = joinpath(run_dir, "hconf")
             write(hconf, text)
+            # The output of the calculations (prints, infos and warnings) is not shown, only errors
             cd(run_dir) do
                 redirect_stdout(devnull) do
-                    main(comm, get_config(filename=hconf))
+                    Logging.with_logger(ConsoleLogger(stderr, Logging.Error)) do
+                        main(comm, get_config(filename=hconf))
+                    end
                 end
             end
         end

@@ -18,6 +18,43 @@
     rm("hamster.out"); rm("params.dat")
 end
 
+@testset "Early stopping of TB fits" begin
+    path = joinpath(@__DIR__, "test_files")
+    function early_stopping_conf(niter)
+        conf = get_config(filename = joinpath(path, "hconf"))
+        classic_loss!(conf)
+        set_value!(conf, "poscar", joinpath(path, "POSCAR_gaas"))
+        set_value!(conf, "rllm_file", joinpath(path, "rllm.dat"))
+        set_value!(conf, "train_data", "Optimizer", joinpath(path, "EIGENVAL_gaas"))
+        set_value!(conf, "val_data", "Optimizer", joinpath(path, "EIGENVAL_gaas"))
+        set_value!(conf, "sp_mode", false)
+        # negative learning rate: the loss grows from the first iteration on
+        set_value!(conf, "lr", "Optimizer", -0.05)
+        set_value!(conf, "niter", "Optimizer", niter)
+        set_value!(conf, "early_stopping", "Optimizer", 2)
+        set_value!(conf, "restore_best", "Optimizer", true)
+        return conf
+    end
+    mktempdir() do dir
+        cd(dir) do
+            prof = Hamster.main(comm, early_stopping_conf(20), rank=rank)
+            # best validation loss in iteration 1, no improvement for two iterations: stop after iteration 3
+            @test findlast(!iszero, prof.L_val) == 3 && prof.L_val[1] < prof.L_val[2] < prof.L_val[3]
+            restored = Hamster.read_params("params.dat")[2]
+            Hamster.main(comm, early_stopping_conf(1), rank=rank)
+            @test restored ≈ Hamster.read_params("params.dat")[2]
+        end
+    end
+    prof = (L_val=[1.0, 2.0], L_val_MAE=[3.0, 4.0], L_val_BG=[5.0, 6.0])
+    @test [Hamster.get_val_metric(prof, 2, metric) for metric in ("loss", "mae", "bg")] == [2.0, 4.0, 6.0]
+    @test_throws r"Unknown early_stopping_metric" Hamster.get_val_metric(prof, 2, "rmse")
+    # Exponential warm-up from lr_min / 100 to lr, then the cosine decay to lr_min
+    @test Hamster.learning_rate(0, 10, lr=1.0, lr_min=0.01, warmup_ratio=0.2) ≈ 1e-4
+    @test Hamster.learning_rate(1, 10, lr=1.0, lr_min=0.01, warmup_ratio=0.2) ≈ 1e-2
+    @test Hamster.learning_rate(2, 10, lr=1.0, lr_min=0.01, warmup_ratio=0.2) ≈ 1.0
+    @test Hamster.learning_rate(10, 10, lr=1.0, lr_min=0.01, warmup_ratio=0.2) ≈ 0.01
+end
+
 @testset "Optimization workflow for TB+SOC" begin
     path = joinpath(@__DIR__, "test_files")
     conf = get_config(filename = joinpath(path, "hconf_soc"))

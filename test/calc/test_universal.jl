@@ -230,3 +230,45 @@ end
         end
     end
 end
+
+@testset "Universal fit with fixed parameters of a system (target_directory)" begin
+    mktempdir() do dir
+        cd(dir) do
+            path = joinpath(@__DIR__, "test_files")
+            strc_file, eig_file = joinpath(dir, "strc_file.h5"), joinpath(dir, "eig_file.h5")
+            write_universal_strc_file(strc_file)
+            kp_gaas, Es_gaas, _ = Hamster.read_eigenval(joinpath(path, "EIGENVAL_gaas"))
+            kp_cspbbr3, Es_cspbbr3, _ = Hamster.read_eigenval(joinpath(path, "EIGENVAL_cspbbr3"))
+            h5open(eig_file, "w") do f
+                for (name, kp, Es) in (("cspbbr3", kp_cspbbr3, reshape(Es_cspbbr3[14:end, :], 17, 84, 1)),
+                                       ("gaas", kp_gaas, reshape(Es_gaas, 48, 56, 1)))
+                    g = create_group(f, name)
+                    g["kpoints"] = kp; g["eigenvalues"] = Es
+                end
+            end
+            function fit(target_dir=nothing)
+                conf = get_config(filename=joinpath(path, "hconf_universal"))
+                classic_loss!(conf)
+                set_value!(conf, "rllm_file", joinpath(path, "rllm_universal.dat"))
+                set_value!(conf, "train_data", "Optimizer", eig_file)
+                set_value!(conf, "xdatcar", "Supercell", strc_file)
+                set_value!(conf, "niter", "Optimizer", 1)
+                isnothing(target_dir) || set_value!(conf, "target_directory", target_dir)
+                return Hamster.main(comm, conf, rank=rank).L_train[:, 1]
+            end
+            L = fit()
+            labels = Hamster.read_params("params.dat")[1]
+            # GaAs with parameters of its own in target/DATA/gaas/LOPTICS/params.dat, CsPbBr3 with the fitted ones
+            target = joinpath(dir, "target")
+            mkpath(joinpath(target, "DATA", "plots"))
+            loptics = mkpath(joinpath(target, "DATA", "gaas", "LOPTICS"))
+            # the initial parameters (ones): the same loss as without target_directory
+            Hamster.write_params(labels, ones(length(labels)), get_empty_config(), filename=joinpath(loptics, "params"))
+            @test fit(target) ≈ L
+            # other fixed parameters of GaAs: another loss
+            Hamster.write_params(labels, fill(2.0, length(labels)), get_empty_config(), filename=joinpath(loptics, "params"))
+            @test !(fit(target) ≈ L)
+            @test Hamster.get_subdirs(target, ["gaas", "cspbbr3"]) == Dict("gaas" => loptics)
+        end
+    end
+end
