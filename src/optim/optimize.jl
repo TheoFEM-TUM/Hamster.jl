@@ -86,17 +86,24 @@ function optimize_model!(ham_train, ham_val, optim, dl, prof, comm, conf=get_emp
 end
 
 """
-    learning_rate(iter, Niter; lr, lr_min, warmup_ratio) -> Float64
+    learning_rate(iter, Niter; lr, lr_min, warmup_ratio, lr_start=lr_min/100, batch_id=1) -> Float64
 
-Learning rate of iteration `iter` of `Niter`: an exponential warm-up from `lr_min / 100` to `lr` during the first
-`warmup_ratio * Niter` iterations (at least one), followed by a cosine decay from `lr` to `lr_min`.
+Learning rate of batch `batch_id` of iteration `iter` of `Niter`.
+
+- `warmup_ratio = 0` (default): the schedule of earlier versions, a cosine decay from `lr` to `lr_min` that is updated
+  after every batch, lr_min + ½ (lr - lr_min) (1 + cos(π m / Niter)) with m = iter - 1 for the first batch of an
+  iteration and m = iter for the others (the first batch of the fit uses `lr`).
+- `warmup_ratio > 0`: an exponential warm-up from `lr_start` (`lr_warmup`) to `lr` during the first
+  `warmup_ratio * Niter` iterations (at least one), followed by a cosine decay from `lr` to `lr_min` at the last
+  iteration, the same for all batches of an iteration.
 """
-function learning_rate(iter, Niter; lr, lr_min, warmup_ratio)
-    warmup = max(1.0, warmup_ratio * Niter)
-    if iter < warmup
-        lr_start = lr_min * 0.01
-        return lr_start * (lr / lr_start)^(iter / warmup)
+function learning_rate(iter, Niter; lr, lr_min, warmup_ratio, lr_start=lr_min * 0.01, batch_id=1)
+    if warmup_ratio == 0
+        m = batch_id == 1 ? iter - 1 : iter
+        return lr_min + 0.5 * (lr - lr_min) * (1 + cos(π * m / Niter))
     end
+    warmup = max(1.0, warmup_ratio * Niter)
+    iter < warmup && return lr_start * (lr / lr_start)^(iter / warmup)
     progress = Niter > warmup ? (iter - warmup) / (Niter - warmup) : 0.0
     return lr_min + 0.5 * (lr - lr_min) * (1 + cos(π * progress))
 end
@@ -276,7 +283,8 @@ function train_step!(ham_train, indices, optim, train_data, prof, iter, batch_id
         println("-------------Iter $iter : offset freeze------------")
     end
 
-    optim.adam.eta = learning_rate(iter, optim.Niter, lr=lr, lr_min=lr_min, warmup_ratio=warmup_ratio)
+    optim.adam.eta = learning_rate(iter, optim.Niter, lr=lr, lr_min=lr_min, warmup_ratio=warmup_ratio, lr_start=lr_warmup,
+                                   batch_id=batch_id)
     lr_log = optim.adam.eta
 
     # The device path keeps the linear maps of all structures, so the SimMats are only needed for real-space data
