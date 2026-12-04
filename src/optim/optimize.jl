@@ -312,8 +312,8 @@ function train_step!(ham_train, indices, optim, train_data, prof, iter, batch_id
         end
     end
 
-    # Losses of the structures: the reported loss, MAE and band gap error, and the loss with the error weights of
-    # ls_weight, which only sets the structure weights of the gradient (system_ls_weight)
+    # Losses of the structures (with the error weights of ls_weight), MAE and band gap error; the losses also set the
+    # structure weights of the gradient (system_ls_weight)
     Ls = zeros(N); Ls_MAE = zeros(N); Ls_BG = zeros(N); Ls_weighted = zeros(N)
     pc_weights = Float64[optim.losses[index].pc_weight for index in indices]
     for (i, index) in enumerate(indices)
@@ -344,7 +344,9 @@ function train_step!(ham_train, indices, optim, train_data, prof, iter, batch_id
     end
     update_time_local = MPI.Wtime() - update_begin
 
-    L_train, L_train_MAE, L_train_BG = weighted_means(Ls, Ls_MAE, Ls_BG, pc_weights, pc_weights_tot, comm)
+    # The reported loss is the minimized one: with the structure weights of system_ls_weight (else pc_weight)
+    L_train, L_train_MAE, L_train_BG = weighted_means(Ls_weighted, Ls_MAE, Ls_BG, pc_weights, pc_weights_tot, comm,
+                                                      loss_weights=gradient_weights)
     # The offset averaging happens once per batch, so its time is counted once per rank and not per structure
     forward_time = MPI.Reduce(sum(forward_times) + offset_elapsed, +, comm, root=0)
     backward_time = MPI.Reduce(sum(backward_times), +, comm, root=0)
@@ -376,16 +378,17 @@ only rank 0 adds the gradient of the regularization (otherwise it would enter on
 rank_regularization(reg::Regularization, rank) = rank == 0 ? reg : Regularization(reg.b, 0.0, reg.n)
 
 """
-    weighted_means(Ls, Ls_MAE, Ls_BG, weights, weights_tot, comm) -> (L, MAE, BG)
+    weighted_means(Ls, Ls_MAE, Ls_BG, weights, weights_tot, comm; loss_weights=weights) -> (L, MAE, BG)
 
 The loss, MAE and band gap error of all structures (on rank 0; reduced over the ranks of `comm`): the means of the
 values `Ls`, `Ls_MAE`, `Ls_BG` of the local structures, weighted with their `weights` (`pc_weight`, summed over all ranks
-`weights_tot`). The band gap error only counts structures with band edges (finite values, see `forward_BG`); `NaN` if
+`weights_tot`); the losses with `loss_weights` instead (the structure weights of `system_ls_weight`, see
+`structure_weights`), normalized by `weights_tot` as well. The band gap error only counts structures with band edges (finite values, see `forward_BG`); `NaN` if
 there is none.
 """
-function weighted_means(Ls, Ls_MAE, Ls_BG, weights, weights_tot, comm)
+function weighted_means(Ls, Ls_MAE, Ls_BG, weights, weights_tot, comm; loss_weights=weights)
     has_BG = isfinite.(Ls_BG)
-    sums = MPI.Reduce([sum(Ls .* weights, init=0.0), sum(Ls_MAE .* weights, init=0.0),
+    sums = MPI.Reduce([sum(Ls .* loss_weights, init=0.0), sum(Ls_MAE .* weights, init=0.0),
                        sum(Ls_BG[has_BG] .* weights[has_BG], init=0.0), sum(weights[has_BG], init=0.0)], +, comm, root=0)
     isnothing(sums) && return NaN, NaN, NaN
     return sums[1] / weights_tot, sums[2] / weights_tot, sums[4] > 0 ? sums[3] / sums[4] : NaN
@@ -468,7 +471,10 @@ function val_step!(ham_val, losses, val_data, prof, iter, comm; rank=0, nranks=1
 
     val_time_local = MPI.Wtime() - val_begin
     val_time = MPI.Reduce(val_time_local, +, comm, root=0)
-    L_val, L_val_MAE, L_val_BG = weighted_means(Ls, Ls_MAE, Ls_BG, pc_weights, pc_weights_tot, comm)
+    # As in the training: the loss with the structure weights of system_ls_weight
+    L_sum = MPI.Allreduce(sum(Ls .* pc_weights, init=0.0), +, comm)
+    loss_weights = structure_weights(Ls, pc_weights, L_sum, pc_weights_tot, get_system_ls_weight(conf))
+    L_val, L_val_MAE, L_val_BG = weighted_means(Ls, Ls_MAE, Ls_BG, pc_weights, pc_weights_tot, comm, loss_weights=loss_weights)
     if rank == 0
         prof.val_times[iter] = val_time ./ nranks
         prof.L_val[iter-valeachiter+1:iter] .= L_val
@@ -507,24 +513,24 @@ end
     forward(Es, loss::Loss, data::EigData) -> (L, MAE, BG, L_weighted)
     forward(Hr, loss::Loss, data::HrData) -> (L, MAE, BG, L_weighted)
 
-The losses of one structure from its eigenvalues `Es` (or real-space Hamiltonian `Hr`): the reported loss `L` (without
-the relative error weights of `ls_weight`), the mean absolute error, the band gap error (`NaN` without band edges) and
-the loss `L_weighted` that the gradient minimizes (with the relative error weights if `loss.ls_weight`, else `L`).
-`L_weighted` enters the structure weights of `system_ls_weight`; the reported losses of a fit are the means of `L`.
+The losses of one structure from its eigenvalues `Es` (or real-space Hamiltonian `Hr`): the loss `L`, the mean absolute
+error, the band gap error (`NaN` without band edges) and the loss `L_weighted` that the gradient minimizes. Both losses
+include the relative error weights of `ls_weight` (`L_weighted == L`); the reported loss of a fit is the mean of `L`
+with the structure weights of the gradient (`structure_weights`), i.e. the loss that is minimized. Without `ls_weight`
+and `system_ls_weight` this is the plain loss of the eigenvalues.
 """
 function forward(Es, loss::Loss, data::EigData)
     L = reported_loss(loss, Es, data)
-    L_weighted = loss.ls_weight ? forward(loss, Es, data) : L
-    return L, forward_MAE(loss, Es, data.Es), forward_BG(loss, Es, data.Es), L_weighted
+    return L, forward_MAE(loss, Es, data.Es), forward_BG(loss, Es, data.Es), L
 end
 
 """
     reported_loss(loss, Es, data::EigData)
 
-The loss of the eigenvalues `Es` that a fit reports: for a `Loss`, without the relative error weights of `ls_weight`
-(which only reweight the gradient).
+The loss of the eigenvalues `Es` that a fit reports: the loss that the gradient minimizes, for a `Loss` with the relative
+error weights of `ls_weight` (without them the plain loss).
 """
-reported_loss(loss::Loss, Es, data::EigData) = forward(loss, Es, data; error_weighting=false)
+reported_loss(loss::Loss, Es, data::EigData) = forward(loss, Es, data)
 reported_loss(loss, Es, data::EigData) = loss(Es, data)
 
 function forward(ham::EffectiveHamiltonian, index, loss, data::EigData)
