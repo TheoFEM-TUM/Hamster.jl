@@ -80,6 +80,12 @@ end
         Hk = get_hamiltonian(get_hr(k, Hamster.Dense(), 1), strc.Rs, zeros(3, 1))
         @test abs(sum(Hk[1] .- Hermitian(Hk[1]))) < 1e-7
     end
+    # The descriptor of the matrix element (i, j) at R equals the one of (j, i) at -R, also with the overlap type
+    Rinv = [findfirst(R⃗ -> R⃗ == -strc.Rs[:, R], eachcol(strc.Rs)) for R in axes(strc.Rs, 2)]
+    for overlap_scale in (0.0, 1.0)
+        dR = Hamster.get_tb_descriptor(model.hs[1], model.params, strc, basis, conf, overlap_scale=overlap_scale)
+        @test all(sum(abs.(dR[R][i, j] .- dR[Rinv[R]][j, i])) < 1e-5 for R in axes(strc.Rs, 2) for i in 1:14 for j in i:14)
+    end
 
     # Without key buckets and similarity cutoff, the precalculated similarities reproduce the on-the-fly kernel
     # (up to the Float32 precision of the stored similarities)

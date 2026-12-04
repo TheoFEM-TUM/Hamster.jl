@@ -5,41 +5,43 @@ Calculate the TB descriptor for a given a TB `model`, a structure `strc` and a T
 selected as in the geometry tensor (see [`pair_in_cutoff`](@ref)), with the pair cutoffs `rcut_<A>_<B>` at most the
 ML `rcut`.
 """
-function get_tb_descriptor(h, V, strc::Structure, basis, conf::Config; rcut=get_ml_rcut(conf), rcut_tol=get_rcut_tol(conf), apply_distortion=get_ml_apply_distortion(conf), 
-    env_scale=get_ml_env_scale(conf), apply_distance_distortion=get_ml_apply_distance_distortion(conf), strc_scale=get_ml_strc_scale(conf),
-    Z_scale=get_ml_Z_scale(conf), R_scale=get_ml_R_scale(conf), overlap_scale=get_ml_overlap_scale(conf),
-    apply_orthogonality = get_ml_apply_orthogonality(conf), rcut_pair_selection=get_rcut_pair_selection(conf),
-    apply_distortion_scaling=get_ml_apply_distortion_scaling(conf))
+function get_tb_descriptor(h, V, strc::Structure, basis, conf::Config; rcut=get_ml_rcut(conf), rcut_tol=get_rcut_tol(conf),
+                           apply_distortion=get_ml_apply_distortion(conf), env_scale=get_ml_env_scale(conf),
+                           apply_distance_distortion=get_ml_apply_distance_distortion(conf), strc_scale=get_ml_strc_scale(conf),
+                           overlap_scale=get_ml_overlap_scale(conf), apply_orthogonality=get_ml_apply_orthogonality(conf),
+                           rcut_pair_selection=get_rcut_pair_selection(conf),
+                           apply_distortion_scaling=get_ml_apply_distortion_scaling(conf))
     if rcut_pair_selection == "frame" && get_ml_model(conf) && !apply_distortion
         error("rcut_pair_selection = frame requires apply_distortion = true in the ML block.")
     end
-    sim_params = get_ml_sim_params(conf)
+    D = ML_DESCRIPTOR_DIM
     Nε = length(basis); Norb_per_ion = size(basis); NR = size(strc.Rs, 2)
 
-    h_env = SparseMatrixCSC{SVector{9, Float64}, Int64}[spzeros(SVector{9, Float64}, Nε, Nε) for _ in 1:NR]
-
-    #env = get_environmental_descriptor(h, V, strc, basis, conf) .* env_scale
     env = get_environmental_descriptor(h, V, strc, basis, conf)
 
     rs_ion = get_ion_positions(strc.ions)
     Ts = frac_to_cart(strc.Rs, strc.lattice)
+    TRs = [Ts[:, R] for R in 1:NR]
     R0 = findR0(strc.Rs)
     rcuts = get_rcut_matrix(conf; rcut=rcut)                  # pair cutoffs rcut_<A>_<B>, at most the ML rcut
-    types = [ion.type for ion in strc.ions]
 
-    ij_map = get_ion_orb_to_index_map(Norb_per_ion)
+    offset = cumsum(vcat(0, Norb_per_ion[1:end-1]))          # basis index of the orbitals of an ion: offset + iorb
     l_map = [basis.orbitals[iion][iorb].type.l for iion in 1:length(Norb_per_ion) for iorb in 1:Norb_per_ion[iion]]
+    types = [ion.type for ion in strc.ions]
+    # Scaling of main (apply_distortion_scaling): distances and angles with a distortion tag, the environment always
+    scale_strc = apply_distortion_scaling && (apply_distortion || apply_distance_distortion)
+    env_factor = apply_distortion_scaling ? env_scale : 1.0
 
-    is = [Int64[] for R in 1:NR]
-    js = [Int64[] for R in 1:NR]
-    vals = [SVector{9, Float64}[] for R in 1:NR]
-    points = iterate_nn_grid_points(strc.point_grid)
-    grouped = group_by_R(points, NR)
-    tforeach( eachindex(grouped)) do R
-        @views grouped_R = grouped[R]
-        for (iion, jion) in grouped_R
+    # As main: the pairs are visited grid cell by grid cell (neighbor cells and periodic images are unique, so every pair
+    # is visited once); the cells are distributed over tasks, each collecting its own matrix entries.
+    cells = collect(strc.point_grid.dict0)
+    parts = tmap(chunks(cells, n=4 * Threads.nthreads())) do chunk
+        is = [Int64[] for _ in 1:NR]; js = [Int64[] for _ in 1:NR]; vals = [SVector{D, Float64}[] for _ in 1:NR]
+        for (grid_point, inds) in chunk, nn_grid_point in nn_grid_points(grid_point, strc.point_grid.dictR),
+            (jion, R) in strc.point_grid.dictR[nn_grid_point], iion in inds
+            (Norb_per_ion[iion] == 0 || Norb_per_ion[jion] == 0) && continue
             ri = rs_ion[iion]
-            rj = apply_pbc(rs_ion[jion], Ts[:, R])
+            rj = apply_pbc(rs_ion[jion], TRs[R])
             Δr = normdiff(ri, rj)
             Δr_dist = Δr
             # Displaced positions: for the distance with either tag, for the angles only with apply_distortion
@@ -51,7 +53,6 @@ function get_tb_descriptor(h, V, strc::Structure, basis, conf::Config; rcut=get_
                     ri, rj = ri_d, rj_d
                 end
             end
-            # The cutoff only depends on the pair of ions
             rcut_pair = rcuts[types[iion], types[jion]]
             if iszero(rcut_pair)
                 iszero(Δr) || continue
@@ -61,63 +62,50 @@ function get_tb_descriptor(h, V, strc::Structure, basis, conf::Config; rcut=get_
                 (Δr ≤ rcut_pair && fcut(Δr_dist, rcut_pair + rcut_tol) > 0) || continue
             end
             Δr_in = (apply_distance_distortion || apply_distortion) ? Δr_dist : Δr
-            # Scaling of main (apply_distortion_scaling): distances and angles with a distortion tag, the environment always
-            scale_strc = apply_distortion_scaling && (apply_distortion || apply_distance_distortion)
             scale_strc && (Δr_in = Δr_in / rcut * strc_scale)
-            env_factor = apply_distortion_scaling ? env_scale : 1.0
-
+            itype = types[iion]; jtype = types[jion]
+            # Bond directions (see get_angular_descriptors)
+            Δr_ang = apply_distortion ? Δr_dist : Δr
+            Δrij = Δr_ang > 0 ? normalize(rj - ri) : nothing
+            Δrji = Δr_ang > 0 ? normalize(ri - rj) : nothing
+            # On-site only within the home cell: a hopping to a periodic image of the same atom (small cells) is a neighbor
+            same_ion = iion == jion && R == R0
             for iorb in 1:Norb_per_ion[iion], jorb in 1:Norb_per_ion[jion]
-                i = ij_map[(iion, iorb)]
-                j = ij_map[(jion, jorb)]
-                itype = strc.ions[iion].type; l_i = l_map[i]
-                jtype = strc.ions[jion].type; l_j = l_map[j]
-                Zs = [strc.ions[iion].type, strc.ions[jion].type]
-                φ, θs = get_angular_descriptors(ri, rj, basis.orbitals[iion][iorb], basis.orbitals[jion][jorb])
+                i = offset[iion] + iorb
+                j = offset[jion] + jorb
+                l_i = l_map[i]; l_j = l_map[j]
+                decide_orthogonal(Δr, i, j, l_i, l_j; apply_orthogonality=apply_orthogonality) && continue
+                orb_i = basis.orbitals[iion][iorb]; orb_j = basis.orbitals[jion][jorb]
+                iaxis = get_sym_axis(orb_i)
+                jaxis = get_sym_axis(orb_j)
+                φ = l_i == 2 || l_j == 2 ? 0.0 : calc_angle(iaxis, jaxis)
+                θ1 = orbital_angle(orb_i, iaxis, Δrij)
+                θ2 = orbital_angle(orb_j, jaxis, Δrji)
 
                 orbswap = decide_orbswap(itype, jtype, l_i, env[i], l_j, env[j])
-                angleswap = (θs[1] > θs[2] && itype == jtype) || (orbswap && itype ≠ jtype)
-
-                Zs = orbswap ? reverse(Zs) : Zs
-                θs = angleswap ? reverse(θs) : θs
+                angleswap = (θ1 > θ2 && itype == jtype) || (orbswap && itype ≠ jtype)
+                Z1, Z2 = orbswap ? (jtype, itype) : (itype, jtype)
+                θ1, θ2 = angleswap ? (θ2, θ1) : (θ1, θ2)
                 if scale_strc
                     φ = φ / 2π * strc_scale
-                    θs = θs ./ 2π .* strc_scale
+                    θ1 = θ1 / 2π * strc_scale
+                    θ2 = θ2 / 2π * strc_scale
                 end
-
-                orb_i_type = basis.orbitals[iion][iorb].type
-                orb_j_type = basis.orbitals[jion][jorb].type
-                
-                # On-site only within the home cell: a hopping to a periodic image of the same atom (small cells) is a neighbor
-                same_ion = iion == jion && R == R0
-
-                Overlap_ID = orbital_pairs_to_id[canonical_pair(lm_to_orbital_category[(orb_i_type.l, orb_i_type.m)], lm_to_orbital_category[(orb_j_type.l, orb_j_type.m)])]
-                if same_ion
-                    Overlap_ID += length(orbital_pairs) + 1
-                end
-
-
-                # overlap_scale = 0: no overlap type (all orbital pairs share the data points)
-                Overlap_ID *= overlap_scale
-                #Zs = Zs .* Z_scale
-                #Δr_in *= R_scale
-                #Overlap_ID *= 100
-                #Zs = Zs .* 100.0
-
-                
-                isorthogonal = decide_orthogonal(Δr, i, j, l_i, l_j; apply_orthogonality=apply_orthogonality)
-
-                if !isorthogonal
-                    ii, jj = orbswap ? (j, i) : (i, j)
-                    push!(is[R], i); push!(js[R], j); push!(vals[R], SVector{9, Float64}([Overlap_ID, Zs[1], Zs[2], Δr_in, φ, θs[1], θs[2], env[ii] * env_factor, env[jj] * env_factor]))
-                end
+                # Overlap type of the orbital pair (on-site pairs have their own types), scaled by overlap_scale
+                # (0: no overlap type, all orbital pairs share the data points)
+                overlap_id = orbital_pairs_to_id[canonical_pair(lm_to_orbital_category[(orb_i.type.l, orb_i.type.m)],
+                                                                lm_to_orbital_category[(orb_j.type.l, orb_j.type.m)])]
+                same_ion && (overlap_id += length(orbital_pairs) + 1)
+                ii, jj = orbswap ? (j, i) : (i, j)
+                push!(is[R], i); push!(js[R], j)
+                push!(vals[R], SVector{D, Float64}(overlap_id * overlap_scale, Z1, Z2, Δr_in, φ, θ1, θ2,
+                                                   env[ii] * env_factor, env[jj] * env_factor))
             end
         end
+        (is, js, vals)
     end
-    tforeach( eachindex(collect(1:NR))) do R
-    #@views for R in 1:NR
-        h_env[R] = sparse(is[R], js[R], copy(vals[R]), Nε, Nε)
-    end
-    return h_env
+    return SparseMatrixCSC{SVector{D, Float64}, Int64}[sparse(reduce(vcat, [p[1][R] for p in parts]), reduce(vcat, [p[2][R] for p in parts]),
+                                                              reduce(vcat, [p[3][R] for p in parts]), Nε, Nε) for R in 1:NR]
 end
 
 
