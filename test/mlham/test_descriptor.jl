@@ -288,6 +288,7 @@ end
     # Descriptor matrices per key: overlap type 0 (overlap_scale = 0), Cs-Br and Pb-Br; overlap type 1 for Pb-Br
     cols = [[0, 55, 35], [0, 55, 35], [0, 82, 35], [1, 82, 35], [1, 82, 35], [1, 82, 35]]
     Xk = Float32.(reduce(hcat, [vcat(c, pseudo(6, 1, s=n)[:, 1], 1.0) for (n, c) in enumerate(cols)]))
+    set_value!(conf, "key_dims", "ML", "1 2 3")                  # keys per overlap type and element pair (default: none)
     sub = Hamster.build_submatrices(Xk, conf)
     @test Set(keys(sub)) == Set([(0, 55, 35), (0, 82, 35), (1, 82, 35)])
     @test size(sub[(0, 55, 35)]) == (10, 2) && size(sub[(1, 82, 35)]) == (10, 3)
