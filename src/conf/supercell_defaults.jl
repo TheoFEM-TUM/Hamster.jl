@@ -142,6 +142,7 @@ get_pc_weight_val(conf::Config)::Float64 = conf("pc_weight_val", "Supercell") ==
 @configtag pc_weight_val Float64 0. "pc_weight of the validation set." "Supercell" getter=:custom value=(conf -> conf("pc_weight_val", "Supercell") == "default" ? 0. : conf("pc_weight_val", "Supercell")) category="structure" see_also=["pc_weight"]
 @configtag pc_only Bool false "fit only the primitive-cell systems (groups <system>_PC of the universal structure file, one configuration each, all with weight 1): the configurations of the supercell systems are left out of the training set." "Supercell" category="structure" see_also=["pc_weight", "pc_only_val"]
 @configtag pc_only_val Bool false "validate only with the primitive-cell systems (groups <system>_PC, weight 1): the configurations of the supercell systems are left out of the validation set." "Supercell" category="structure" see_also=["pc_weight_val", "pc_only"]
+@configtag balance_ranks Bool false "distribution of the structures over the MPI ranks: false gives every rank the same number of structures (contiguous chunks of the structure list); true balances the estimated size of the structures (number of Hamiltonian matrix elements of the reference structure of each system, universal mode), the largest first onto the least loaded rank, which evens out memory and time per step when the systems differ in size." "Supercell" category="structure" see_also=["nbatch"]
 
 #     strc_format=auto
 #
