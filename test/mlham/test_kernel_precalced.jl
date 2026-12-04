@@ -1,6 +1,6 @@
 @testset "HamiltonianKernelPrecalced smoke" begin
-    point = SVector{9, Float64}(zeros(9))
-    second_point = SVector{9, Float64}(1.0, zeros(8)...)
+    point = SVector{ND, Float64}(zeros(ND))
+    second_point = SVector{ND, Float64}(1.0, zeros(ND - 1)...)
     descriptor = sparse([1, 1], [1, 2], [point, second_point], 2, 2)
     conf = get_empty_config()
     set_value!(conf, "verbosity", 0)
@@ -40,7 +40,7 @@ end
 
     # The first three dimensions are the key of a data point
     set_value!(conf, "key_dims", "ML", "1 2 3")
-    data_points = [SVector{9, Float64}(1, 31, isodd(i) ? 31 : 33, rand(6)...) for i in 1:10]
+    data_points = [SVector{ND, Float64}(1, 31, isodd(i) ? 31 : 33, rand(ND - 3)...) for i in 1:10]
     params = rand(10)
     base_kernel = HamiltonianKernel(params, data_points, 0.2, [], false)
     kernel = Hamster.HamiltonianKernelPrecalced(base_kernel, 0, String[], conf)
@@ -154,7 +154,7 @@ end
         set_value!(conf, "rcut_Pb_Pb", 0)
         set_value!(conf, "key_dims", "ML", "1 2")
         set_value!(conf, "sim_params", "ML", 0.1)
-        point = SVector{9, Float64}(0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
+        point = SVector{ND, Float64}((1:ND) ./ 10)
         base_kernel = HamiltonianKernel([1.0], [point], 0.1, [], false)
         write_params(base_kernel, conf, filename=joinpath(dir, "plain"))
         write_params(Hamster.HamiltonianKernelPrecalced(base_kernel, 0, ["test"], conf), conf,

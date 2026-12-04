@@ -89,12 +89,12 @@ end
 
     # Test 3: test complete descriptor set
     descriptors = Hamster.get_tb_descriptor(model.hs, model.params, strc, basis, conf)
-    @test descriptors isa Vector{SparseMatrixCSC{SVector{9, Float64}, Int64}}
+    @test descriptors isa Vector{SparseMatrixCSC{SVector{ND, Float64}, Int64}}
     # overlap_scale = 0 (default): no overlap type; overlap_scale scales the overlap ID, the other entries are unchanged
     @test all(iszero(d[1]) for D in descriptors for d in nonzeros(D))
     with_ids = Hamster.get_tb_descriptor(model.hs, model.params, strc, basis, conf, overlap_scale=1.0)
     @test all(d[1] ≥ 1 for D in with_ids for d in nonzeros(D))
-    @test all(x[2:9] == y[2:9] for (D, E) in zip(descriptors, with_ids) for (x, y) in zip(nonzeros(D), nonzeros(E)))
+    @test all(x[2:end] == y[2:end] for (D, E) in zip(descriptors, with_ids) for (x, y) in zip(nonzeros(D), nonzeros(E)))
     @test all(isapprox(z[1], 2 * y[1]) for (E, F) in zip(with_ids, Hamster.get_tb_descriptor(model.hs, model.params, strc, basis, conf, overlap_scale=2.0))
               for (y, z) in zip(nonzeros(E), nonzeros(F)))
 
@@ -106,14 +106,14 @@ end
     @test length(Xout[1]) == 3
     @test_throws ErrorException Hamster.sample_structure_descriptors(X, Ncluster=num_cluster, Npoints=num_points, ml_sampling="grid")
     # The descriptors of the structures as columns (main's reshape)
-    @test size(Hamster.reshape_structure_descriptors([descriptors])) == (9, sum(nnz, descriptors))
+    @test size(Hamster.reshape_structure_descriptors([descriptors])) == (ND, sum(nnz, descriptors))
 
-    # Sampler of one descriptor key (sample_strat = split): the descriptors (9 dimensions) with the weight of every
+    # Sampler of one descriptor key (sample_strat = split): the descriptors (ND dimensions) with the weight of every
     # descriptor in the last row
-    X = vcat(rand(9, 1000), ones(1, 1000))
+    X = vcat(rand(ND, 1000), ones(1, 1000))
     Xout = Hamster.sample_key_descriptors(X, Ncluster=num_cluster, Npoints=num_points)
     @test length(Xout) == num_points
-    @test length(Xout[1]) == 9
+    @test length(Xout[1]) == ND
     # The sampling is deterministic and leaves the random numbers of the caller unchanged (seed tag)
     Hamster.Random.seed!(7); r_ref = rand(3)
     Hamster.Random.seed!(7); Xout_2 = Hamster.sample_key_descriptors(X, Ncluster=num_cluster, Npoints=num_points)
@@ -268,14 +268,14 @@ end
     @test Hamster.get_descriptor_weights([2, 1], 0.0) == ones(3)
 
     # Descriptors of two structures (2 and 1 matrix elements) as columns, their weights in the last row
-    d(x) = SVector{9}(fill(Float64(x), 9))
+    d(x) = SVector{ND}(fill(Float64(x), ND))
     descriptors = [[sparse([1, 2], [1, 2], [d(1), d(2)], 2, 2)], [sparse([1], [2], [d(3)], 2, 2)]]
     counts = zeros(Int, 2)
     X = Hamster.reshape_structure_descriptors(descriptors, counts, -1.0)
-    @test eltype(X) == Float32 && size(X) == (10, 3)
+    @test eltype(X) == Float32 && size(X) == (ND + 1, 3)
     @test counts == [2, 1]
-    @test X[1:9, :] == Float32[1 2 3; 1 2 3; 1 2 3; 1 2 3; 1 2 3; 1 2 3; 1 2 3; 1 2 3; 1 2 3]
-    @test X[10, :] ≈ [0.75, 0.75, 1.5]
+    @test X[1:ND, :] == repeat(Float32[1 2 3], ND)
+    @test X[ND + 1, :] ≈ [0.75, 0.75, 1.5]
 
     # Water filling: proportional to the weights within the caps, floors first
     @test Hamster.water_fill_capped(10, [1.0, 1.0], [3.0, Inf]) ≈ [3, 7]
@@ -310,17 +310,17 @@ end
     @test Hamster.get_ml_key_dims(conf) == [2]
 
     # Sampling of one key: all k-means variants, standardized descriptors, farthest-point sampling
-    Xw = vcat(pseudo(9, 200), ones(1, 200))
-    columns = Set(SVector{9}(c) for c in eachcol(Xw[1:9, :]))
+    Xw = vcat(pseudo(ND, 200), ones(1, 200))
+    columns = Set(SVector{ND}(c) for c in eachcol(Xw[1:ND, :]))
     for kernel_strat in ["Sampling", "Lloyd", "Elkan", "Hamerly", "Coreset"], ml_sampling in ["random", "farthest"]
         points = Hamster.sample_key_descriptors(Xw, Ncluster=5, Npoints=20, kernel_strat=kernel_strat, ml_sampling=ml_sampling,
-                                                dim_weights=fill(0.5, 9))
+                                                dim_weights=fill(0.5, ND))
         @test 0 < length(points) ≤ 20 && allunique(points) && all(in(columns), points)
     end
     @test 0 < length(Hamster.sample_key_descriptors(Xw, Ncluster=5, Npoints=20, sample_norm=true)) ≤ 20
     @test_throws ErrorException Hamster.sample_key_descriptors(Xw, Ncluster=5, Npoints=20, kernel_strat="Spectral")
     # More data points than descriptors: all finite descriptors
-    column_7 = SVector{9}(Xw[1:9, 7])
+    column_7 = SVector{ND}(Xw[1:ND, 7])
     Xw[1, 7] = NaN
     @test Set(Hamster.sample_key_descriptors(Xw, Ncluster=5, Npoints=500)) == setdiff(columns, Set([column_7]))
 
