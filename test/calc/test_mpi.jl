@@ -96,7 +96,6 @@ end
         @test finished && exitcode == 0
         exitcode == 0 || println(output)
         if finished && exitcode == 0
-            # serial reference run of the same three frames
             mktempdir() do serial_dir
                 cd(serial_dir) do
                     conf = get_config(filename = joinpath(@__DIR__, "test_files", "hconf_std_md"))
@@ -122,11 +121,10 @@ end
                     h5open(joinpath(serial_dir, "localization.h5")) do h1
                         @test all(haskey(h2, "$ind") for ind in inds)
                         for ind in inds
-                            # the band edges and edge-state PRs do not depend on the rank count
                             @test read(h2["$ind"]["gap"]) ≈ read(h1["$ind"]["gap"]) atol = 1e-8
                             @test read(h2["$ind"]["vbm"]) ≈ read(h1["$ind"]["vbm"]) atol = 1e-8
                             @test read(h2["$ind"]["cbm"]) ≈ read(h1["$ind"]["cbm"]) atol = 1e-8
-                            # loose PR comparison: degenerate edge states have arbitrary eigenvectors
+                            # degenerate edge states: the PR depends on the eigenvector chosen in the subspace
                             @test read(h2["$ind"]["pr_vbm"]) ≈ read(h1["$ind"]["pr_vbm"]) rtol = 0.25
                             @test read(h2["$ind"]["pr_cbm"]) ≈ read(h1["$ind"]["pr_cbm"]) rtol = 0.25
                         end

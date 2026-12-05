@@ -348,7 +348,6 @@ end
     Es_cpu, vs_cpu = diagonalize(Hk_cpu, Neig=6, target=0.0, method="shift-invert", vectors=true)
     Es_dev, vs_dev = diagonalize(Hk_dev, Neig=6, target=0.0, method="shift-invert", vectors=true)
     @test Es_dev ≈ Es_cpu atol = 1e-10
-    # the eigenvectors of a device Hamiltonian come back on the host, so the PR reduction is device-agnostic
     strc = Structure(conf); basis = Basis(strc, conf)
     _, atoms = Hamster.orbital_labels(strc, basis, soc=ham_cpu.soc)
     elements = [Hamster.number_to_element(ion.type) for ion in strc.ions]
@@ -359,5 +358,5 @@ end
     @test r_dev.participation_ratio ≈ r_cpu.participation_ratio atol = 1e-10
     @test r_dev.species_weight ≈ r_cpu.species_weight atol = 1e-10
     @test r_dev.species_counts == r_cpu.species_counts
-    @test isequal(r_dev.gap, r_cpu.gap)      # NaN where the target does not straddle
+    @test isequal(r_dev.gap, r_cpu.gap)
 end
