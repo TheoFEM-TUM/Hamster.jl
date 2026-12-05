@@ -117,7 +117,8 @@ function EwaldOnsites(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, co
         slab_scale      = get_ewald_slab_scale(conf),
         cluster         = get_ewald_cluster(conf),
         charge_compensation = get_ewald_charge_compensation(conf),
-        centering       = conf("centering", "Ewald") == "default" ? (slab_axis > 0 || cluster ? "structure" : "global") : get_ewald_centering(conf),
+        compensation_species = get_ewald_compensation_species(conf),
+        centering      = conf("centering", "Ewald") == "default" ? (slab_axis > 0 || cluster ? "structure" : "global") : get_ewald_centering(conf),
         update          = get_ewald_update(conf),
         update_polarizability = get_ewald_update_polarizability(conf),
         induced_dipoles = lowercase(string(get_ewald_induced_dipoles(conf))),
@@ -131,13 +132,15 @@ function EwaldOnsites(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, co
     α = ewald_alpha(method, rcut, alpha)
     coupling = lowercase(coupling)
     pol_labels = polarizable_species(conf)
+    comp_species = sort(unique(element_to_number.(compensation_species)))
     check_ewald_options(conf; method=method, slab_axis=slab_axis, cluster=cluster, coupling=coupling, polarizable=!isempty(pol_labels),
-                        epsilon_inf=epsilon_inf, induced_dipoles=induced_dipoles, update_polarizability=update_polarizability)
+                        epsilon_inf=epsilon_inf, induced_dipoles=induced_dipoles, update_polarizability=update_polarizability,
+                        charge_compensation=charge_compensation, compensation_species=comp_species)
     # the polarizabilities are needed before the potentials: with self-consistent dipoles they enter the potentials themselves
     p = init_ewald_polarizabilities(pol_labels, conf)
     site_counts = Dict{Tuple{String, Float64}, Int64}()
     settings = (method=method, rcut=rcut, alpha=α, mesh_spacing=mesh_spacing, epsilon_inf=epsilon_inf, slab_axis=slab_axis,
-                slab_scale=slab_scale, cluster=cluster, charge_compensation=charge_compensation)
+                slab_scale=slab_scale, cluster=cluster, charge_compensation=charge_compensation, compensation_species=comp_species)
     sites = map(enumerate(strcs)) do (n, strc)
         site_potentials_of_structure(strc, bases[n], conf, n, pol_labels, site_counts; coupling=coupling, polarizabilities=p,
                                      induced_dipoles=induced_dipoles, dipole_tol=dipole_tol, dipole_maxiter=dipole_maxiter,
@@ -160,7 +163,8 @@ function EwaldOnsites(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, co
                                          structure_means=structure_means, method=method, rcut=rcut, alpha=α, alpha_auto=alpha == 0,
                                          epsilon_inf=epsilon_inf,
                                          grid_rebuilt=grid_rebuilt && method == "ewald", slab_axis=slab_axis, slab_scale=slab_scale,
-                                         cluster=cluster, charge_compensation=charge_compensation, centering=centering,
+                                         cluster=cluster, charge_compensation=charge_compensation,
+                                         compensation_species=comp_species, centering=centering,
                                          induced_dipoles=induced_dipoles,
                                          site_counts=has_sites ? site_counts : nothing)
     return model
@@ -168,17 +172,19 @@ end
 
 """
     check_ewald_options(conf; method, slab_axis, cluster, coupling, polarizable, epsilon_inf=1.0,
-                        induced_dipoles="first_order", update_polarizability=false)
+                        induced_dipoles="first_order", update_polarizability=false, charge_compensation="global",
+                        compensation_species=UInt8[])
 
 Stop with an error for settings of the Ewald model that exclude each other: `cluster` with `slab_axis` or without
 `method = ewald`; an unknown `coupling`; `charge_scale` in an atom block with `coupling = global`; `charge_scale_<l>` without
 `coupling = orbital`; polarizable species (`polarizable`) with slabs and clusters; `epsilon_inf ≠ 1` without
 `method = ewald` or `epsilon_inf ≤ 0`; an unknown `induced_dipoles`; `induced_dipoles = self_consistent` without
 `method = ewald`, with slabs or clusters, or with `update_polarizability` (the self-consistent dipole potential is not
-linear in the polarizabilities).
+linear in the polarizabilities); `compensation_species` without `charge_compensation = local`.
 """
 function check_ewald_options(conf; method, slab_axis, cluster, coupling, polarizable, epsilon_inf=1.0,
-                             induced_dipoles="first_order", update_polarizability=false)
+                             induced_dipoles="first_order", update_polarizability=false, charge_compensation="global",
+                             compensation_species=UInt8[])
     if cluster
         slab_axis == 0 || error("cluster and slab_axis = $slab_axis exclude each other: a cluster has vacuum in all directions, a slab along one.")
         method == "ewald" || error("cluster = true needs method = ewald (the full Ewald sum with the dipole correction); " *
@@ -205,12 +211,14 @@ function check_ewald_options(conf; method, slab_axis, cluster, coupling, polariz
             "dipole potential is not linear in the polarizabilities and they cannot be fitted in a Hamster run; fit them offline " *
             "(e.g. with efit) and set them with polarizability or init_params.")
     end
+    isempty(compensation_species) || charge_compensation == "local" ||
+        error("compensation_species needs charge_compensation = local in the Ewald block (it is $charge_compensation).")
     return nothing
 end
 
 """
     site_potentials_of_structure(strc, basis, conf, n, pol_labels, site_counts; coupling, method, rcut, alpha, mesh_spacing,
-                                 epsilon_inf, slab_axis, slab_scale, cluster, charge_compensation,
+                                 epsilon_inf, slab_axis, slab_scale, cluster, charge_compensation, compensation_species=UInt8[],
                                  polarizabilities=Float64[], induced_dipoles="first_order", dipole_tol=1e-8,
                                  dipole_maxiter=100, verbosity=0)
 
@@ -220,11 +228,13 @@ terms; long range and cluster term divided by `epsilon_inf`) and potentials `Φ`
 `pol_labels` (`induced_dipole_potentials`; for `method = ewald` with the long-range parts of field and dipole potential,
 each divided by `epsilon_inf`). With `induced_dipoles = "self_consistent"` (method = ewald), the dipoles are solved
 self-consistently (`self_consistent_dipoles` with the polarizabilities `polarizabilities`, tolerances `dipole_tol`,
-`dipole_maxiter`) and their total potential is added to `φ`, so `Φ` has no columns; `grid_rebuilt` if the real-space grid
-of the structure was too small for `rcut`. Adds the charges per site to `site_counts`.
+`dipole_maxiter`) and their total potential is added to `φ`, so `Φ` has no columns. With `charge_compensation = local`,
+only the atoms of the species `compensation_species` (atomic numbers; all species if empty) are compensated.
+`grid_rebuilt` if the real-space grid of the structure was too small for `rcut`. Adds the charges per site to
+`site_counts`.
 """
 function site_potentials_of_structure(strc, basis, conf, n, pol_labels, site_counts; coupling, method, rcut, alpha, mesh_spacing,
-                                      epsilon_inf=1.0, slab_axis, slab_scale, cluster, charge_compensation,
+                                      epsilon_inf=1.0, slab_axis, slab_scale, cluster, charge_compensation, compensation_species=UInt8[],
                                       polarizabilities=Float64[], induced_dipoles="first_order", dipole_tol=1e-8,
                                       dipole_maxiter=100, verbosity=0)
     pos = get_ion_positions(strc.ions, apply_distortion=true)
@@ -234,7 +244,8 @@ function site_potentials_of_structure(strc, basis, conf, n, pol_labels, site_cou
     for site in zip(sites, charges); site_counts[site] = get(site_counts, site, 0) + 1; end
     # from the reference positions: the same compensation for all distortions of a structure
     slab_charges = charges .+ compensation_charges(charge_compensation, get_ion_positions(strc.ions, apply_distortion=false),
-                                                   ion_types, charges, strc.lattice; slab_axis=slab_axis)
+                                                   ion_types, charges, strc.lattice; slab_axis=slab_axis,
+                                                   species=compensation_species)
     charge_compensation == "local" && (charges = slab_charges)
     cluster && charge_compensation == "global" && (charges = charges .- sum(charges) / length(charges))
 
