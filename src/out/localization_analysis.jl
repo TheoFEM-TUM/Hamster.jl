@@ -154,13 +154,15 @@ or to the mid-gap with `midgap_tracking = true`) and one column per k-point; `sp
 `(nspecies, nkeep, Nk)` with the weight of every state on each element of `species` and the participation ratio within
 each element. `vbm`, `cbm`, `gap`, `midgap`, `pr_vbm`, `pr_cbm` and `targets` (the target used) are per k-point; the
 edges are NaN where the states do not straddle the target. `natoms` and `volume` (Angstrom³) give the cell size used
-for the localization length.
+for the localization length; `species_counts[p]` is the number of atoms of element `species[p]` (for normalizing the
+PR per sublattice, e.g. PR / N_Br of the VBM).
 """
 struct LocalizationResult
     energies :: Matrix{Float64}
     participation_ratio :: Matrix{Float64}
     localization_length :: Matrix{Float64}
     species :: Vector{String}
+    species_counts :: Vector{Int}
     species_weight :: Array{Float64, 3}
     species_pr :: Array{Float64, 3}
     vbm :: Vector{Float64}
@@ -182,13 +184,15 @@ Localization analysis of one structure: `Es` (`(N, Nk)` eigenvalues, ascending p
 [`orbital_labels`](@ref) and the structure) and `volume` is the cell volume in Angstrom³. For every k-point, the `neig`
 states closest to the target are kept (`tracked = true`: the states closest to the new mid-gap, with VBM and CBM taken
 from all computed states around the target). Per kept state: energy, participation ratio over atoms, localization
-length `(PR · V / N)^(1/3)`, weight per element and participation ratio within each element.
+length `(PR · V / N)^(1/3)`, weight per element and participation ratio within each element. The PR of a degenerate
+state is basis-dependent within the degenerate subspace (with SOC, Kramers pairs have the same atom weights).
 """
 function analyze_localization(Es, vs, atoms, elements, volume, target; neig, tracked=false)
     Nk = size(Es, 2)
     species = sort(unique(elements))
     atom_species = species_index(elements, species)
     natoms = length(elements)
+    species_counts = [count(==(s), elements) for s in species]
     nkeep = min(neig, size(Es, 1))
     E = fill(NaN, nkeep, Nk); PR = fill(NaN, nkeep, Nk); L = fill(NaN, nkeep, Nk)
     SW = fill(NaN, length(species), nkeep, Nk); SPR = fill(NaN, length(species), nkeep, Nk)
@@ -217,15 +221,8 @@ function analyze_localization(Es, vs, atoms, elements, volume, target; neig, tra
         end
     end
     gap = cbm .- vbm
-    return LocalizationResult(E, PR, L, species, SW, SPR, vbm, cbm, gap, midgap, pr_vbm, pr_cbm, targets, natoms, volume)
+    return LocalizationResult(E, PR, L, species, species_counts, SW, SPR, vbm, cbm, gap, midgap, pr_vbm, pr_cbm, targets, natoms, volume)
 end
-
-"""
-    localization_file(conf) -> String
-
-File of the localization analysis (`localization = true`): `localization.h5`.
-"""
-localization_file(conf) = "localization.h5"
 
 """
     write_localization(file, key, result, system, config_index, ks; neig, midgap_tracking, soc)
@@ -233,8 +230,8 @@ localization_file(conf) = "localization.h5"
 Write the [`LocalizationResult`](@ref) of one structure to the HDF5 file `file` under the group `key`, following the
 conventions of `dos.h5`: datasets `energies`, `participation_ratio`, `localization_length` (`(nkeep, Nk)`), the groups
 `species_weight` and `species_pr` (one dataset per element), `vbm`, `cbm`, `gap`, `midgap`, `pr_vbm`, `pr_cbm`,
-`eig_targets` (per k-point) and `kpoints`; attributes `system`, `config_index`, `natoms`, `volume`, `species`, `neig`,
-`midgap_tracking`, `soc` and `units`.
+`eig_targets` (per k-point) and `kpoints`; attributes `system`, `config_index`, `natoms`, `volume`, `species`,
+`species_counts` (atoms per element, aligned with `species`), `neig`, `midgap_tracking`, `soc` and `units`.
 """
 function write_localization(file, key, result, system, config_index, ks; neig, midgap_tracking, soc)
     h5open(file, "cw") do f
@@ -257,6 +254,7 @@ function write_localization(file, key, result, system, config_index, ks; neig, m
         attrs["natoms"] = result.natoms
         attrs["volume"] = result.volume
         attrs["species"] = result.species
+        attrs["species_counts"] = result.species_counts
         attrs["neig"] = neig
         attrs["midgap_tracking"] = midgap_tracking
         attrs["soc"] = soc
@@ -265,12 +263,13 @@ function write_localization(file, key, result, system, config_index, ks; neig, m
 end
 
 """
-    write_localization_header(file, conf)
+    write_localization_header(file, conf, keys)
 
 Write the file-level attributes of `localization.h5`: `units`, `neig`, `eig_target` (of the first structure),
-`midgap_tracking` and `soc`.
+`midgap_tracking`, `soc` and `keys` (the group keys of all structures of the run, used to detect whether an existing
+file belongs to the same run and can be resumed).
 """
-function write_localization_header(file, conf)
+function write_localization_header(file, conf, keys)
     h5open(file, "cw") do f
         attrs = attributes(f)
         attrs["units"] = "energies in eV; localization_length and volume in Angstrom; kpoints in reciprocal lattice units"
@@ -278,6 +277,37 @@ function write_localization_header(file, conf)
         attrs["eig_target"] = get_eig_target(conf)
         attrs["midgap_tracking"] = get_midgap_tracking(conf)
         attrs["soc"] = get_soc(conf)
+        attrs["keys"] = collect(String, keys)
     end
+end
+
+"""
+    localization_key(system, config_index) -> String
+
+Group key of a structure in `localization.h5`: `"\$config_index"` for the default system,
+`"\$(system)_\$config_index"` for named systems.
+"""
+localization_key(system, config_index) = system == "" ? "$config_index" : "$(system)_$config_index"
+
+"""
+    localization_done_keys(file, all_keys) -> Set{String}
+
+Group keys of `all_keys` (all structures of the run) that are already stored in `localization.h5` `file`: empty if the
+file does not exist or belongs to a different run (different `all_keys`); in the latter case the file is removed, so
+that the run starts fresh.
+"""
+function localization_done_keys(file, all_keys)
+    isfile(file) || return Set{String}()
+    stored = h5open(file, "r") do f
+        haskey(attributes(f), "keys") ? read(attributes(f)["keys"]) : nothing
+    end
+    if isnothing(stored) || sort(collect(String, stored)) != sort(collect(String, all_keys))
+        rm(file, force=true)
+        return Set{String}()
+    end
+    present = h5open(file, "r") do f
+        intersect(collect(String, all_keys), [k for k in keys(f) if f[k] isa HDF5.Group])
+    end
+    return Set(present)
 end
 

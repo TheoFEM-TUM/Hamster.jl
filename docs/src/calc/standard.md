@@ -49,18 +49,24 @@ around `eig_target` (dense diagonalization; for large dense cells use `sp_diag =
 - the **gap, VBM and CBM** of the k-point, when the computed states straddle the target: VBM is the highest state below
   the target, CBM the lowest above.
 
-The results are written to `localization.h5` (one group per structure, with the k-points, species and units as
-attributes; see [`Hamster.write_localization`](@ref)) and a summary (mean gap, mean PR of the VBM and CBM) is appended to
-`hamster.out`. The eigenvectors are only used transiently: each state is reduced to its atom weights right after the
-diagonalization, so the memory stays linear in the number of atoms, also for large MD frames with SOC. Eigenvectors are
-written to `vs.dat` only with `save_vecs = true`, as usual.
+The results are written to `localization.h5` after every structure (one group per structure, with the k-points, species,
+atom counts per species and units as attributes; see [`Hamster.write_localization`](@ref)), so an interrupted run keeps
+the completed structures; a rerun of the same structures resumes from the file (delete `localization.h5` to start over;
+with `save_vecs = true` it is recomputed instead, since the eigenvectors are not stored). A summary (mean gap, mean PR
+of the VBM and CBM) is appended to `hamster.out`. The per-state PR can be normalized per sublattice with the stored
+`species_counts`, e.g. PR / N_Br of the VBM. The eigenvectors are only used transiently: each state is reduced to its
+atom weights right after the diagonalization, so the memory stays linear in the number of atoms, also for large MD
+frames with SOC. Eigenvectors are written to `vs.dat` only with `save_vecs = true`, as usual. The PR of a degenerate
+state is basis-dependent within the degenerate subspace (with SOC, Kramers pairs have the same atom weights).
 
 With `midgap_tracking = true` (requires `localization = true`), the target follows the mid-gap from structure to
 structure: the target of a structure is the mid-gap `(VBM + CBM)/2` of the previous structure of the same MPI rank, and
 the first structure uses `eig_target`. If all computed states of a k-point lie on one side of the target, the
-diagonalization is retried with 2x, 4x, ... `neig` states (error at 16x `neig`). Under MPI over structures, every rank
-tracks its own sequence of structures; the returned eigenvalues do not depend on this sequence (only the retries may),
-so the stored energies are independent of the number of ranks up to solver precision.
+diagonalization is retried with 2x, 4x, ... `neig` states (error at 16x `neig`; each retry repeats the shift-invert
+factorization). Under MPI over structures, every rank tracks its own sequence of structures. The gap, VBM and CBM do
+not depend on this sequence or on the number of ranks; the stored `neig` states are the ones closest to the target (or
+mid-gap), so if the target sits right at a band edge, which states fall inside this window can depend on the target —
+choose `neig` with some margin around the gap.
 
 For large cells (thousands of atoms), use the sparse diagonalization (`sp_diag = true`) with the `shift-invert` or
 `chebyshev` eigensolver and place `eig_target` in the gap: only the `neig` states around the target are computed and

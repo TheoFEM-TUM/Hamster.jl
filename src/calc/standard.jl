@@ -103,7 +103,8 @@ Computes eigenvalues and eigenvectors of the Hamiltonian for a set of structures
 - `write_output`: If `true`, rank 0 also appends the per-structure status lines to `hamster.out` (default: `false`).
 - `localization`: If `true`, run the per-state localization analysis of every structure (tag `localization`): the states
   around the target are reduced to their participation ratio, species weights and localization length and written to
-  `localization.h5` (default: `get_localization(conf)`). Requires `strcs` and `bases`.
+  `localization.h5` after every structure (default: `get_localization(conf)`). A rerun of the same structures resumes
+  from an existing `localization.h5` (unless `save_vecs = true`). Requires `strcs` and `bases`.
 - `midgap_tracking`: If `true` (with `localization = true`), the target of a structure is the mid-gap of the previous
   structure of the same rank (tag `midgap_tracking`; default: `get_midgap_tracking(conf)`).
 - `strcs`, `bases`: The local structures and their bases, aligned with the structure indices of `ham` (default: `nothing`).
@@ -131,8 +132,23 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
 
     strc_ind = 0
     ks = get_kpoints_from_config(conf)
-    loc_results = Any[]      # (system, config_index, LocalizationResult) of the local structures
     prev_midgap = nothing    # mid-gap of the previous local structure (midgap_tracking = true)
+    loc_file = "localization.h5"
+    # group keys of all structures of the run; an existing localization.h5 with the same keys is resumed
+    loc_keys = String[]
+    for (system, inds) in local_inds
+        all_inds = reduce(vcat, MPI.Allgather(collect(Int, inds), comm), init=Int[])
+        append!(loc_keys, [localization_key(system, ind) for ind in all_inds])
+    end
+    sort!(unique!(loc_keys))
+    done_keys = Set{String}()
+    if localization && !skip_diag
+        save_vecs && isfile(loc_file) && rm(loc_file, force=true)   # eigenvectors are not stored: rerun from scratch
+        done_keys = localization_done_keys(loc_file, loc_keys)
+        rank == 0 && !isfile(loc_file) && write_localization_header(loc_file, conf, loc_keys)
+        MPI.Barrier(comm)
+        rank == 0 && !isempty(done_keys) && verbosity > 1 && println("Resuming localization.h5: $(length(done_keys)) of $(length(loc_keys)) structures done")
+    end
     Nstrc_max = MPI.Reduce(ham.Nstrc, MPI.MAX, comm, root=0)
     Nstrc_max = MPI.bcast(Nstrc_max, 0, comm)
     Nstrc_tot = MPI.Reduce(ham.Nstrc, +, comm, root=0)
@@ -142,39 +158,54 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
 
     for (batch_id, indices) in enumerate(chunks(1:Nstrc_max, n=Nbatch))
         for index in indices
+            loc_result_new = nothing
             if index ≤ ham.Nstrc
                 strc_ind += 1
                 system, config_index = get_system_and_config_index(index, local_inds)
-                ham_time_local = @elapsed Hk = get_hamiltonian(ham, index, ks, comm, write_hr=write_hr, config_index=config_index, system=system, rank=rank, nranks=nranks, deflate=deflate)
-                Neig = ham.sp_diag isa Sparse ? get_neig(conf) : hamiltonian_dim(Hk)
+                key = localization_key(system, config_index)
+                loc_result_new = nothing
+                if key in done_keys && !(write_hk || write_hr)
+                    # resumed structure: the stored energies go to Es.dat, no diagonalization
+                    ham_time_local = 0.0
+                    Es = h5read(loc_file, "$key/energies")
+                    vs = zeros(ComplexF64, 1, 1, 1)
+                    diag_time_local = 0.0
+                    if localization && midgap_tracking
+                        mg = filter(!isnan, vec(h5read(loc_file, "$key/midgap")))
+                        isempty(mg) || (prev_midgap = sum(mg) / length(mg))
+                    end
+                else
+                    ham_time_local = @elapsed Hk = get_hamiltonian(ham, index, ks, comm, write_hr=write_hr, config_index=config_index, system=system, rank=rank, nranks=nranks, deflate=deflate)
+                    Neig = ham.sp_diag isa Sparse ? get_neig(conf) : hamiltonian_dim(Hk)
 
-                Es = zeros(1, 1); vs = zeros(ComplexF64, 1, 1, 1)
-                target = localization && midgap_tracking && !isnothing(prev_midgap) ? prev_midgap : get_eig_target(conf)
-                Es_analysis = vs_analysis = nothing
-                diag_time_local = @elapsed begin
-                    if !skip_diag
-                        if localization && midgap_tracking && ham.sp_diag isa Sparse
-                            # all computed states for the analysis (the band edges are exact), the neig states
-                            # closest to the new mid-gap for Es.dat and vs.dat
-                            Es_analysis, vs_analysis = diagonalize_tracked(Hk, Neig, target, get_eigsolver(conf))
-                            Es, vs = keep_near_midgap(Es_analysis, vs_analysis, target, Neig)
-                        else
-                            Es, vs = diagonalize(Hk, Neig=Neig, target=target, method=get_eigsolver(conf), vectors=save_vecs || localization)
-                            if localization
-                                Es_analysis = Es; vs_analysis = vs
+                    Es = zeros(1, 1); vs = zeros(ComplexF64, 1, 1, 1)
+                    target = localization && midgap_tracking && !isnothing(prev_midgap) ? prev_midgap : get_eig_target(conf)
+                    Es_analysis = vs_analysis = nothing
+                    diag_time_local = @elapsed begin
+                        if !skip_diag
+                            if localization && midgap_tracking && ham.sp_diag isa Sparse
+                                # all computed states for the analysis (the band edges are exact), the neig states
+                                # closest to the new mid-gap for Es.dat and vs.dat
+                                Es_analysis, vs_analysis = diagonalize_tracked(Hk, Neig, target, get_eigsolver(conf))
+                                Es, vs = keep_near_midgap(Es_analysis, vs_analysis, target, Neig)
+                            else
+                                Es, vs = diagonalize(Hk, Neig=Neig, target=target, method=get_eigsolver(conf), vectors=save_vecs || localization)
+                                if localization
+                                    Es_analysis = Es; vs_analysis = vs
+                                end
                             end
                         end
                     end
-                end
 
-                if localization && !skip_diag
-                    _, atoms = orbital_labels(strcs[index], bases[index], soc=ham.soc)
-                    elements = [number_to_element(ion.type) for ion in strcs[index].ions]
-                    result = analyze_localization(Es_analysis, vs_analysis, atoms, elements, abs(det(strcs[index].lattice)), target,
-                                                  neig=get_neig(conf), tracked=midgap_tracking)
-                    push!(loc_results, (system, config_index, result))
-                    finite_midgaps = filter(!isnan, result.midgap)
-                    midgap_tracking && !isempty(finite_midgaps) && (prev_midgap = sum(finite_midgaps) / length(finite_midgaps))
+                    if localization && !skip_diag
+                        _, atoms = orbital_labels(strcs[index], bases[index], soc=ham.soc)
+                        elements = [number_to_element(ion.type) for ion in strcs[index].ions]
+                        loc_result_new = (key, system, config_index,
+                                          analyze_localization(Es_analysis, vs_analysis, atoms, elements, abs(det(strcs[index].lattice)), target,
+                                                               neig=get_neig(conf), tracked=midgap_tracking))
+                        finite_midgaps = filter(!isnan, loc_result_new[4].midgap)
+                        midgap_tracking && !isempty(finite_midgaps) && (prev_midgap = sum(finite_midgaps) / length(finite_midgaps))
+                    end
                 end
 
                 write_time = @elapsed begin
@@ -197,7 +228,21 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
 
             ham_time = MPI.Reduce(ham_time_local, +, comm, root=0)
             diag_time = MPI.Reduce(diag_time_local, +, comm, root=0)
-            
+
+            # write the localization group of this structure right away (ranks in order), so that an interrupted
+            # run keeps the completed structures and a rerun resumes from them
+            if localization && !skip_diag
+                for r in 0:nranks-1
+                    MPI.Barrier(comm)
+                    if rank == r && !isnothing(loc_result_new)
+                        key, system, config_index, result = loc_result_new
+                        write_localization(loc_file, key, result, system, config_index, ks,
+                                           neig=get_neig(conf), midgap_tracking=midgap_tracking, soc=ham.soc)
+                    end
+                end
+                MPI.Barrier(comm)
+            end
+
             prof.timings[1, strc_ind, 3] = write_time
             if rank == 0 && strc_ind ≤ ham.Nstrc
                 prof.timings[1, strc_ind, 1] = ham_time / nranks
@@ -223,24 +268,20 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
     end
 
     if localization && !skip_diag
-        loc_file = localization_file(conf)
-        rank == 0 && isfile(loc_file) && rm(loc_file)
-        for r in 0:nranks-1
-            MPI.Barrier(comm)
-            if rank == r
-                rank == 0 && write_localization_header(loc_file, conf)
-                foreach(loc_results) do (system, config_index, result)
-                    key = system == "" ? "$config_index" : "$(system)_$config_index"
-                    write_localization(loc_file, key, result, system, config_index, ks,
-                                       neig=get_neig(conf), midgap_tracking=midgap_tracking, soc=ham.soc)
-                end
+        MPI.Barrier(comm)
+        # Summary over all structures of the run, including the resumed ones: mean gap and mean PR of the VBM and CBM
+        # states (sums and counts, then means on rank 0)
+        gaps = Float64[]; pr_v = Float64[]; pr_c = Float64[]
+        h5open(loc_file, "r") do f
+            for (system, inds) in local_inds, ind in inds
+                key = localization_key(system, ind)
+                haskey(f, key) || continue
+                g = f[key]
+                append!(gaps, filter(!isnan, vec(read(g["gap"]))))
+                append!(pr_v, filter(!isnan, vec(read(g["pr_vbm"]))))
+                append!(pr_c, filter(!isnan, vec(read(g["pr_cbm"]))))
             end
         end
-        MPI.Barrier(comm)
-        # Summary over all ranks: mean gap and mean PR of the VBM and CBM states (sums and counts, then means on rank 0)
-        gaps = [r.gap[k] for (_, _, r) in loc_results for k in eachindex(r.gap) if !isnan(r.gap[k])]
-        pr_v = [r.pr_vbm[k] for (_, _, r) in loc_results for k in eachindex(r.pr_vbm) if !isnan(r.pr_vbm[k])]
-        pr_c = [r.pr_cbm[k] for (_, _, r) in loc_results for k in eachindex(r.pr_cbm) if !isnan(r.pr_cbm[k])]
         gap_sum = MPI.Reduce(isempty(gaps) ? 0.0 : sum(gaps), +, comm, root=0)
         gap_n = MPI.Reduce(length(gaps), +, comm, root=0)
         prv_sum = MPI.Reduce(isempty(pr_v) ? 0.0 : sum(pr_v), +, comm, root=0)

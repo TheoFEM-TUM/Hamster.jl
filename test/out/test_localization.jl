@@ -95,6 +95,7 @@ end
     @test res.participation_ratio[:, 1] ≈ [2.0, 2.0]
     @test res.localization_length[:, 1] ≈ [(2 * 8.0 / 2)^(1 / 3), (2 * 8.0 / 2)^(1 / 3)]
     @test res.species == ["A", "B"]
+    @test res.species_counts == [1, 1]
     @test res.species_weight[:, :, 1] ≈ [0.5 0.5; 0.5 0.5]
     @test res.species_pr[:, :, 1] ≈ [1.0 1.0; 1.0 1.0]    # one atom per element here: PR within the element = 1
     @test res.vbm[1] ≈ -1.0 && res.cbm[1] ≈ 1.0 && res.gap[1] ≈ 2.0 && res.midgap[1] ≈ 0.0

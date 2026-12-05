@@ -1,3 +1,9 @@
+function read_loc_datasets(file)
+    h5open(file, "r") do h
+        sort!([(string(k), string(d), read(h[k][d])) for k in keys(h) for d in keys(h[k]) if !(h[k][d] isa HDF5.Group)], by = x -> (x[1], x[2]))
+    end
+end
+
 function loc_cspbbr3_conf(path; localization, midgap_tracking=false, sp_diag=false, eig_target=0.0, neig=6)
     conf = get_config(filename = joinpath(path, "hconf_std"))
     set_value!(conf, "poscar", joinpath(path, "POSCAR_cspbbr3"))
@@ -14,8 +20,8 @@ function loc_cspbbr3_conf(path; localization, midgap_tracking=false, sp_diag=fal
     set_value!(conf, "alpha", "Cs", 3.77385)
     set_value!(conf, "alpha", "Pb", 29.83655)
     set_value!(conf, "alpha", "Br", 16.93986)
-    set_value!(conf, "localization", localization)
-    set_value!(conf, "midgap_tracking", midgap_tracking)
+    isnothing(localization) || set_value!(conf, "localization", localization)
+    isnothing(midgap_tracking) || set_value!(conf, "midgap_tracking", midgap_tracking)
     sp_diag && set_value!(conf, "sp_diag", true)
     set_value!(conf, "eig_target", eig_target)
     set_value!(conf, "neig", neig)
@@ -31,8 +37,8 @@ function loc_md_conf(path; localization, midgap_tracking=false, sp_diag=false, e
     set_value!(conf, "kpoints", "gamma")
     set_value!(conf, "config_inds", "Supercell", "1 2")
     set_value!(conf, "init_params", joinpath(path, "params.dat"))
-    set_value!(conf, "localization", localization)
-    set_value!(conf, "midgap_tracking", midgap_tracking)
+    isnothing(localization) || set_value!(conf, "localization", localization)
+    isnothing(midgap_tracking) || set_value!(conf, "midgap_tracking", midgap_tracking)
     sp_diag && set_value!(conf, "sp_diag", true)
     set_value!(conf, "eig_target", eig_target)
     set_value!(conf, "neig", neig)
@@ -75,6 +81,8 @@ end
                 @test read(g["pr_vbm"])[1] ≈ PR[iv, 1] && read(g["pr_cbm"])[1] ≈ PR[iv+1, 1]
                 @test read(g["eig_targets"]) == [target]
                 @test read(attributes(g)["soc"]) == true
+                @test read(attributes(g)["species"]) == ["Br", "Cs", "Pb"]
+                @test read(attributes(g)["species_counts"]) == [3, 1, 1]     # N_Br, N_Cs, N_Pb of the 5-atom cell
             end
             @test occursin("Localization analysis (localization.h5): mean gap", read("hamster.out", String))
             dense_result = h5open("localization.h5") do h
@@ -98,8 +106,12 @@ end
                 @test read(g["participation_ratio"]) ≈ dense_result["participation_ratio"] atol = 1e-6
             end
 
-            # tag off: no localization.h5 and identical Es.dat
+            # tag off: no localization.h5 and identical Es.dat as with the tag on and as a default run (tag not set)
+            rm("localization.h5", force=true)
             Hamster.main(comm, loc_cspbbr3_conf(path, localization=false, sp_diag=true, eig_target=target), rank=rank)
+            @test !isfile("localization.h5")
+            @test read_from_file("Es.dat") ≈ Es_sparse
+            Hamster.main(comm, loc_cspbbr3_conf(path, localization=nothing, sp_diag=true, eig_target=target), rank=rank)
             @test !isfile("localization.h5")
             @test read_from_file("Es.dat") ≈ Es_sparse
         end
@@ -151,6 +163,29 @@ end
             @test tracked[inds[1]].targets == [target]                    # first frame: eig_target
             @test tracked[inds[2]].targets ≈ tracked[inds[1]].midgap       # later frames: previous mid-gap
             @test occursin("Localization analysis", read("hamster.out", String))
+
+            # resume: delete the group of one frame and rerun; it is recomputed, the other frame is kept as is,
+            # Es.dat is still complete and the summary is written again
+            h5open("localization.h5", "r+") do h
+                delete_object(h["$(inds[2])"])
+            end
+            Hamster.main(comm, loc_md_conf(path, localization=true, midgap_tracking=true, sp_diag=true, eig_target=target), rank=rank)
+            @test size(read_from_file("Es.dat"), 3) == 2
+            h5open("localization.h5") do h
+                @test all(haskey(h, "$ind") for ind in inds)
+                for ind in inds
+                    @test read(h["$ind"]["gap"]) ≈ tracked[ind].gap atol = 1e-10
+                    @test read(h["$ind"]["energies"]) ≈ tracked[ind].energies atol = 1e-10
+                    @test read(h["$ind"]["eig_targets"]) ≈ tracked[ind].targets atol = 1e-10
+                end
+            end
+            @test occursin("Localization analysis", read("hamster.out", String))
+            # a rerun without changes resumes everything and leaves the file unchanged
+            before = read_loc_datasets("localization.h5")
+            Hamster.main(comm, loc_md_conf(path, localization=true, midgap_tracking=true, sp_diag=true, eig_target=target), rank=rank)
+            after = read_loc_datasets("localization.h5")
+            @test length(after) == length(before)
+            @test all(a[1:2] == b[1:2] && a[3] ≈ b[3] for (a, b) in zip(after, before))
 
             # midgap_tracking without localization is an error
             conf = loc_md_conf(path, localization=false, midgap_tracking=true, sp_diag=true, eig_target=target)
