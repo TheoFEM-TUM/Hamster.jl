@@ -68,7 +68,7 @@ function run_calculation(::Val{:standard}, comm, conf::Config; rank=0, nranks=1,
         Niter = sum(length.(values(local_inds)))
         prof = HamsterProfiler(3, conf, Niter=Niter, Nbatch=1)
 
-        get_eigenvalues(ham, prof, local_inds, comm_active, conf, rank=active_rank, nranks=active_size)
+        get_eigenvalues(ham, prof, local_inds, comm_active, conf, rank=active_rank, nranks=active_size, write_output=write_output)
 
         if rank == 0 && verbosity > 1; println("Post processing..."); end
         begin_time = MPI.Wtime()
@@ -99,8 +99,9 @@ Computes eigenvalues and eigenvectors of the Hamiltonian for a set of structures
 - `rank`: The rank of the MPI process (default: `0`).
 - `nranks`: Total number of MPI ranks (default: `1`).
 - `verbosity`: Level of verbosity for printed output (default: `get_verbosity(conf)`).
+- `write_output`: If `true`, rank 0 also appends the per-structure status lines to `hamster.out` (default: `false`).
 """
-function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf=get_empty_config(); 
+function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf=get_empty_config();
         Nbatch=get_nbatch(conf), 
         save_vecs=get_save_vecs(conf), 
         rank=0, 
@@ -110,13 +111,17 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
         write_hr=get_write_hr(conf),
         ham_file=get_ham_file(conf),
         skip_diag=get_skip_diag(conf),
-        verbosity=get_verbosity(conf))
-    
+        verbosity=get_verbosity(conf),
+        write_output=false)
+
     strc_ind = 0
     ks = get_kpoints_from_config(conf)
     Nstrc_max = MPI.Reduce(ham.Nstrc, MPI.MAX, comm, root=0)
     Nstrc_max = MPI.bcast(Nstrc_max, 0, comm)
     Nstrc_tot = MPI.Reduce(ham.Nstrc, +, comm, root=0)
+    if rank == 0 && write_output
+        log_to_hamster_out(@sprintf("Structures: %d | k-points: %d", Nstrc_tot, size(ks, 2)))
+    end
 
     for (batch_id, indices) in enumerate(chunks(1:Nstrc_max, n=Nbatch))
         for index in indices
@@ -167,7 +172,7 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
                 # COV_EXCL_STOP
             end
 
-            print_train_status(prof, strc_ind, batch_id, verbosity=verbosity)
+            print_train_status(prof, strc_ind, batch_id, verbosity=verbosity, write_output=write_output && rank == 0)
         end
     end
     begin_time = MPI.Wtime()
