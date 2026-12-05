@@ -90,7 +90,7 @@ end
     end
 end
 
-@testset "MPI: localization analysis with mid-gap tracking over two ranks" begin
+@testset "MPI: localization analysis with eig_target = auto over two ranks" begin
     mktempdir() do dir
         finished, exitcode, output = run_with_two_ranks("loc", dir, timeout=900)
         @test finished && exitcode == 0
@@ -108,9 +108,8 @@ end
                     set_value!(conf, "init_params", joinpath(@__DIR__, "test_files", "params.dat"))
                     set_value!(conf, "sp_diag", true)
                     set_value!(conf, "neig", 10)
-                    set_value!(conf, "eig_target", 3.0)
+                    set_value!(conf, "eig_target", "auto")
                     set_value!(conf, "localization", true)
-                    set_value!(conf, "midgap_tracking", true)
                     Hamster.main(comm, conf, rank=rank)
                 end
                 inds = h5read(joinpath(dir, "hamster_out.h5"), "config_inds")
@@ -124,7 +123,6 @@ end
                             @test read(h2["$ind"]["gap"]) ≈ read(h1["$ind"]["gap"]) atol = 1e-8
                             @test read(h2["$ind"]["vbm"]) ≈ read(h1["$ind"]["vbm"]) atol = 1e-8
                             @test read(h2["$ind"]["cbm"]) ≈ read(h1["$ind"]["cbm"]) atol = 1e-8
-                            # degenerate edge states: the PR depends on the eigenvector chosen in the subspace
                             @test read(h2["$ind"]["pr_vbm"]) ≈ read(h1["$ind"]["pr_vbm"]) rtol = 0.25
                             @test read(h2["$ind"]["pr_cbm"]) ≈ read(h1["$ind"]["pr_cbm"]) rtol = 0.25
                         end

@@ -31,6 +31,36 @@ The `qeff::Float` determines the effective charge of the ion for Ewald summation
 get_qeff(conf::Config, type)::Float64 = conf("qeff", type) == "default" ? 0. : conf("qeff", type)
 
 """
+**nelec**=guess_nelec
+
+Electrons of an atom of the species in the orbitals of its basis, for `eig_target = auto`. Defaults to the guess of
+[`guess_nelec`](@ref) from the electron configuration and the orbitals of the atom block (`orbitals`: the angular
+momenta `ls`, hybrids counted with all their components).
+"""
+get_nelec(conf::Config, type, ls)::Float64 = conf("nelec", type) == "default" ? guess_nelec(type, ls) : conf("nelec", type)
+
+"""
+    guess_nelec(element, ls) -> Int
+
+Valence electrons of `element` in the orbitals with the angular momenta `ls` (0, 1, 2) of its basis: the electrons of
+the outer s and p shells and, for transition metals, of the d shell below, counted for the shells that are in the
+basis. Shells outside the basis are taken as full (below the bands of the model) or empty, e.g. 5 for Br with only p
+orbitals (4s² outside, 4p⁵ inside), 4 for Pb with s and p, 1 for Cs with s.
+"""
+function guess_nelec(element, ls)
+    e = elements[Symbol(element)]
+    digits = Dict(zip("⁰¹²³⁴⁵⁶⁷⁸⁹", '0':'9'))
+    occ = Dict{String, Int}()
+    for shell in split(e.el_config)
+        m = match(r"^(\d+)([spdf])(.+)$", shell)
+        isnothing(m) || (occ[m[1] * m[2]] = parse(Int, map(c -> get(digits, c, c), m[3])))
+    end
+    n = e.period
+    shells = [(0, "$(n)s"), (1, "$(n)p"), (2, "$(n-1)d")]
+    return sum(get(occ, name, 0) for (l, name) in shells if l in ls && (l < 2 || 3 ≤ e.xpos ≤ 12); init=0)
+end
+
+"""
 **qeff_<element>**=qeff
 
 Site-dependent effective charge: `qeff_<element>` in the atom block of a species sets the charge of the atoms of this
@@ -108,6 +138,7 @@ get_nnaxes(conf::Config, type)::Bool = conf("nnaxes", type) == "default" ? false
 @configtag alpha_p Float64 0.0 "decay of the radial functions of the p orbitals of the species (hydrogen-like effective charge); overrides alpha for p orbitals." "atom" per_atom=true getter=:custom default_doc="alpha of the atom block" category="basis" see_also=["alpha"]
 @configtag alpha_d Float64 0.0 "decay of the radial functions of the d orbitals of the species (hydrogen-like effective charge); overrides alpha for d orbitals." "atom" per_atom=true getter=:custom default_doc="alpha of the atom block" category="basis" see_also=["alpha"]
 @configtag n Int64 0 "principal quantum number (order of the polynomial) of the radial functions of the species." "atom" per_atom=true getter=:custom default_doc="period of the element" category="basis" see_also=["alpha"]
+@configtag nelec Float64 0.0 "electrons of an atom of the species in the orbitals of its basis, for eig_target = auto." "atom" per_atom=true getter=:custom default_doc="valence electrons in the basis orbitals (guess_nelec)" category="basis" see_also=["eig_target"]
 @configtag nnaxes Bool false "orient the orbital axes along the bonds to the nearest neighbours (the number of neighbours depends on the number of orbitals)." "atom" per_atom=true getter=:custom category="basis"
 @configtag qeff Float64 0.0 "effective charge of the species for the Ewald model; qeff_<element> (e.g. qeff_N = 0.349 in the block of H) sets the charge of the atoms bonded to <element>." "atom" per_atom=true getter=:custom category="electrostatics" see_also=["charge_scale", "site_rcut"]
 @configtag charge_scale Float64 0.0 "coupling of the on-site energies of the species to the electrostatic potential." "atom" per_atom=true getter=:custom default_doc="charge_scale of the Ewald block" category="electrostatics" see_also=["qeff"]

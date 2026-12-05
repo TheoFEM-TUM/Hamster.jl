@@ -50,9 +50,8 @@ elseif case == "loc"
         set_value!(conf, "init_params", joinpath(path, "params.dat"))
         set_value!(conf, "sp_diag", true)
         set_value!(conf, "neig", 10)
-        set_value!(conf, "eig_target", 3.0)
+        set_value!(conf, "eig_target", "auto")
         set_value!(conf, "localization", true)
-        set_value!(conf, "midgap_tracking", true)
         Hamster.main(comm, conf, rank=rank, nranks=nranks)
     end
 elseif case == "runs"

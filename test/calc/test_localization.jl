@@ -1,6 +1,5 @@
-function set_loc_tags!(conf, localization, midgap_tracking, sp_diag, eig_target, neig)
+function set_loc_tags!(conf, localization, sp_diag, eig_target, neig)
     isnothing(localization) || set_value!(conf, "localization", localization)
-    isnothing(midgap_tracking) || set_value!(conf, "midgap_tracking", midgap_tracking)
     sp_diag && set_value!(conf, "sp_diag", true)
     set_value!(conf, "eig_target", eig_target)
     set_value!(conf, "neig", neig)
@@ -11,7 +10,7 @@ read_loc(inds) = h5open("localization.h5") do h
     Dict(ind => NamedTuple(Symbol(k) => read(h["$ind"][k]) for k in ("gap", "vbm", "cbm", "midgap", "pr_vbm", "pr_cbm", "eig_targets")) for ind in inds)
 end
 
-function loc_cspbbr3_conf(path; localization, midgap_tracking=false, sp_diag=false, eig_target=0.0, neig=6)
+function loc_cspbbr3_conf(path; localization, sp_diag=false, eig_target=0.0, neig=6)
     conf = get_config(filename = joinpath(path, "hconf_std"))
     set_value!(conf, "poscar", joinpath(path, "POSCAR_cspbbr3"))
     set_value!(conf, "rllm_file", joinpath(path, "rllm_cspbbr3.dat"))
@@ -27,10 +26,10 @@ function loc_cspbbr3_conf(path; localization, midgap_tracking=false, sp_diag=fal
     set_value!(conf, "alpha", "Cs", 3.77385)
     set_value!(conf, "alpha", "Pb", 29.83655)
     set_value!(conf, "alpha", "Br", 16.93986)
-    return set_loc_tags!(conf, localization, midgap_tracking, sp_diag, eig_target, neig)
+    return set_loc_tags!(conf, localization, sp_diag, eig_target, neig)
 end
 
-function loc_md_conf(path; localization, midgap_tracking=false, sp_diag=false, eig_target=0.0, neig=10)
+function loc_md_conf(path; localization, sp_diag=false, eig_target=0.0, neig=10)
     conf = get_config(filename = joinpath(path, "hconf_std_md"))
     set_value!(conf, "poscar", joinpath(path, "POSCAR_gaas"))
     set_value!(conf, "poscar", "Supercell", joinpath(path, "POSCAR_md"))
@@ -39,7 +38,7 @@ function loc_md_conf(path; localization, midgap_tracking=false, sp_diag=false, e
     set_value!(conf, "kpoints", "gamma")
     set_value!(conf, "config_inds", "Supercell", "1 2")
     set_value!(conf, "init_params", joinpath(path, "params.dat"))
-    return set_loc_tags!(conf, localization, midgap_tracking, sp_diag, eig_target, neig)
+    return set_loc_tags!(conf, localization, sp_diag, eig_target, neig)
 end
 
 @testset "Localization analysis of a CsPbBr3 standard run (SOC)" begin
@@ -57,7 +56,6 @@ end
             Es = ndims(Es) == 3 ? Es[:, :, 1] : Es
             h5open("localization.h5") do h
                 @test read(attributes(h)["neig"]) == 6
-                @test read(attributes(h)["midgap_tracking"]) == false
                 g = h["1"]
                 E = read(g["energies"]); PR = read(g["participation_ratio"]); L = read(g["localization_length"])
                 @test size(E) == size(PR) == size(L) == (6, 1)
@@ -92,12 +90,23 @@ end
             h5open("localization.h5") do h
                 g = h["1"]
                 @test read(g["energies"]) ≈ Es_sparse
-                @test read(g["gap"]) ≈ dense_result["gap"] atol = 1e-8
-                @test read(g["vbm"]) ≈ dense_result["vbm"] atol = 1e-8
-                @test read(g["cbm"]) ≈ dense_result["cbm"] atol = 1e-8
-                @test read(g["pr_vbm"]) ≈ dense_result["pr_vbm"] atol = 1e-6
-                @test read(g["pr_cbm"]) ≈ dense_result["pr_cbm"] atol = 1e-6
-                @test read(g["participation_ratio"]) ≈ dense_result["participation_ratio"] atol = 1e-6
+                for k in ("gap", "vbm", "cbm")
+                    @test read(g[k]) ≈ dense_result[k] atol = 1e-8
+                end
+                for k in ("pr_vbm", "pr_cbm", "participation_ratio")
+                    @test read(g[k]) ≈ dense_result[k] atol = 1e-6
+                end
+            end
+
+            for sp_diag in (false, true)
+                conf = loc_cspbbr3_conf(path, localization=true, sp_diag=sp_diag, eig_target="auto")
+                set_value!(conf, "nelec", "Pb", 2.0)
+                Hamster.main(comm, conf, rank=rank)
+                auto = read_loc([1])[1]
+                @test auto.vbm ≈ dense_result["vbm"] atol = 1e-8
+                @test auto.cbm ≈ dense_result["cbm"] atol = 1e-8
+                @test auto.vbm[1] < auto.eig_targets[1] < auto.cbm[1]
+                sp_diag || @test auto.eig_targets ≈ auto.midgap
             end
 
             Hamster.main(comm, loc_cspbbr3_conf(path, localization=false, sp_diag=true, eig_target=target), rank=rank)
@@ -110,39 +119,26 @@ end
     end
 end
 
-@testset "Mid-gap tracking over MD frames" begin
+@testset "Automatic target over MD frames" begin
     path = joinpath(@__DIR__, "test_files")
     mktempdir() do dir
         cd(dir) do
-            Hamster.main(comm, loc_md_conf(path, localization=false), rank=rank)
+            inds = [1, 2]
+            Hamster.main(comm, loc_md_conf(path, localization=true, eig_target="auto"), rank=rank)
             Es_dense = read_from_file("Es.dat")
-            s = sort(Es_dense[:, 1, 1]); i = argmax(diff(s))
-            target = (s[i] + s[i+1]) / 2
-            inds = h5read("hamster_out.h5", "config_inds")
-
-            Hamster.main(comm, loc_md_conf(path, localization=true, sp_diag=true, eig_target=target), rank=rank)
-            Es_fixed = read_from_file("Es.dat")
-            fixed = read_loc(inds)
-            @test all(f.eig_targets == [target] for f in values(fixed))
-
-            Hamster.main(comm, loc_md_conf(path, localization=true, midgap_tracking=true, sp_diag=true, eig_target=target), rank=rank)
-            Es_tracked = read_from_file("Es.dat")
-            tracked = read_loc(inds)
-            @test Es_tracked ≈ Es_fixed
-            for ind in inds
-                @test tracked[ind].gap ≈ fixed[ind].gap atol = 1e-8
-                @test tracked[ind].vbm ≈ fixed[ind].vbm atol = 1e-8
-                @test tracked[ind].cbm ≈ fixed[ind].cbm atol = 1e-8
-                # degenerate edge states: the PR depends on the eigenvector chosen in the subspace
-                @test tracked[ind].pr_vbm ≈ fixed[ind].pr_vbm rtol = 0.25
-                @test tracked[ind].pr_cbm ≈ fixed[ind].pr_cbm rtol = 0.25
+            dense = read_loc(inds)
+            for (n, ind) in enumerate(inds)
+                @test count(<(dense[ind].eig_targets[1]), Es_dense[:, 1, n]) == size(Es_dense, 1) ÷ 2
+                @test dense[ind].eig_targets ≈ dense[ind].midgap
             end
-            @test tracked[inds[1]].eig_targets == [target]
-            @test tracked[inds[2]].eig_targets ≈ tracked[inds[1]].midgap
-            @test occursin("Localization analysis", read("hamster.out", String))
 
-            conf = loc_md_conf(path, localization=false, midgap_tracking=true, sp_diag=true, eig_target=target)
-            @test_throws ErrorException Hamster.main(comm, conf, rank=rank)
+            Hamster.main(comm, loc_md_conf(path, localization=true, sp_diag=true, eig_target="auto"), rank=rank)
+            sparse_auto = read_loc(inds)
+            for ind in inds
+                @test sparse_auto[ind].vbm ≈ dense[ind].vbm atol = 1e-8
+                @test sparse_auto[ind].cbm ≈ dense[ind].cbm atol = 1e-8
+                @test sparse_auto[ind].vbm[1] < sparse_auto[ind].eig_targets[1] < sparse_auto[ind].cbm[1]
+            end
         end
     end
 end

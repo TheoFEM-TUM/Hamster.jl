@@ -56,18 +56,21 @@ reduced to its atom weights right after the diagonalization, so the memory stays
 eigenvectors are written to `vs.dat` only with `save_vecs = true`. The PR of a degenerate state depends on the basis
 chosen within the degenerate subspace (with SOC, Kramers pairs have the same atom weights).
 
-With `midgap_tracking = true` (requires `localization = true`), the target follows the mid-gap from structure to
-structure: the target of a structure is the mid-gap `(VBM + CBM)/2` of the previous structure of the same MPI rank, and
-the first structure uses `eig_target`. If all computed states of a k-point lie on one side of the target, the
-diagonalization is retried with 2x, 4x, ... `neig` states (error at 16x `neig`; each retry repeats the shift-invert
-factorization). Under MPI over structures, every rank tracks its own sequence of structures. The gap, VBM and CBM do
-not depend on this sequence; which `neig` states are stored around the target can, so choose `neig` with some margin
-around the gap.
-
 For large cells (thousands of atoms), use the sparse diagonalization (`sp_diag = true`) with the `shift-invert` or
-`chebyshev` eigensolver and place `eig_target` in the gap: only the `neig` states around the target are computed and
-analyzed, and the shift-invert factorization (CPU) or cuDSS factorization (GPU) keeps the cost close to linear in the
-number of atoms.
+`chebyshev` eigensolver and a target in the gap: only the `neig` states around the target are computed and analyzed,
+and the shift-invert factorization (CPU) or cuDSS factorization (GPU) keeps the cost close to linear in the number of
+atoms.
+
+## Automatic target in the band gap
+
+With `eig_target = auto`, every structure gets its own target in the middle of its band gap, e.g. for MD snapshots
+whose band edges move from frame to frame. With `sp_diag = true`, the gap is found before the diagonalization, from a
+KPM DOS for more than 4000 orbitals (512 moments, 4 random vectors; linear in the number of atoms) and from all
+eigenvalues for smaller cells; with dense diagonalization, from the eigenvalues. Both need the number of electrons, the sum of `nelec` of the atom blocks over the atoms. By default, `nelec`
+is guessed from the electron configuration and the orbitals of the basis: the valence s and p electrons (and the d
+electrons of transition metals) of the shells that are in the basis; shells outside the basis are taken as full or
+empty (Br with p orbitals: 5, Pb with s and p: 4, Cs with s: 1). Set `nelec` in the atom block if the guess does not fit
+the model, e.g. for charged defects. A warning is printed if the target does not lie in a gap.
 
 Note that the fundamental gap of a disordered finite cell is an extreme-value quantity: the VBM and CBM of a single
 snapshot are the extremes of the band-edge distributions and are not converged with the cell size (they approach the

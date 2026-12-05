@@ -45,43 +45,87 @@ Indices of the (at most) `neig` eigenvalues `E` closest to `center`, sorted by e
 states_near(E, center, neig) = sort(sortperm(abs.(E .- center))[1:min(neig, length(E))])
 
 """
-    diagonalize_tracked(Hk, neig, target, method) -> (Es, vs)
+    gap_center(Es, nelec, soc) -> Float64
 
-Eigenpairs of the sparse Hamiltonian(s) `Hk` for mid-gap tracking: diagonalize with `neig` states around `target` and,
-if for any k-point all states lie on one side of the target, retry with 2x, 4x, ... states (error at 16x `neig`).
-Returns the eigenvalues `Es` (`(n, Nk)`, ascending per k-point) and eigenvectors `vs` of all computed states.
+Middle of the band gap of the eigenvalues `Es` (all states, `(Nε, Nk)`) at `nelec` electrons: the states hold one
+(`soc`) or two electrons. Warns if the highest occupied state lies above the lowest unoccupied one (no gap).
 """
-function diagonalize_tracked(Hk, neig, target, method)
-    n = neig
-    while true
-        Es, vs = diagonalize(Hk, Neig=n, target=target, method=method, vectors=true)
-        all(band_edges(Es[:, k], target)[3] for k in axes(Es, 2)) && return Es, vs
-        n >= 16neig && error("all $n states on one side of the target $target eV (16x neig reached)")
-        n *= 2
-    end
+function gap_center(Es, nelec, soc)
+    nocc = occupied_states(nelec, soc)
+    vbm, cbm = maximum(Es[nocc, :]), minimum(Es[nocc+1, :])
+    cbm > vbm || @warn "eig_target = auto: no band gap at nelec = $nelec (VBM $vbm eV, CBM $cbm eV)."
+    return (vbm + cbm) / 2
 end
 
 """
-    keep_near_midgap(Es, vs, target, neig) -> (Es, vs)
+    kpm_gap_center(Hk, nelec, soc; moments=512, vectors=4) -> Float64
 
-`Es` (`(N, Nk)` eigenvalues, ascending per k-point) and `vs` (`(Nε, N, Nk)` eigenvectors) restricted to the `neig` states
-per k-point that are closest to the new mid-gap `(VBM + CBM)/2` around `target` (to `target` itself where the states do
-not straddle).
+Middle of the band gap of the sparse Hamiltonians `Hk` (one per k-point) at `nelec` electrons from a KPM DOS (see
+`kpm_fermi_energy`), without diagonalization: linear in the number of orbitals, for the target of the sparse eigensolver.
+The stochastic trace needs many orbitals; see `sparse_gap_center` for small Hamiltonians.
 """
-function keep_near_midgap(Es, vs, target, neig)
-    keep = map(axes(Es, 2)) do k
-        v, c, straddled = band_edges(Es[:, k], target)
-        states_near(Es[:, k], straddled ? (v + c) / 2 : target, neig)
+function kpm_gap_center(Hk, nelec, soc; moments=512, vectors=4)
+    occupied_states(nelec, soc)
+    Hs = [sparse(H) for H in Hk]
+    bounds = map(Hs) do H
+        x0 = rand(Random.MersenneTwister(1), ComplexF64, size(H, 1))
+        (real(eigsolve(x -> hermitian_mul(H, x), x0, 1, :SR, ishermitian=true, verbosity=0)[1][1]),
+         real(eigsolve(x -> hermitian_mul(H, x), x0, 1, :LR, ishermitian=true, verbosity=0)[1][1]))
     end
-    return stack(Es[keep[k], k] for k in axes(Es, 2)), stack(vs[:, keep[k], k] for k in axes(Es, 2))
+    Emin, Emax = minimum(first.(bounds)), maximum(last.(bounds))
+    center, halfwidth = (Emin + Emax) / 2, (Emax - Emin) / 2 * (1 + 3π / moments) / 0.99
+    energies = range(center - 0.99halfwidth, center + 0.99halfwidth, length=8moments)
+    dos = zeros(length(energies))
+    for H in Hs
+        H̃ = (H - center * I) ./ halfwidth
+        μ, _, _ = kpm_moments(H̃, H̃, Vector{Int}[], Tuple{Int,Int}[], moments, vectors)
+        dos .+= (soc ? 1 : 2) / length(Hs) .* vec(kpm_reconstruct(μ, energies, center, halfwidth))
+    end
+    target = kpm_fermi_energy(energies, dos, nelec, tol=max(0.01, 3 / sqrt(size(Hs[1], 1) * vectors)))
+    interpolate_at(energies, dos, target) < 1e-2 * maximum(dos) ||
+        @warn "eig_target = auto: no band gap found at nelec = $nelec (target $target eV inside a band)."
+    return target
+end
+
+"""
+    sparse_gap_center(Hk, nelec, soc; exact_max=4000) -> Float64
+
+Middle of the band gap of the sparse Hamiltonians `Hk` at `nelec` electrons: from all eigenvalues (`gap_center`) up to
+`exact_max` orbitals, from a KPM DOS (`kpm_gap_center`) above.
+"""
+function sparse_gap_center(Hk, nelec, soc; exact_max=4000)
+    size(first(Hk), 1) > exact_max && return kpm_gap_center(Hk, nelec, soc)
+    return gap_center(stack(eigvals(Hermitian(Matrix(H))) for H in Hk), nelec, soc)
+end
+
+"""
+    structure_nelec(conf, strc, basis) -> Float64
+
+Electrons of the structure `strc` in the orbitals of its `basis`: the sum of `nelec` of the atom blocks (see
+[`get_nelec`](@ref)) over its atoms; hybrid orbitals count with all their angular momenta (sp3: s and p).
+"""
+function structure_nelec(conf, strc, basis)
+    ls(orbs) = union((o.type.l == -1 ? [0, 1] : o.type.l == -2 ? [0, 1, 2] : [o.type.l] for o in orbs)...)
+    return sum(get_nelec(conf, number_to_element(ion.type), ls(basis.orbitals[i])) for (i, ion) in enumerate(strc.ions))
+end
+
+"""
+    occupied_states(nelec, soc) -> Int
+
+Number of occupied states per k-point for `nelec` electrons (one per state with SOC, two without).
+"""
+function occupied_states(nelec, soc)
+    nocc = nelec / (soc ? 1 : 2)
+    isinteger(nocc) || error("eig_target = auto: $nelec electrons do not fill whole states$(soc ? "" : " (two electrons per state without SOC)"); set nelec in the atom blocks.")
+    return Int(nocc)
 end
 
 """
     LocalizationResult
 
 Localization analysis of one structure (`localization = true`): `energies`, `participation_ratio` and
-`localization_length` are `(nkeep, Nk)` matrices with one row per kept state (the `neig` states closest to the target,
-or to the mid-gap with `midgap_tracking = true`) and one column per k-point; `species_weight` and `species_pr` are
+`localization_length` are `(nkeep, Nk)` matrices with one row per kept state (the `neig` states closest to the target)
+and one column per k-point; `species_weight` and `species_pr` are
 `(nspecies, nkeep, Nk)` with the weight of every state on each element of `species` and the participation ratio within
 each element. `vbm`, `cbm`, `gap`, `midgap`, `pr_vbm`, `pr_cbm` and `targets` (the target used) are per k-point; the
 edges are NaN where the states do not straddle the target. `natoms` and `volume` (Angstrom³) give the cell size used
@@ -107,17 +151,16 @@ struct LocalizationResult
 end
 
 """
-    analyze_localization(Es, vs, atoms, elements, volume, target; neig, tracked=false) -> LocalizationResult
+    analyze_localization(Es, vs, atoms, elements, volume, target; neig) -> LocalizationResult
 
 Localization analysis of one structure: `Es` (`(N, Nk)` eigenvalues, ascending per k-point) and `vs`
 (`(Nε, N, Nk)` eigenvectors) around `target`; `atoms` and `elements` map the orbitals to atoms and elements (from
 [`orbital_labels`](@ref) and the structure) and `volume` is the cell volume in Angstrom³. For every k-point, the `neig`
-states closest to the target are kept (`tracked = true`: the states closest to the new mid-gap, with VBM and CBM taken
-from all computed states around the target). Per kept state: energy, participation ratio over atoms, localization
+states closest to the target are kept. Per kept state: energy, participation ratio over atoms, localization
 length `(PR · V / N)^(1/3)` (edge of the cube holding PR atoms), weight `W_p` per element `p` and participation ratio
 within each element (of the weights on `p` alone; NaN without weight on `p`).
 """
-function analyze_localization(Es, vs, atoms, elements, volume, target; neig, tracked=false)
+function analyze_localization(Es, vs, atoms, elements, volume, target; neig)
     Nk = size(Es, 2)
     species = sort(unique(elements))
     members = [findall(==(s), elements) for s in species]
@@ -134,7 +177,7 @@ function analyze_localization(Es, vs, atoms, elements, volume, target; neig, tra
             pr_vbm[k] = participation_ratio(atom_weights(vs[:, iv, k], atoms))
             pr_cbm[k] = participation_ratio(atom_weights(vs[:, iv+1, k], atoms))
         end
-        for (m, n) in enumerate(states_near(Ek, straddled && tracked ? (vbm[k] + cbm[k]) / 2 : target, neig))
+        for (m, n) in enumerate(states_near(Ek, target, neig))
             w = atom_weights(vs[:, n, k], atoms)
             E[m, k] = Ek[n]; PR[m, k] = participation_ratio(w)
             for (p, ind) in enumerate(members)
@@ -148,16 +191,16 @@ function analyze_localization(Es, vs, atoms, elements, volume, target; neig, tra
 end
 
 """
-    write_localization(file, result, system, config_index, ks; neig, midgap_tracking, soc)
+    write_localization(file, result, system, config_index, ks; neig, soc)
 
 Write the [`LocalizationResult`](@ref) of one structure to the HDF5 file `file` under the group `"\$config_index"`
 (`"\$(system)_\$config_index"` for named systems), following the conventions of `dos.h5`: datasets `energies`,
 `participation_ratio`, `localization_length` (`(nkeep, Nk)`), the groups `species_weight` and `species_pr` (one dataset
 per element), `vbm`, `cbm`, `gap`, `midgap`, `pr_vbm`, `pr_cbm`, `eig_targets` (per k-point) and `kpoints`; attributes
 `system`, `config_index`, `natoms`, `volume`, `species`, `species_counts` (atoms per element, aligned with `species`),
-`neig`, `midgap_tracking`, `soc` and `units`.
+`neig`, `soc` and `units`.
 """
-function write_localization(file, result, system, config_index, ks; neig, midgap_tracking, soc)
+function write_localization(file, result, system, config_index, ks; neig, soc)
     h5open(file, "cw") do f
         g = create_group(f, system == "" ? "$config_index" : "$(system)_$config_index")
         g["energies"] = result.energies
@@ -179,7 +222,6 @@ function write_localization(file, result, system, config_index, ks; neig, midgap
         attrs["species"] = result.species
         attrs["species_counts"] = result.species_counts
         attrs["neig"] = neig
-        attrs["midgap_tracking"] = midgap_tracking
         attrs["soc"] = soc
         attrs["units"] = "energies in eV; localization_length and volume in Angstrom"
     end
@@ -188,8 +230,8 @@ end
 """
     write_localization_header(file, conf)
 
-Write the file-level attributes of `localization.h5`: `units`, `neig`, `eig_target` (of the first structure),
-`midgap_tracking` and `soc`.
+Write the file-level attributes of `localization.h5`: `units`, `neig`, `eig_target` (NaN for `auto`;
+the targets per structure are in `eig_targets`) and `soc`.
 """
 function write_localization_header(file, conf)
     h5open(file, "cw") do f
@@ -197,7 +239,6 @@ function write_localization_header(file, conf)
         attrs["units"] = "energies in eV; localization_length and volume in Angstrom; kpoints in reciprocal lattice units"
         attrs["neig"] = get_neig(conf)
         attrs["eig_target"] = get_eig_target(conf)
-        attrs["midgap_tracking"] = get_midgap_tracking(conf)
         attrs["soc"] = get_soc(conf)
     end
 end

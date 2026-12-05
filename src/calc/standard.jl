@@ -104,9 +104,11 @@ Computes eigenvalues and eigenvectors of the Hamiltonian for a set of structures
 - `localization`: If `true`, run the per-state localization analysis of every structure (tag `localization`): the states
   around the target are reduced to their participation ratio, species weights and localization length and written to
   `localization.h5` after every structure (default: `get_localization(conf)`). Requires `strcs` and `bases`.
-- `midgap_tracking`: If `true` (with `localization = true`), the target of a structure is the mid-gap of the previous
-  structure of the same rank (tag `midgap_tracking`; default: `get_midgap_tracking(conf)`).
 - `strcs`, `bases`: The local structures and their bases, aligned with the structure indices of `ham` (default: `nothing`).
+
+With `eig_target = auto`, the target of every structure is the middle of its band gap at the electron count of the atom
+blocks (`nelec`): before the sparse diagonalization (see `sparse_gap_center`), or from the eigenvalues of
+the dense diagonalization (see `gap_center`). Requires `strcs` and `bases`.
 """
 function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf=get_empty_config();
         Nbatch=get_nbatch(conf), 
@@ -119,19 +121,17 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
         ham_file=get_ham_file(conf),
         skip_diag=get_skip_diag(conf),
         localization=get_localization(conf),
-        midgap_tracking=get_midgap_tracking(conf),
         strcs=nothing,
         bases=nothing,
         verbosity=get_verbosity(conf),
         write_output=false)
 
-    midgap_tracking && !localization && error("midgap_tracking = true requires localization = true.")
-    localization && (isnothing(strcs) || isnothing(bases)) &&
-        error("localization = true requires the structures and bases (strcs and bases keywords of get_eigenvalues).")
+    auto_target = isnan(get_eig_target(conf))
+    (localization || auto_target) && (isnothing(strcs) || isnothing(bases)) &&
+        error("localization and eig_target = auto require the structures and bases (strcs and bases keywords of get_eigenvalues).")
 
     strc_ind = 0
     ks = get_kpoints_from_config(conf)
-    prev_midgap = nothing    # mid-gap of the previous local structure (midgap_tracking = true)
     loc_file = "localization.h5"
     loc_stats = zeros(6)     # sums and counts of the gaps and of the PRs of the VBM and CBM
     if localization && !skip_diag
@@ -155,30 +155,24 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
                 Neig = ham.sp_diag isa Sparse ? get_neig(conf) : hamiltonian_dim(Hk)
 
                 Es = zeros(1, 1); vs = zeros(ComplexF64, 1, 1, 1)
-                target = midgap_tracking && !isnothing(prev_midgap) ? prev_midgap : get_eig_target(conf)
-                Es_all = vs_all = nothing
+                target = get_eig_target(conf)
                 diag_time_local = @elapsed if !skip_diag
-                    if midgap_tracking && ham.sp_diag isa Sparse
-                        # band edges from all computed states, the neig states closest to the new mid-gap for Es.dat
-                        Es_all, vs_all = diagonalize_tracked(Hk, Neig, target, get_eigsolver(conf))
-                        Es, vs = keep_near_midgap(Es_all, vs_all, target, Neig)
-                    else
-                        Es, vs = diagonalize(Hk, Neig=Neig, target=target, method=get_eigsolver(conf), vectors=save_vecs || localization)
-                        Es_all, vs_all = Es, vs
+                    nelec = auto_target ? structure_nelec(conf, strcs[index], bases[index]) : NaN
+                    if auto_target && ham.sp_diag isa Sparse
+                        target = sparse_gap_center(Hk isa DeviceHk ? host_hamiltonians(Hk) : Hk, nelec, ham.soc)
                     end
+                    Es, vs = diagonalize(Hk, Neig=Neig, target=target, method=get_eigsolver(conf), vectors=save_vecs || localization)
+                    isnan(target) && (target = gap_center(Es, nelec, ham.soc))
                 end
 
                 if localization && !skip_diag
                     _, atoms = orbital_labels(strcs[index], bases[index], soc=ham.soc)
                     elements = [number_to_element(ion.type) for ion in strcs[index].ions]
-                    result = analyze_localization(Es_all, vs_all, atoms, elements, abs(det(strcs[index].lattice)), target,
-                                                  neig=get_neig(conf), tracked=midgap_tracking)
+                    result = analyze_localization(Es, vs, atoms, elements, abs(det(strcs[index].lattice)), target, neig=get_neig(conf))
                     loc_result = (result, system, config_index)
                     for (k, x) in enumerate((result.gap, result.pr_vbm, result.pr_cbm)), v in filter(!isnan, x)
                         loc_stats[2k-1] += v; loc_stats[2k] += 1
                     end
-                    midgaps = filter(!isnan, result.midgap)
-                    midgap_tracking && !isempty(midgaps) && (prev_midgap = sum(midgaps) / length(midgaps))
                 end
 
                 write_time = @elapsed begin
@@ -207,7 +201,7 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
                 for r in 0:nranks-1
                     MPI.Barrier(comm)
                     rank == r && !isnothing(loc_result) && write_localization(loc_file, loc_result..., ks,
-                        neig=get_neig(conf), midgap_tracking=midgap_tracking, soc=ham.soc)
+                        neig=get_neig(conf), soc=ham.soc)
                 end
             end
 

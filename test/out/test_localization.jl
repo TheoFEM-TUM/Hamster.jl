@@ -1,5 +1,5 @@
-using Hamster: atom_weights, participation_ratio, band_edges, states_near, keep_near_midgap, diagonalize_tracked,
-    analyze_localization
+using Hamster: atom_weights, participation_ratio, band_edges, states_near, analyze_localization, guess_nelec, gap_center,
+    kpm_gap_center
 
 @testset "Atom weights and participation ratio" begin
     atoms = [1, 1, 2, 2]
@@ -26,18 +26,28 @@ end
     @test states_near(E, 100.0, 2) == [3, 4]
 end
 
-@testset "Mid-gap tracking diagonalization" begin
-    # with neig = 2 both states closest to the target lie below it; with 4 states the spectrum straddles it
-    H = sparse(Diagonal([0.0, 0.1, 5.0, 5.1, 9.0, 9.1]))
-    Es, vs = diagonalize_tracked([H], 2, 0.15, "shift-invert")
-    @test size(Es, 1) == 4 && size(vs, 2) == 4
-    v, c, straddled = band_edges(Es[:, 1], 0.15)
-    @test straddled && v ≈ 0.1 && c ≈ 5.0
-    E2, V2 = keep_near_midgap(Es, vs, 0.15, 2)
-    @test size(E2) == (2, 1) && size(V2) == (size(vs, 1), 2, 1)
-    @test E2[:, 1] ≈ [0.1, 5.0]
-    @test V2 ≈ vs[:, [2, 3], :]
-    @test_throws ErrorException diagonalize_tracked([sparse(Diagonal(collect(0.0:0.1:10.0)))], 2, -5.0, "shift-invert")
+@testset "Electron count and automatic target" begin
+    @test guess_nelec("Br", [1]) == 5 && guess_nelec("Br", [0, 1]) == 7
+    @test guess_nelec("Pb", [0, 1]) == 4 && guess_nelec("Cs", [0]) == 1
+    @test guess_nelec("Ga", [0, 1, 2]) == 3 && guess_nelec("As", [0, 1, 2]) == 5
+    @test guess_nelec("Ti", [0, 2]) == 4 && guess_nelec("H", [0]) == 1
+    conf = get_empty_config()
+    set_value!(conf, "nelec", "Ga", 2.0)
+    @test Hamster.get_nelec(conf, "Ga", [0, 1]) == 2.0 && Hamster.get_nelec(conf, "As", [0, 1]) == 5
+    @test Hamster.get_eig_target(conf) == 0.0
+    set_value!(conf, "eig_target", "auto"); @test isnan(Hamster.get_eig_target(conf))
+    set_value!(conf, "eig_target", "-3.29"); @test Hamster.get_eig_target(conf) == -3.29
+    set_value!(conf, "eig_target", "x"); @test_throws ArgumentError Hamster.get_eig_target(conf)
+    E = [-2.0 -2.5; -1.0 -1.2; 1.0 1.5; 2.0 2.2]
+    @test gap_center(E, 4, false) ≈ 0.0
+    @test gap_center(E, 2, true) ≈ 0.0
+    @test_throws ErrorException gap_center(E, 3, false)
+    N = 4000
+    H = spdiagm(1 => [isodd(i) ? -1.0 : -0.5 for i in 1:N-1], -1 => [isodd(i) ? -1.0 : -0.5 for i in 1:N-1])
+    H[1, N] = H[N, 1] = -0.5
+    @test abs(kpm_gap_center([H], N / 2, true)) < 0.05
+    @test abs(kpm_gap_center([H], N, false)) < 0.05
+    @test abs(Hamster.sparse_gap_center([H], N, false)) < 1e-8
 end
 
 @testset "Localization analysis of model systems" begin
