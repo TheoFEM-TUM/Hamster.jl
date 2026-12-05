@@ -96,7 +96,7 @@ Filter = x -> !(x in [Hamster.compute_dos, Hamster.orbital_labels, Hamster.DOSSe
 
 ```@autodocs
 Modules = [Hamster]
-Pages = ["out/localization.jl"]
+Pages = ["out/localization_analysis.jl"]
 ```
 
 # Device (GPU)

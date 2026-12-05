@@ -36,7 +36,7 @@ include("mlham/descriptor.jl"); include("mlham/simmat.jl"); include("mlham/kerne
 include("device/device.jl"); include("device/kernels.jl"); include("device/linear_map.jl"); include("device/device_ham.jl")
 include("out/model_summary.jl")
 include("out/dos.jl")
-include("out/localization.jl")
+include("out/localization_analysis.jl")
 
 include("conf/model_io.jl")
 include("calc/setup.jl"); include("calc/optimization.jl"); include("calc/standard.jl"); include("calc/hyperopt.jl")
