@@ -25,7 +25,7 @@ chosen with `eigsolver` (formerly `diag_method`, which is still accepted):
   linearly with the system size. The eigenvectors are orthonormal, also within degenerate subspaces.
 - `shift-invert-arpack`: ARPACK on (H - σ)⁻¹, the CPU default of earlier versions (on the GPU the same as
   `shift-invert`). Same eigenvalues, but the eigenvectors of degenerate states are not orthogonal, which matters for
-  quantities built from eigenvectors.
+  quantities built from eigenvectors (e.g. the spectral weights of the [band unfolding](@ref unfold-post-processing)).
 - `chebyshev`: Chebyshev-filtered subspace iteration on (H - σ)². Only products of H with blocks of vectors are needed,
   so the memory grows linearly with the system size and the solver is threaded on the CPU and runs on GPUs
   (`device = gpu`). Recommended for large supercells, in particular for few eigenvalues.

@@ -9,7 +9,7 @@
 @configtag write_hk      Bool false "Whether to write k-space Hamiltonians." category="input/output" see_also=["ham_file"]
 @configtag ham_file      String "ham.h5" "File where Hamiltonians are stored." category="input/output"
 @configtag write_hr      Bool get_write_current(conf) "Whether to write real-space Hamiltonians. Defaults to true if write_current=true." category="input/output" default_doc="true if write_current = true, else false" see_also=["ham_file"]
-@configtag kpoints String "gamma" "file/method for defining k-points (gamma, EIGENVAL, filename.h5)." category="diagonalization"
+@configtag kpoints String "gamma" "file/method for defining k-points (gamma, EIGENVAL, KPOINTS (explicit list, line mode, Gamma or Monkhorst-Pack grid), filename.h5)." category="diagonalization"
 @configtag save_vecs Bool false "Whether eigenvectors are stored." category="input/output"
 @configtag model_file String "model.h5" "Path to HDF5 file for saving/loading complete model state (parameters + hyperparameters)." category="input/output"
 @configtag load_model Bool false "Load model from model_file at startup, overwriting config tags with stored values." category="input/output" see_also=["model_file", "save_model"]
