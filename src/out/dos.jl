@@ -658,23 +658,29 @@ end
 Post-processing step of a standard run: compute the DOS, PDOS, COHP and JDOS of every structure from its real-space Hamiltonian
 and write them to the file `filename` of the `DOS` block (default `dos.h5`), one group per structure. The k-points are
 those of `kpoints` for the system of each structure (`<system>/kpoints` in an HDF5 file with several systems), unless
-`ks` is given.
+`ks` is given. With `Nbatch > 1`, the similarity matrices of the ML model are loaded batch by batch.
 """
 function run_dos(ham, strcs, bases, local_inds, comm, conf=get_empty_config(); rank=0, nranks=1, ks=nothing,
                  verbosity=get_verbosity(conf))
     settings = DOSSettings(conf)
     filename = get_dos_filename(conf)
     soc = get_soc(conf)
-    results = map(eachindex(strcs)) do index
-        system, config_index = get_system_and_config_index(index, local_inds)
-        ks_strc = isnothing(ks) ? get_kpoints_from_config(conf, system=system) : ks
-        orbitals, atoms = orbital_labels(strcs[index], bases[index], soc=soc)
-        Hr = get_hr(ham, index)
-        velocity = ("jdos" ∈ settings.quantities && settings.jdos_velocity ≠ "none") ?
-            velocity_operator(Hr, get_bonds(strcs[index], bases[index], conf), settings.jdos_velocity) : nothing
-        time = @elapsed result = compute_dos(Hr, ham.Rs[index], orbitals, atoms, settings, ks=ks_strc, soc=soc, velocity=velocity)
-        if rank == 0 && verbosity > 1; println(" DOS of structure $config_index ($(result.method)): $(round(time, digits=2)) s"); end
-        (system == "" ? "$config_index" : "$(system)_$config_index", result)
+    Nbatch = get_nbatch(conf)
+    results = []
+    for indices in (ham.Nstrc > 0 ? chunks(1:ham.Nstrc, n=Nbatch) : [])
+        Nbatch > 1 && load_simmats!(ham, indices)
+        for index in indices
+            system, config_index = get_system_and_config_index(index, local_inds)
+            ks_strc = isnothing(ks) ? get_kpoints_from_config(conf, system=system) : ks
+            orbitals, atoms = orbital_labels(strcs[index], bases[index], soc=soc)
+            Hr = get_hr(ham, index)
+            velocity = ("jdos" ∈ settings.quantities && settings.jdos_velocity ≠ "none") ?
+                velocity_operator(Hr, get_bonds(strcs[index], bases[index], conf), settings.jdos_velocity) : nothing
+            time = @elapsed result = compute_dos(Hr, ham.Rs[index], orbitals, atoms, settings, ks=ks_strc, soc=soc, velocity=velocity)
+            if rank == 0 && verbosity > 1; println(" DOS of structure $config_index ($(result.method)): $(round(time, digits=2)) s"); end
+            push!(results, (system == "" ? "$config_index" : "$(system)_$config_index", result))
+        end
+        Nbatch > 1 && unload_simmats!(ham, indices)
     end
     # Write the structures of one rank after the other
     rank == 0 && isfile(filename) && rm(filename)

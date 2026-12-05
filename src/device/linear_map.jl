@@ -106,9 +106,12 @@ end
 
 function linear_terms(kernel::HamiltonianKernelPrecalced, index; soc=false)
     terms = SparseTerms(Float64, length(kernel.params))
-    for (R, b) in enumerate(kernel.sm.feature_vec[index])
-        for m in 1:nelements(b), k in b.ptr[m]:b.ptr[m+1]-1
-            push_term!(terms, R, Int(b.i[m]), Int(b.j[m]), Int(b.idx[k]), b.val[k], soc=soc)
+    for (R, block) in enumerate(kernel.sms[index].blocks)
+        for m in 1:nentries(block)
+            i, j = Int(block.is[m]), Int(block.js[m])
+            for q in block.ptr[m]:block.ptr[m+1]-1
+                push_term!(terms, R, i, j, Int(block.idx[q]), Float64(block.val[q]), soc=soc)
+            end
         end
     end
     return terms

@@ -56,6 +56,8 @@ The `nhamster` tag sets the number of `Hamster` processes to be spawned for para
 """
 get_nhamster(conf::Config)::Int64 = conf("nhamster") == "default" ? 1 : conf("nhamster")
 
+@configtag only_sample Bool false "only sample the data points (kernel vectors) of the ML model and stop; ideally run on a single rank." category="model"
+
 """
     get_systems_conf(conf) -> Vector{String}
 

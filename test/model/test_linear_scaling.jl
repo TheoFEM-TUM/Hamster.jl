@@ -72,7 +72,8 @@ end
     set_value!(conf, "rllm_file", joinpath(path, "rllm_cspbbr3.dat"))
     set_value!(conf, "poscar", joinpath(path, "POSCAR_CsPbBr3"))
     set_value!(conf, "init_params", joinpath(path, "params_cspbbr3.dat"))
-    set_value!(conf, "init_params", "ML", joinpath(path, "ml_params.dat"))
+    # ML model with zero parameters: ml_params.dat has the 8-dimensional data points of an older descriptor
+    set_value!(conf, "init_params", "ML", "zeros")
     set_value!(conf, "init_params", "SOC", joinpath(path, "params_cspbbr3.dat"))
     set_value!(conf, "update", "SOC", true)
     set_value!(conf, "verbosity", 0)

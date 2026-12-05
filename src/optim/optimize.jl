@@ -196,6 +196,26 @@ function average_system_offsets(systems_offsets, comm; rank=0)
 end
 
 """
+    load_simmats!(ham::EffectiveHamiltonian, indices)
+    unload_simmats!(ham::EffectiveHamiltonian, indices)
+
+Loads / unloads the `SimMat`s of the structures `indices` for every `HamiltonianKernelPrecalced` in `ham.models`.
+"""
+function load_simmats!(ham::EffectiveHamiltonian, indices)
+    for model in ham.models
+        model isa HamiltonianKernelPrecalced && load_simmats!(model, indices)
+    end
+    return ham
+end
+
+function unload_simmats!(ham::EffectiveHamiltonian, indices)
+    for model in ham.models
+        model isa HamiltonianKernelPrecalced && unload_simmats!(model, indices)
+    end
+    return ham
+end
+
+"""
     get_number_of_batches(nbatch, Nstrc, comm; rank=0)
 
 The number of batches per iteration of a fit with `nbatch` batches requested and `Nstrc` training structures on this
@@ -255,6 +275,7 @@ function train_step!(ham_train, indices, optim, train_data, prof, iter, batch_id
     lr_warmup=get_lr_warmup(conf),
     offset_step = get_offset_step(conf),
     system_ls_weight = get_system_ls_weight(conf),
+    nbatch = get_nbatch(conf),
     onsite_shift = get_onsite_shift(conf)
     )
 
@@ -267,6 +288,10 @@ function train_step!(ham_train, indices, optim, train_data, prof, iter, batch_id
     optim.adam.eta = learning_rate(iter, optim.Niter, lr=lr, lr_min=lr_min, warmup_ratio=warmup_ratio, lr_start=lr_warmup,
                                    batch_id=batch_id)
     lr_log = optim.adam.eta
+
+    # The device path keeps the linear maps of all structures, so the SimMats are only needed for real-space data
+    load_sms = nbatch > 1 && !(uses_device_path(ham_train) && train_data isa AbstractVector{<:EigData})
+    if load_sms; load_simmats!(ham_train, indices); end
 
     N = length(indices)
     forward_times = zeros(N)
@@ -341,6 +366,7 @@ function train_step!(ham_train, indices, optim, train_data, prof, iter, batch_id
             println(" Learning rate: $(lr_log)")
         end
     end
+    if load_sms; unload_simmats!(ham_train, indices); end
 end
 
 """
@@ -414,7 +440,10 @@ Evaluates the validation loss for a Hamiltonian model over a given validation da
 function val_step!(ham_val, losses, val_data, prof, iter, comm; rank=0, nranks=1, valeachiter=valeachiter, conf=get_empty_config(), offset_step=get_offset_step(conf))
     # The energy offset is a loss quantity for eigenvalue data only
     offset_flag = uses_offsets(val_data, conf)
+    nbatch = get_nbatch(conf)
     val_begin = MPI.Wtime()
+    load_sms = nbatch > 1 && !(uses_device_path(ham_val) && val_data isa AbstractVector{<:EigData})
+    if load_sms; load_simmats!(ham_val, 1:ham_val.Nstrc); end
     # Diagonalize once and keep only the eigenvalues
     Es_val = Vector{Any}(undef, ham_val.Nstrc)
     systems_offsets = Tuple{String, Float64}[]
@@ -452,6 +481,7 @@ function val_step!(ham_val, losses, val_data, prof, iter, comm; rank=0, nranks=1
         prof.L_val_MAE[iter-valeachiter+1:iter] .= L_val_MAE
         prof.L_val_BG[iter-valeachiter+1:iter] .= L_val_BG
     end
+    if load_sms; unload_simmats!(ham_val, 1:ham_val.Nstrc); end
 end
 
 """
