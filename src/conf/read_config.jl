@@ -154,7 +154,7 @@ end
 Input tags that were renamed (old name => new name). Config files with an old name keep working: the value is used for
 the new tag, with a warning.
 """
-const RENAMED_TAGS = Dict("diag_method" => "eigsolver")
+const RENAMED_TAGS = Dict("diag_method" => "eigsolver", "xdatcar_val" => "val_xdatcar")
 
 """
     renamed_tag(key)

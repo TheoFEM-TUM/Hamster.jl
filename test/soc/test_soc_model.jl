@@ -34,7 +34,8 @@ end
     set_value!(conf, "rllm_file", joinpath(path, "rllm_cspbbr3.dat"))
     set_value!(conf, "poscar", joinpath(path, "POSCAR_CsPbBr3"))
     set_value!(conf, "init_params", joinpath(path, "params_cspbbr3.dat"))
-    set_value!(conf, "init_params", "ML", joinpath(path, "ml_params.dat"))
+    # ML model with zero parameters: ml_params.dat has the 8-dimensional data points of an older descriptor
+    set_value!(conf, "init_params", "ML", "zeros")
     set_value!(conf, "init_params", "SOC", "zeros")
     set_value!(conf, "verbosity", 0)
 
@@ -62,7 +63,8 @@ end
     set_value!(conf, "rllm_file", joinpath(path, "rllm_cspbbr3.dat"))
     set_value!(conf, "poscar", joinpath(path, "POSCAR_CsPbBr3"))
     set_value!(conf, "init_params", joinpath(path, "params_cspbbr3.dat"))
-    set_value!(conf, "init_params", "ML", joinpath(path, "ml_params.dat"))
+    # ML model with zero parameters: ml_params.dat has the 8-dimensional data points of an older descriptor
+    set_value!(conf, "init_params", "ML", "zeros")
     set_value!(conf, "verbosity", 0)
     set_value!(conf, "init_params", "SOC", joinpath(path, "params_cspbbr3.dat"))
 
@@ -88,29 +90,28 @@ end
     set_value!(conf, "rllm_file", joinpath(path, "rllm_cspbbr3.dat"))
     set_value!(conf, "poscar", joinpath(path, "POSCAR_CsPbBr3"))
     set_value!(conf, "init_params", joinpath(path, "params_cspbbr3.dat"))
-    set_value!(conf, "init_params", "ML", joinpath(path, "ml_params.dat"))
     set_value!(conf, "init_params", "SOC", joinpath(path, "params_cspbbr3.dat"))
     set_value!(conf, "verbosity", 0)
     strc = Structure(conf); basis = Basis(strc, conf)
-    ham = EffectiveHamiltonian([strc], [basis], comm, conf, rank=rank, nranks=nranks)
+    # Only the TB and SOC models (the gradient of the TB parameters is tested)
+    ham = EffectiveHamiltonian([strc], [basis], comm, conf, rank=rank, nranks=nranks, ml_model=false)
     ks = Hamster.read_eigenval(joinpath(path, "EIGENVAL_cspbbr3"))[1][:, 1:4]
 
-    # Different target shifts for the two states of a Kramers pair (the spin-off-diagonal blocks of dL/dHr do not cancel)
-    Es, _ = diagonalize(get_hamiltonian(ham, 1, ks))
-    data = Hamster.EigData(ks, Es .+ 0.1 .* sin.(reshape(1:length(Es), size(Es))))
-    loss = Loss(2)
-    _, cache = Hamster.forward(ham, 1, loss, data)
-    dL_dHr = Hamster.backward(ham, 1, loss, data, cache)
+    # Linear loss L = Σ w E with different weights for the two states of a Kramers pair (the spin-off-diagonal blocks
+    # of dL/dHr do not cancel); dL/dE = w, so the loss functions of the optimizer are not needed
+    Es, vs = diagonalize(get_hamiltonian(ham, 1, ks))
+    w = sin.(reshape(1:length(Es), size(Es)))
+    L() = sum(w .* diagonalize(get_hamiltonian(ham, 1, ks))[1])
+    dL_dHr = Hamster.get_loss_gradient_hr(w, vs, ham.Rs[1], ks, ham.sp_mode, ham.sp_iterators[1])
     tb = ham.models[findfirst(m -> m isa TBModel, ham.models)]
     grad = Hamster.get_model_gradient(tb.hs[1], dL_dHr; soc=true)
-    fd = map(tb.params_per_strc[1]) do p
+    for (v, p) in enumerate(tb.params_per_strc[1])
         p0 = tb.params[p]; δ = 1e-5
-        tb.params[p] = p0 + δ; L_plus = Hamster.forward(ham, 1, loss, data)[1]
-        tb.params[p] = p0 - δ; L_minus = Hamster.forward(ham, 1, loss, data)[1]
+        tb.params[p] = p0 + δ; L_plus = L()
+        tb.params[p] = p0 - δ; L_minus = L()
         tb.params[p] = p0
-        (L_plus - L_minus) / 2δ
+        @test grad[v] ≈ (L_plus - L_minus) / 2δ atol=1e-7
     end
-    @test maximum(abs.(grad .- fd)) < 1e-7
 end
 
 @testset "Frozen SOC parameters get no gradient from the regularization" begin

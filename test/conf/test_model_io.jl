@@ -128,7 +128,7 @@ end
                 # Deliberately conflicting settings must be replaced.
                 set_value!(loaded, "alpha", "Ga", 2.0)
                 # How the kernel is evaluated is not stored in the model file but set by the receiving config
-                components == :ml_precalced && set_value!(loaded, "sim_mat", "ML", true)
+                components in (:ml, :ml_precalced, :combined) && set_value!(loaded, "sim_mat", "ML", components == :ml_precalced)
                 load_model!(loaded, comm; filename=file, rank=rank)
                 @test loaded("alpha", "Ga") == 9
                 @test loaded("rcut") == 5
@@ -234,11 +234,12 @@ end
             @test !Hamster.get_ml_sim_mat(loaded)
             restored, _, _ = model_io_build(loaded, comm)
             @test any(m -> m isa Hamster.HamiltonianKernel, restored.models)
-            @test get_hamiltonian(restored, 1, zeros(3, 1)) ≈ get_hamiltonian(ham, 1, zeros(3, 1)) atol=1e-10
+            # The precalculated similarities are stored as Float32
+            @test get_hamiltonian(restored, 1, zeros(3, 1)) ≈ get_hamiltonian(ham, 1, zeros(3, 1)) atol=1e-6
             # Older model files stored these settings; they no longer override the config file
             if rank == 0
                 h5open(file, "r+") do f
-                    f["config/blocks/ML/sim_mat"] = "true"
+                    f["config/blocks/ML/sim_mat"] = string(!Hamster.get_ml_sim_mat(get_empty_config()))
                     f["config/blocks/ML/key_dims"] = "1 2"
                 end
             end
@@ -247,8 +248,8 @@ end
             set_value!(old, "poscar", conf("poscar"))
             set_value!(old, "verbosity", 0)
             load_model!(old, comm; filename=file, rank=rank)
-            @test !Hamster.get_ml_sim_mat(old)
-            @test isempty(Hamster.get_ml_key_dims(old))
+            @test Hamster.get_ml_sim_mat(old) == Hamster.get_ml_sim_mat(get_empty_config())
+            @test Hamster.get_ml_key_dims(old) == Hamster.get_ml_key_dims(get_empty_config())
         end
         if MPI.Comm_size(comm) == 1
             @testset "Optimization exports fitted weights" begin
@@ -423,5 +424,29 @@ end
     finally
         MPI.Barrier(comm)
         rank == 0 && rm(dir; recursive=true, force=true)
+    end
+end
+
+@testset "ML data points of model files without the overlap type (8 dimensions)" begin
+    mktempdir() do dir
+        file = joinpath(dir, "model_8d.h5")
+        points = [0.1i + j for i in 1:8, j in 1:3]
+        h5open(file, "w") do f
+            f["model/ml/params"] = [1.0, 2.0, 3.0]
+            f["model/ml/points"] = points
+        end
+        conf = get_empty_config()
+        set_value!(conf, "model_file", file)
+        params, data_points = Hamster.model_ml_parameters(conf)
+        # overlap_scale = 0 (default): the overlap type 0 in front of every data point
+        @test params == [1.0, 2.0, 3.0]
+        @test data_points == [SVector{Hamster.ML_DESCRIPTOR_DIM}([0.0; points[:, j]]) for j in 1:3]
+        set_value!(conf, "overlap_scale", "ML", 1.0)
+        @test_throws r"need overlap_scale = 0" Hamster.model_ml_parameters(conf)
+        h5open(file, "w") do f
+            f["model/ml/params"] = [1.0]
+            f["model/ml/points"] = ones(7, 1)
+        end
+        @test_throws r"another version of the descriptor" Hamster.model_ml_parameters(conf)
     end
 end

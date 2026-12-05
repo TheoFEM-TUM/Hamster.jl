@@ -291,6 +291,47 @@ end
     end
 end
 
+@testset "Ewald auto_qeff" begin
+    conf = get_empty_config()
+    @test Hamster.get_qeff(conf, "Cs") == 0.
+    set_value!(conf, "auto_qeff", "Ewald", true)
+    @test Hamster.get_ewald_auto_qeff(conf)
+    @test Hamster.get_qeff(conf, "Cs") == 1.
+    @test Hamster.get_qeff(conf, "Ba") == 2.
+    @test Hamster.get_qeff(conf, "Ga") == 3.
+    @test Hamster.get_qeff(conf, "Pb") == 2.
+    @test Hamster.get_qeff(conf, "Sn") == 2.
+    @test Hamster.get_qeff(conf, "Ge") == 2.
+    @test Hamster.get_qeff(conf, "As") == -3.
+    @test Hamster.get_qeff(conf, "Se") == -2.
+    @test Hamster.get_qeff(conf, "Br") == -1.
+    @test Hamster.get_qeff(conf, "Ar") == 0.
+    @test Hamster.get_qeff(conf, "La") == 3.
+    @test Hamster.get_qeff(conf, "Lu") == 3.
+    # Explicit qeff takes precedence over the group default
+    set_value!(conf, "qeff", "Pb", 1.5)
+    @test Hamster.get_qeff(conf, "Pb") == 1.5
+
+    # CsPbBr3 is neutral with the group defaults (+1, +2, 3×(-1))
+    set_value!(conf, "qeff", "Pb", "default")
+    set_value!(conf, "orbitals", "Cs", "s")
+    set_value!(conf, "orbitals", "Pb", "s px py pz")
+    set_value!(conf, "orbitals", "Br", "px py pz")
+    set_value!(conf, "poscar", joinpath(@__DIR__, "..", "model", "test_files/POSCAR_cspbbr3_distorted"))
+    set_value!(conf, "load_rllm", true)
+    set_value!(conf, "rllm_file", joinpath(@__DIR__, "..", "model", "test_files/rllm_cspbbr3.dat"))
+    set_value!(conf, "verbosity", 0)
+    set_value!(conf, "rcut", 5.5)
+    strc = Structure(conf)
+    basis = Basis(strc, conf)
+    charges = [Hamster.get_qeff(conf, type) for type in Hamster.number_to_element.(Hamster.get_ion_types(strc.ions))]
+    @test sum(charges) ≈ 0.
+    ewald_model = EwaldOnsites([strc], [basis], comm, conf, write_summary=false)
+    @test any(!iszero, ewald_model.potentials[1])
+    # The automatic charges of the species are written to the header of the parameter file (read by the next fit)
+    @test Set(Hamster.ewald_settings(conf, types=["Cs", "Pb", "Br"]).qeff) == Set([("Cs", 1.0), ("Pb", 2.0), ("Br", -1.0)])
+end
+
 @testset "Ewald Onsites" begin
     conf = get_empty_config()
     set_value!(conf, "orbitals", "Cs", "s")
@@ -344,6 +385,11 @@ end
     @test Hamster.mean_uncertainty(30.0, 9, 80.0, 72) ≈ 10
     @test Hamster.mean_uncertainty(NaN, 1, 80.0, 16) ≈ 20
     @test isnan(Hamster.mean_uncertainty(NaN, 1, 80.0, 1))
+    # Spread of the structure means within their systems (systems with one structure are left out)
+    @test Hamster.within_system_spread([1.0, 3.0], ["", ""]) ≈ 1
+    @test Hamster.within_system_spread([1.0, 3.0, 10.0, 12.0], ["A", "A", "B", "B"]) ≈ 1
+    @test Hamster.within_system_spread([1.0, 3.0, 10.0], ["A", "A", "B"]) ≈ 1
+    @test isnan(Hamster.within_system_spread([1.0, 10.0], ["A", "B"]))
 
     mktempdir() do dir
         cd(dir) do
@@ -362,6 +408,7 @@ end
             end
             @test count("real-space neighbor grid:    rebuilt", out) == 1
             @test occursin(r"σ_strc\s+δφ̄", out)
+            @test !occursin("σ_sys", out)
 
             wolf0 = EwaldOnsites([strc], [basis], comm, conf, method="wolf", rcut=10.0, alpha=0.3, write_summary=false)
             wolf3 = EwaldOnsites([strc], [basis], comm, conf, method="wolf", rcut=10.0, alpha=0.3, slab_axis=3, label="slab")
@@ -385,6 +432,15 @@ end
                          label="per structure")
             out = read("hamster.out", String)
             @test occursin(r"subtracted species mean φ̄:\s+per structure", out)
+
+            # Several systems: δφ̄ from the spread within the systems, the differences between them are systematic
+            in_system(s, system) = Structure(system, s.lattice, s.Rs, s.ions, s.point_grid)
+            EwaldOnsites([in_system(strc, "A"), in_system(strc2, "A"), in_system(strc2, "B")], [basis, basis, basis], comm, conf,
+                         method="wolf", rcut=10.0, alpha=0.3, label="systems")
+            out = split(read("hamster.out", String), "(systems)")[end]
+            @test occursin(r"σ_strc\s+σ_sys\s+δφ̄", out)
+            @test occursin("σ_sys: spread of the per-structure species means within their system", out)
+            @test occursin("mean_params = <params.dat of the training run>", out)
             @test Hamster.get_ewald_centering(conf) == "global"
             set_value!(conf, "slab_axis", "Ewald", 3)
             @test Hamster.get_ewald_centering(conf) == "structure"
@@ -856,6 +912,76 @@ end
             Hamster.write_params(EwaldOnsites([strc], [basis], comm, plain, write_summary=false), plain)
             @test !haskey(Hamster.read_params("params.dat")[5], "ewald_epsilon_inf")
         end
+    end
+end
+
+@testset "Ewald mean potentials in the parameter file (mean_params)" begin
+    conf = get_empty_config()
+    set_value!(conf, "orbitals", "Cs", "s")
+    set_value!(conf, "orbitals", "Pb", "s px py pz")
+    set_value!(conf, "orbitals", "Br", "px py pz")
+    set_value!(conf, "qeff", "Cs", 1)
+    set_value!(conf, "qeff", "Pb", 2)
+    set_value!(conf, "qeff", "Br", -1)
+    set_value!(conf, "poscar", joinpath(@__DIR__, "..", "model", "test_files/POSCAR_cspbbr3_distorted"))
+    set_value!(conf, "load_rllm", true)
+    set_value!(conf, "rllm_file", joinpath(@__DIR__, "..", "model", "test_files/rllm_cspbbr3.dat"))
+    set_value!(conf, "rcut", 5.5)
+    set_value!(conf, "verbosity", 0)
+    strc = Structure(conf)
+    basis = Basis(strc, conf)
+    tb_parameters, tb_values = read_params(joinpath(@__DIR__, "..", "model", "test_files/params.dat"))
+
+    cd(mktempdir()) do
+        model = EwaldOnsites([strc], [basis], comm, conf, write_summary=false)
+        elements = Hamster.number_to_element.(model.species)
+
+        # The means of the charge potentials are written to the header of every parameter file
+        write_params(tb_parameters, tb_values, [], [], conf, filename="params")
+        write_params(model, conf)
+        header = read_params("params.dat")[5]
+        @test all(parse(Float64, header["ewald_mean_$element"]) == m for (element, m) in zip(elements, model.charge_means))
+        # Round trip: the means of the run's own parameter file reproduce the potentials
+        conf_own = deepcopy(conf)
+        set_value!(conf_own, "mean_params", "Ewald", "params.dat")
+        own = EwaldOnsites([strc], [basis], comm, conf_own, write_summary=false)
+        @test own.potentials[1] ≈ model.potentials[1] atol=1e-12
+        @test own.charge_means ≈ model.charge_means
+
+        # mean_params centers the potentials with the means of the file (e.g. of the training set)
+        shift = [0.1, 0.2, 0.3][1:length(elements)]
+        means(n) = [(element, m) for (element, m) in zip(elements[1:n], (model.charge_means .+ shift)[1:n])]
+        write_params(tb_parameters, tb_values, [], [], conf, filename="params",
+                     ewald_settings=merge(Hamster.ewald_settings(conf), (mean=means(length(elements)),)))
+        set_value!(conf, "mean_params", "Ewald", "params.dat")
+        shifted = EwaldOnsites([strc], [basis], comm, conf, write_summary=false)
+        @test shifted.charge_means ≈ model.charge_means .+ shift
+        # Means read from mean_params do not depend on the structures of the run: no uncertainty, no warning
+        touch("hamster.out")
+        @test_logs min_level=Logging.Warn EwaldOnsites([strc], [basis], comm, conf, label="fixed means")
+        out = read("hamster.out", String)
+        @test count(r" fixed\n", out) == length(elements)
+        @test occursin("(fixed: read from mean_params)", out)
+        rm("hamster.out")
+        for (i, type) in enumerate(model.types_per_strc[1])
+            @test shifted.potentials[1][i] ≈ model.potentials[1][i] - shift[findfirst(==(type), model.species)]
+        end
+
+        # Species missing in the file keep the mean over the current structures
+        write_params(tb_parameters, tb_values, [], [], conf, filename="params",
+                     ewald_settings=merge(Hamster.ewald_settings(conf), (mean=means(length(elements) - 1),)))
+        partial = @test_logs (:warn, r"No Ewald mean potential") EwaldOnsites([strc], [basis], comm, conf, write_summary=false)
+        @test partial.charge_means ≈ model.charge_means .+ [shift[1:end-1]; 0.0]
+
+        # Other Ewald settings in the config than in the file: the means may not match, warned (and still read)
+        conf_alpha = deepcopy(conf)
+        set_value!(conf_alpha, "alpha", "Ewald", 0.123)
+        means_alpha = @test_logs (:warn, r"No Ewald mean potential") (:warn, r"Ewald settings ewald_alpha in params.dat differ") match_mode=:any Hamster.read_species_mean(model.species, "params.dat", conf_alpha)
+        @test means_alpha[1:end-1] ≈ (model.charge_means .+ shift)[1:end-1] && isnan(means_alpha[end])
+        @test_logs Hamster.read_species_mean(model.species, "params.dat", conf_alpha, verbose=false)
+
+        # Only with centering = global
+        @test_throws r"mean_params .* requires centering = global" EwaldOnsites([strc], [basis], comm, conf, centering="structure", write_summary=false)
     end
 end
 

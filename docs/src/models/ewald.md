@@ -215,6 +215,14 @@ With site-dependent charges, this also catches unexpected bonding, e.g. an H ato
 keeps `qeff`. The sites found and their charges are listed in the Ewald model summary in `hamster.out`, e.g.
 `H(N) 0.349 (24)`. The couplings do not depend on the sites.
 
+### Automatic charges (`auto_qeff`)
+
+With `auto_qeff = true` in the `Ewald` block, species without an explicit `qeff` get one common formal oxidation state
+of their group in the periodic table, e.g. +1 for Cs (group 1), +2 for Pb (group 14), −1 for Br (group 17), +3 for the
+lanthanides and actinides. This suits ionic compounds of single-atom ions such as the halide perovskites. It is not
+meant for molecular ions: the atoms of methylammonium (C +2, N −3, 6 × H +1) would add up to +5 instead of +1, so give
+`qeff` (or site-dependent charges) explicitly for them. The neutrality check applies to the automatic charges as well.
+
 ## Induced Dipoles
 
 Fixed effective charges miss the polarization of the electron clouds: an ion in the field of its surroundings
@@ -371,6 +379,12 @@ This ensures:
   the level of the plane-averaged potential depends on the configuration of the whole slab. In return, a change of the
   mean potential of one species relative to another between structures is removed as well.
 
+With `mean_params = <params.dat>` in the `Ewald` block (and `centering = global`), the species means are not taken
+over the structures of the run but read from the `ewald_mean_<element>` header lines of a parameter file, which every
+fit writes. With the `params.dat` of the training run, a test or production run subtracts exactly the means of the
+training, so its onsite corrections no longer depend on which structures are computed together. Species missing in
+the file keep the mean of the run. The model summary marks the read means as `fixed`.
+
 ---
 ## Model Summary
 
@@ -417,6 +431,11 @@ training and the validation set). Settings from the config file are not repeated
   It decreases with the number of structures in the run and with the cell size: e.g., for 2x2x2 CsPbBr3 cells (Wolf)
   10 meV with 10 structures, 3 meV with 100 (the band gaps of the two runs differ by about 3 meV) and 30-50 meV for a
   single structure, while the estimate for a single 16x16x16 cell is 1-2 meV.
+- With structures of several systems (universal mode), the table has a column `σ_sys`: the spread of the
+  per-structure species means within their system (systems with one structure do not count). The differences between
+  systems are systematic, and the onsite parameters of the systems absorb them, so `δφ̄` is estimated from the spread
+  within the systems, `σ_sys / √(number of structures)`, and the warning suggests `mean_params` for later runs.
+- Species whose means are read from `mean_params` show `fixed` instead of `δφ̄` and give no warning.
 
 ## Slabs
 

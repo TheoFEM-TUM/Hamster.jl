@@ -52,6 +52,14 @@ y[r] = real(Σ_q nzval[q] * x[colval[q]]) for a matrix in CSR format.
     @inbounds y[r] = real(acc)
 end
 
+"""
+hr[rows[t]] += vals[t], i.e., a contribution to the real-space Hamiltonian that does not depend on the parameters.
+"""
+@kernel function constant_hr_kernel!(hr, @Const(rows), @Const(vals))
+    t = @index(Global)
+    @inbounds hr[rows[t]] += vals[t]
+end
+
 @inline function squared_distance(X, t, D, n)
     d2 = zero(eltype(X))
     @inbounds for a in axes(X, 1)

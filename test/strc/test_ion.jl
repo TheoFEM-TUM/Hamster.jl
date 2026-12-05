@@ -74,4 +74,10 @@
     @test Hamster.findnext_ion_of_type("Si", ions) == 5
     @test Hamster.findnext_ion_of_type(14, ions) == 5
     @test Hamster.findnext_ion_of_type("Ge", ions) == 0
+
+    # Test 6: positions with and without the distortion (pos - dist)
+    ions = Hamster.get_ions([1.0 4.0; 2.0 5.0; 3.0 6.0], Hamster.element_to_number.(["Na", "Cl"]), [0.1 0.2; 0.1 0.2; 0.1 0.2])
+    @test Hamster.get_ion_position(ions, 2) == SVector{3}(4.0, 5.0, 6.0)
+    @test Hamster.get_ion_position(ions, 2, apply_distortion=true) ≈ SVector{3}(3.8, 4.8, 5.8)
+    @test Hamster.get_ion_positions(ions, apply_distortion=true)[1] ≈ SVector{3}(0.9, 1.9, 2.9)
 end

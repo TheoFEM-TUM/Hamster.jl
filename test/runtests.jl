@@ -6,6 +6,13 @@ comm = MPI.COMM_WORLD
 rank = MPI.Comm_rank(comm)
 nranks = MPI.Comm_size(comm)
 
+# Dimension of the ML descriptor (tests of the ML part)
+const ND = Hamster.ML_DESCRIPTOR_DIM
+
+# Only errors of the code are printed (warnings and infos of the tested runs are noise); @test_logs still sees all
+# messages. Set HAMSTER_TEST_LOGS=1 to print them.
+get(ENV, "HAMSTER_TEST_LOGS", "0") == "1" || global_logger(ConsoleLogger(stderr, Logging.Error))
+
 args = Hamster.parse_commandline(ARGS)
 test_all = !haskey(args, "testset")
 test_only = test_all ? "all" : args["testset"]
@@ -15,6 +22,7 @@ if test_all || test_only == "Parse"
         include("parse/test_utils.jl")
         include("parse/test_poscar.jl")
         include("parse/test_xdatcar_eigenval.jl")
+        include("parse/test_kpoints.jl")
         include("parse/test_wannier90.jl")
         include("parse/test_commandline.jl")
         include("parse/test_executable.jl")
@@ -39,8 +47,9 @@ if test_all || test_only == "Structure"
         include("strc/test_sk_transform.jl")
         include("strc//test_structure.jl")
         include("strc/test_methods.jl")
-        include("strc/test_supercell.jl")
         include("strc/test_nn_cutoffs.jl")
+        include("strc/test_supercell.jl")
+        include("strc/test_universal_formats.jl")
         include("strc/test_rcut_pair_selection.jl")
         include("strc/test_pair_rcut.jl")
     end
@@ -116,6 +125,7 @@ end
 if test_all || test_only == "out"
     @testset "out" begin
         include("out/test_model_summary.jl")
+        include("out/test_unfold.jl")
         include("out/test_output.jl")
     end
 end
@@ -132,6 +142,7 @@ if test_all || test_only == "calc"
         include("calc/test_standard.jl")
         include("calc/test_hyperopt.jl")
         include("calc/test_universal.jl")
+        include("calc/test_fit_options.jl")
         include("calc/test_mpi.jl")
     end
 end
