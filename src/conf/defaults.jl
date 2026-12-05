@@ -29,7 +29,8 @@
 @configtag skip_diag Bool false "if true, no eigenvalues are computed." category="diagonalization"
 @configtag eigsolver String "shift-invert" "sparse eigensolver when `sp_diag=true`: shift-invert (factorization, Arpack/cuDSS), krylov-schur (KrylovKit) or chebyshev (Chebyshev-filtered subspace iteration, only matrix-vector products, threaded and on GPUs). Formerly `diag_method`." category="diagonalization" see_also=["sp_diag", "neig", "eig_target"] values=["shift-invert", "krylov-schur", "chebyshev"]
 @configtag neig Int64 6 "number of eigenvalues when using sparse eigensolver." category="diagonalization" see_also=["sp_diag", "eig_target"]
-@configtag eig_target Float64 0.0 "target energy when using sparse eigensolver." category="diagonalization" see_also=["sp_diag", "neig"]
+@configtag eig_target String "0.0" "target energy (eV) of the sparse eigensolver and of the localization analysis, or auto: the middle of the band gap of every structure (standard runs; electrons from nelec of the atom blocks)." getter=:custom default_doc="0.0" category="diagonalization" see_also=["sp_diag", "neig", "nelec"]
+@configtag localization Bool false "per-state localization analysis of a standard run: for every structure and k-point, the gap, VBM, CBM (when the computed states straddle the target) and, for the `neig` states closest to the target (sparse) or around `eig_target` (dense), the participation ratio over atoms, the weight per element and the localization length. Results are written to `localization.h5`." category="diagonalization" see_also=["sp_diag", "neig", "eig_target", "save_vecs"]
 
 
 """
@@ -46,6 +47,23 @@ function get_threads_per_kpoint(conf::Config)::Int64
     (n == "default" || lowercase(string(n)) == "auto") && return 0
     n isa Integer && n ≥ 1 || throw(ArgumentError("threads_per_kpoint must be auto or a positive integer, not $n."))
     return n
+end
+
+"""
+**eig_target**=0.0
+
+Target energy (eV) of the sparse eigensolver: the `neig` eigenvalues closest to it are computed. `auto` (returned as
+NaN) places the target in the middle of the band gap of every structure of a standard run, at the number of electrons
+given by `nelec` of the atom blocks (see [`get_nelec`](@ref)).
+"""
+function get_eig_target(conf::Config)::Float64
+    x = conf("eig_target")
+    x == "default" && return 0.0
+    lowercase(string(x)) == "auto" && return NaN
+    x isa Real && return x
+    v = tryparse(Float64, string(x))
+    isnothing(v) && throw(ArgumentError("eig_target must be a number or auto, not $x."))
+    return v
 end
 
 """
