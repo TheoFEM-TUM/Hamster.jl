@@ -228,7 +228,7 @@ File of the localization analysis (`localization = true`): `localization.h5`.
 localization_file(conf) = "localization.h5"
 
 """
-    write_localization(file, key, result, strc_info; ks, neig, midgap_tracking, soc)
+    write_localization(file, key, result, system, config_index, ks; neig, midgap_tracking, soc)
 
 Write the [`LocalizationResult`](@ref) of one structure to the HDF5 file `file` under the group `key`, following the
 conventions of `dos.h5`: datasets `energies`, `participation_ratio`, `localization_length` (`(nkeep, Nk)`), the groups
