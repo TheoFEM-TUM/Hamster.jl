@@ -29,7 +29,8 @@ function EffectiveHamiltonian(strcs, bases, comm, conf=get_empty_config();
                               write_summary=true,
                               training=false,
                               keep_rllm=false,
-                              sparse_iterators=true)
+                              sparse_iterators=true,
+                              subdirs=nothing)
 
     if isempty(strcs) && isempty(bases)
         return EffectiveHamiltonian(0, Nothing[], String[], Dense(), Dense(), 1e-10, Tuple{Int64, Int64, Int64}[], false, [zeros(3, 1)], nothing)
@@ -52,8 +53,9 @@ function EffectiveHamiltonian(strcs, bases, comm, conf=get_empty_config();
     if tb_model
         if rank == 0 && verbosity > 1; println("   Getting TB model..."); end
         begin_time = MPI.Wtime()
+        # subdirs: systems with their own fixed parameters (params.dat in their directory, see target_directory)
         models = (models..., TBModel(strcs, bases, comm, conf, rank=rank, nranks=nranks, label=label, write_summary=write_summary,
-                                       keep_rllm=keep_rllm))
+                                     keep_rllm=keep_rllm, subdirs=subdirs))
         tb_time = MPI.Wtime() - begin_time
         if rank == 0 && verbosity > 1; println("    TB time: $tb_time s"); end
     end

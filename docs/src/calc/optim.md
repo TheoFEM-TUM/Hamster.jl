@@ -4,6 +4,77 @@
 Hamster.run_calculation(::Val{:optimization}, ::Any, ::Config)
 ```
 
+## Loss of every structure
+
+Every training structure has its own loss (n = 1 for `loss = MAE`, 2 for `MSE`):
+
+```math
+L = \frac{1}{\sum_b w_b \sum_k w_k} \sum_{b,k} w_b \, w_k \, v_{bk} \, |\varepsilon_{bk} - \varepsilon^\mathrm{ref}_{bk} - \Delta|^n
+```
+
+- `Δ` is the energy offset of the structure (`offset = true`; off by default): the mean difference to the reference,
+  shared by all structures of a system (`offset_mode = system`), by all structures (`one`) or computed for every
+  structure (`individual`), see [Energy offset of the reference](@ref).
+- Band and k-point weights `w`: the weights `wE` and `wk` of the config (ones by default). With the valence band maximum
+  of the structure in the eigenvalue file (dataset `N_VBM`, see below), there are optional automatic weights:
+  `auto_band_weights` (1 for the valence bands and the first conduction bands, 0.1 for the higher conduction bands and
+  the `N_core_min` core bands), `auto_kpoint_weights` (5 for the k-points of the band edges, 1 for the others),
+  `band_edge_weight` (factor of the weights of the valence band maximum and conduction band minimum bands; `auto`: a
+  quarter of the summed band weights, at least 5) and `gap_weight` (factor of the two band-gap eigenvalues).
+- `v` are the weights of the `weights` dataset of the data file (ones without it), see
+  [Weights of the bands and k-points](@ref).
+
+The loss of the fit is the mean of the losses of the structures, weighted with `pc_weight` for the primitive-cell
+systems (`<system>_PC`) and 1 for all other structures. With the defaults (no offset, no automatic weights, no relative
+error weights), this is the loss of a single-loss fit: the (band and k-point weighted) mean of the errors over all
+eigenvalues and structures, as in earlier versions.
+
+### Reported loss and gradient weights
+
+Two options put more weight on badly fitted eigenvalues or structures (both off by default):
+
+- `ls_weight = true`: every error is weighted by its size relative to the mean error of its band over the k-points
+  (`|Δε| / mean_k |Δε|`, with `min_delta` added to `|Δε|`). The weights are held fixed in the gradient.
+- `system_ls_weight = true`: the loss of every structure is weighted by its loss relative to the (`pc_weight`-weighted)
+  mean loss of all structures.
+
+The reported loss is the loss that the fit minimizes, with these weights: the training and validation loss in
+`hamster.out` and `hamster_out.h5`, the objective of a hyperparameter optimization (`metric = loss`) and the metric of
+early stopping (`early_stopping_metric = loss`). With both options off, it is the loss above, as in earlier versions
+of main; with them, it is larger than the plain loss, since large errors count more, so compare fits with different
+settings by the MAE and the band gap error. The MAE is the plain mean absolute error of the eigenvalues, the band gap
+error (`BG`) the mean over the structures with `N_VBM` (`NaN` if no structure has it). The losses per system are the
+means of the structure losses (with `ls_weight`) over the structures of the system.
+
+### Learning rate
+
+The learning rate decays from `lr` to `lr_min` with a cosine. With `warmup_ratio = 0` (default), the rate is updated
+after every batch as in earlier versions: the first batch of iteration k uses lr_min + ½ (lr − lr_min)(1 + cos(π (k − 1) / niter)),
+the other batches the rate of iteration k. With `warmup_ratio > 0`, the rate rises exponentially from `lr_warmup`
+(default `lr_min / 100`) to `lr` during the first `warmup_ratio × niter` iterations and then decays with a cosine to
+`lr_min` at the last iteration, the same for all batches of an iteration.
+
+## Data files of universal fits
+
+In universal mode, the structure file (`xdatcar` of the `Supercell` block) has one group per system, in one of two
+layouts (detected per group, or set with `strc_format`):
+
+| `strc_format` | datasets of a system group                                                          | reference structure    |
+|:------------- |:----------------------------------------------------------------------------------- |:---------------------- |
+| `configs`     | `configs` (3 × atoms × configurations), `rs_atom` (3 × atoms), `lattice` (3 × 3), `atom_types` | `rs_atom`              |
+| `positions`   | `positions` (3 × atoms × configurations), `lattice` (3 × 3 × configurations or 3 × 3), `atom_types` | first configuration    |
+
+Positions are fractional. Groups named `<system>_PC` are primitive cells, which are only used with `pc_weight ≠ 0`
+(their weight relative to one supercell configuration, times `Nconf`) or `pc_only = true` (only the primitive cells
+are fitted, all with weight 1; `pc_weight_val` and `pc_only_val` for the validation set). Earlier versions fitted only
+the primitive cells with `pc_weight × Nconf > 100000`; such a config now gives a warning. `systems` selects some of
+the systems. The validation structures can come from a file of their own (`val_xdatcar`,
+see [Validation set](@ref)).
+
+The eigenvalue file (`train_data`, `val_data`) has the same groups with `eigenvalues`, `kpoints` and optionally
+`weights` (see below), `N_VBM` (index of the valence band maximum among the fitted bands) and `N_core_min` (number of
+core bands, weighted with 0.1 with `auto_band_weights`). Configuration indices (`config_inds`, `val_config_inds`) can be read from an `.h5`
+file per system (`<system>/train_config_inds`) or for all systems (`train_config_inds` in the root of the file).
 ## Validation set
 
 A fit is validated if `val_data`, `val_mode` or `val_ratio` is set. With `val_mode = pc`, the validation set is the
@@ -60,12 +131,18 @@ end
 Before the structures are read, the trajectories and HDF5 data files are checked against the modes that read them: md
 mode reads a single trajectory (an XDATCAR, or an HDF5 file with `positions` and `lattice` at the top level, data with
 `eigenvalues` at the top level), universal mode an HDF5 file with one group per system (`positions`, `lattice`,
-`atom_types`; data with `eigenvalues` in the group of every system). A file of the other layout stops the run with an
+`atom_types`, or the `configs` layout, see above; data with `eigenvalues` in the group of every system). A file of the other layout stops the run with an
 error that names the input tag, the file and the mode.
 
 With MPI, the training structures are split over the ranks and the validation structures over the ranks with training
 structures, so a rank can have training structures but no validation structure. The validation loss is the mean over
 all validation structures.
+
+By default, every rank gets the same number of structures (contiguous chunks of the list of structures, as in earlier
+versions). With `balance_ranks = true` (`Supercell` block), the structures are distributed by their estimated size
+(number of Hamiltonian matrix elements of the reference structure of their system, universal mode): the largest first,
+each onto the rank with the lowest total so far. This evens out the memory and the time per step when the systems
+differ much in size.
 
 ## Batches
 
@@ -77,12 +154,12 @@ many batches as the rank with the most structures has (with a warning).
 
 ## Weights of the bands and k-points
 
-By default, every eigenvalue counts the same in the loss (the mean of |ε - ε_ref|ⁿ over bands and k-points, n = 1 for
-`loss = MAE`, 2 for `MSE`). There are two ways to weight them:
+Besides the automatic weights, there are two ways to weight the eigenvalues:
 
 - `wE` and `wk` (and `wE_<band>`, `wk_<k>` for single bands or ranges) in the `Optimizer` block weight the bands and
-  k-points by their index. They need the same number of bands and k-points in all training structures and are ignored
-  otherwise, e.g. in universal mode with systems of different size.
+  k-points by their index (unless `auto_band_weights` or `auto_kpoint_weights` replace them for structures with
+  `N_VBM`). They are ignored for structures with another number of bands or k-points, e.g. in
+  universal mode with systems of different size.
 - A dataset `weights` in the HDF5 eigenvalue file, next to `eigenvalues`: one weight per eigenvalue. It works in all
   modes (pc, md, universal: in the group of each system) and for any number of bands per system, so it can, for
   example, put more weight on the band edges or on a defect level of each structure, or exclude bands with weight 0.
