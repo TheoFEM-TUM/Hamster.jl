@@ -92,6 +92,13 @@ Pages = ["out/dos.jl"]
 Filter = x -> !(x in [Hamster.compute_dos, Hamster.orbital_labels, Hamster.DOSSettings])
 ```
 
+# Localization
+
+```@autodocs
+Modules = [Hamster]
+Pages = ["out/localization.jl"]
+```
+
 # Device (GPU)
 
 ```@autodocs

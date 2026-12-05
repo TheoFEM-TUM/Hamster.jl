@@ -89,3 +89,50 @@ end
         end
     end
 end
+
+@testset "MPI: localization analysis with mid-gap tracking over two ranks" begin
+    mktempdir() do dir
+        finished, exitcode, output = run_with_two_ranks("loc", dir, timeout=900)
+        @test finished && exitcode == 0
+        exitcode == 0 || println(output)
+        if finished && exitcode == 0
+            # serial reference run of the same three frames
+            mktempdir() do serial_dir
+                cd(serial_dir) do
+                    conf = get_config(filename = joinpath(@__DIR__, "test_files", "hconf_std_md"))
+                    set_value!(conf, "poscar", joinpath(@__DIR__, "test_files", "POSCAR_gaas"))
+                    set_value!(conf, "poscar", "Supercell", joinpath(@__DIR__, "test_files", "POSCAR_md"))
+                    set_value!(conf, "xdatcar", "Supercell", joinpath(@__DIR__, "test_files", "XDATCAR"))
+                    set_value!(conf, "rllm_file", joinpath(@__DIR__, "test_files", "rllm.dat"))
+                    set_value!(conf, "kpoints", "gamma")
+                    set_value!(conf, "config_inds", "Supercell", "1 2 3")
+                    set_value!(conf, "init_params", joinpath(@__DIR__, "test_files", "params.dat"))
+                    set_value!(conf, "sp_diag", true)
+                    set_value!(conf, "neig", 10)
+                    set_value!(conf, "eig_target", 3.0)
+                    set_value!(conf, "localization", true)
+                    set_value!(conf, "midgap_tracking", true)
+                    Hamster.main(comm, conf, rank=rank)
+                end
+                inds = h5read(joinpath(dir, "hamster_out.h5"), "config_inds")
+                @test sort(inds) == [1, 2, 3]
+                @test size(read_from_file(joinpath(dir, "Es.dat")), 3) == 3
+                @test occursin("Localization analysis", read(joinpath(dir, "hamster.out"), String))
+                h5open(joinpath(dir, "localization.h5")) do h2
+                    h5open(joinpath(serial_dir, "localization.h5")) do h1
+                        @test all(haskey(h2, "$ind") for ind in inds)
+                        for ind in inds
+                            # the band edges and edge-state PRs do not depend on the rank count
+                            @test read(h2["$ind"]["gap"]) ≈ read(h1["$ind"]["gap"]) atol = 1e-8
+                            @test read(h2["$ind"]["vbm"]) ≈ read(h1["$ind"]["vbm"]) atol = 1e-8
+                            @test read(h2["$ind"]["cbm"]) ≈ read(h1["$ind"]["cbm"]) atol = 1e-8
+                            # loose PR comparison: degenerate edge states have arbitrary eigenvectors
+                            @test read(h2["$ind"]["pr_vbm"]) ≈ read(h1["$ind"]["pr_vbm"]) rtol = 0.25
+                            @test read(h2["$ind"]["pr_cbm"]) ≈ read(h1["$ind"]["pr_cbm"]) rtol = 0.25
+                        end
+                    end
+                end
+            end
+        end
+    end
+end

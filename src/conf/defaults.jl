@@ -30,6 +30,8 @@
 @configtag eigsolver String "shift-invert" "sparse eigensolver when `sp_diag=true`: shift-invert (factorization, Arpack/cuDSS), krylov-schur (KrylovKit) or chebyshev (Chebyshev-filtered subspace iteration, only matrix-vector products, threaded and on GPUs). Formerly `diag_method`." category="diagonalization" see_also=["sp_diag", "neig", "eig_target"] values=["shift-invert", "krylov-schur", "chebyshev"]
 @configtag neig Int64 6 "number of eigenvalues when using sparse eigensolver." category="diagonalization" see_also=["sp_diag", "eig_target"]
 @configtag eig_target Float64 0.0 "target energy when using sparse eigensolver." category="diagonalization" see_also=["sp_diag", "neig"]
+@configtag localization Bool false "per-state localization analysis of a standard run: for every structure and k-point, the gap, VBM, CBM (when the computed states straddle the target) and, for the `neig` states closest to the target (sparse) or around `eig_target` (dense), the participation ratio over atoms, the weight per element and the localization length. Results are written to `localization.h5`." category="diagonalization" see_also=["sp_diag", "neig", "eig_target", "midgap_tracking", "save_vecs"]
+@configtag midgap_tracking Bool false "with `localization = true`: track the mid-gap from structure to structure: the target of a structure is the mid-gap of the previous structure of the same MPI rank (the first structure uses `eig_target`); if all computed states lie on one side of the target, the diagonalization is retried with 2x, 4x, ... `neig` states (error at 16x)." category="diagonalization" see_also=["localization", "eig_target", "neig"]
 
 
 """

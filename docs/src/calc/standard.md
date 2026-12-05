@@ -30,3 +30,44 @@ chosen with `eigsolver` (formerly `diag_method`, which is still accepted):
   miss some of them; mainly useful for eigenvalues at the edges of the spectrum.
 
 The Chebyshev solver is implemented in [`Hamster.chebyshev_eigen`](@ref).
+
+## Band-edge localization
+
+With `localization = true`, a standard run additionally analyzes the localization of the eigenstates near the band edges
+of every structure and k-point: for the `neig` states closest to the target (sparse diagonalization) or the `neig` states
+around `eig_target` (dense diagonalization; for large dense cells use `sp_diag = true` instead), it computes
+
+- the **participation ratio over atoms** `PR = 1 / Σ_a w_a²`, where `w_a = Σ_{o ∈ a} |U_o|²` is the weight of the state
+  (eigenvector `U`) on atom `a`, summed over the orbitals of the atom (with SOC, over both spinor orbitals of every
+  spatial orbital) and normalized over the atoms. `PR = 1` for a state on a single atom, `PR = N` for a state spread
+  evenly over `N` atoms;
+- the **localization length** `L = (PR · V / N)^(1/3)` in Angstrom: the edge of the cube that holds `PR` atoms, with the
+  cell volume `V` and the number of atoms `N`;
+- the **weight per element** `W_p = Σ_{a ∈ p} w_a` (e.g. the Br/Pb character of a state) and the **participation ratio
+  within an element** `PR_p = 1 / Σ_{a ∈ p} (w_a / W_p)²` (the PR of the state restricted to the atoms of element `p` and
+  renormalized there);
+- the **gap, VBM and CBM** of the k-point, when the computed states straddle the target: VBM is the highest state below
+  the target, CBM the lowest above.
+
+The results are written to `localization.h5` (one group per structure, with the k-points, species and units as
+attributes; see [`Hamster.write_localization`](@ref)) and a summary (mean gap, mean PR of the VBM and CBM) is appended to
+`hamster.out`. The eigenvectors are only used transiently: each state is reduced to its atom weights right after the
+diagonalization, so the memory stays linear in the number of atoms, also for large MD frames with SOC. Eigenvectors are
+written to `vs.dat` only with `save_vecs = true`, as usual.
+
+With `midgap_tracking = true` (requires `localization = true`), the target follows the mid-gap from structure to
+structure: the target of a structure is the mid-gap `(VBM + CBM)/2` of the previous structure of the same MPI rank, and
+the first structure uses `eig_target`. If all computed states of a k-point lie on one side of the target, the
+diagonalization is retried with 2x, 4x, ... `neig` states (error at 16x `neig`). Under MPI over structures, every rank
+tracks its own sequence of structures; the returned eigenvalues do not depend on this sequence (only the retries may),
+so the stored energies are independent of the number of ranks up to solver precision.
+
+For large cells (thousands of atoms), use the sparse diagonalization (`sp_diag = true`) with the `shift-invert` or
+`chebyshev` eigensolver and place `eig_target` in the gap: only the `neig` states around the target are computed and
+analyzed, and the shift-invert factorization (CPU) or cuDSS factorization (GPU) keeps the cost close to linear in the
+number of atoms.
+
+Note that the fundamental gap of a disordered finite cell is an extreme-value quantity: the VBM and CBM of a single
+snapshot are the extremes of the band-edge distributions and are not converged with the cell size (they approach the
+infinite-system band edges only as the cell grows). Use series over cell sizes or temperatures for size- or
+temperature-dependent statements.
