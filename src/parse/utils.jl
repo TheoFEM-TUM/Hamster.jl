@@ -196,6 +196,27 @@ function read_from_file(filename; type=Float64)
 end
 
 """
+    collapse_vector_files(; location=temp_path(), filename="vs.h5")
+
+Combine the eigenvectors of the single structures (`location/vs<index>.h5`, dataset `vs`) into the dataset `vs` of
+`filename`, with the structure index (in the order of the indices) as the last dimension. The structures are copied
+one after the other, so only one of them is in memory at a time.
+"""
+function collapse_vector_files(; location=temp_path(), filename="vs.h5")
+    isdir(location) || return nothing
+    matches = filter(!isnothing, [match(r"^vs(\d+)\.h5$", f) for f in readdir(location)])
+    isempty(matches) && return nothing
+    files = [joinpath(location, m.match) for m in matches[sortperm([parse(Int64, m[1]) for m in matches])]]
+    dims = h5open(f -> size(f["vs"]), files[1])
+    h5open(filename, "w") do out
+        dset = create_dataset(out, "vs", datatype(ComplexF64), dataspace(dims..., length(files)))
+        for (n, f) in enumerate(files)
+            dset[ntuple(_ -> Colon(), length(dims))..., n] = h5read(f, "vs")
+        end
+    end
+end
+
+"""
     collapse_files_with(str; location=temp_path(), outname=str)
 
 Read the files `<str><index>.dat` in the folder `location`, combine their arrays in the order of `index` along a new

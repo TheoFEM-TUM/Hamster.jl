@@ -9,7 +9,7 @@
 @configtag write_hk      Bool false "Whether to write k-space Hamiltonians." category="input/output" see_also=["ham_file"]
 @configtag ham_file      String "ham.h5" "File where Hamiltonians are stored." category="input/output"
 @configtag write_hr      Bool get_write_current(conf) "Whether to write real-space Hamiltonians. Defaults to true if write_current=true." category="input/output" default_doc="true if write_current = true, else false" see_also=["ham_file"]
-@configtag kpoints String "gamma" "file/method for defining k-points (gamma, EIGENVAL, filename.h5)." category="diagonalization"
+@configtag kpoints String "gamma" "file/method for defining k-points (gamma, EIGENVAL, KPOINTS (explicit list, line mode, Gamma or Monkhorst-Pack grid), filename.h5)." category="diagonalization"
 @configtag save_vecs Bool false "Whether eigenvectors are stored." category="input/output"
 @configtag model_file String "model.h5" "Path to HDF5 file for saving/loading complete model state (parameters + hyperparameters)." category="input/output"
 @configtag load_model Bool false "Load model from model_file at startup, overwriting config tags with stored values." category="input/output" see_also=["model_file", "save_model"]
@@ -27,7 +27,7 @@
 # Diagonalization
 # ====================
 @configtag skip_diag Bool false "if true, no eigenvalues are computed." category="diagonalization"
-@configtag eigsolver String "shift-invert" "sparse eigensolver when `sp_diag=true`: shift-invert (factorization, Arpack/cuDSS), krylov-schur (KrylovKit) or chebyshev (Chebyshev-filtered subspace iteration, only matrix-vector products, threaded and on GPUs). Formerly `diag_method`." category="diagonalization" see_also=["sp_diag", "neig", "eig_target"] values=["shift-invert", "krylov-schur", "chebyshev"]
+@configtag eigsolver String "shift-invert" "sparse eigensolver when `sp_diag=true`: shift-invert (factorization; KrylovKit on the CPU, cuDSS on the GPU), shift-invert-arpack (ARPACK, CPU; eigenvectors of degenerate states are not orthogonal), krylov-schur (KrylovKit) or chebyshev (Chebyshev-filtered subspace iteration, only matrix-vector products, threaded and on GPUs). Formerly `diag_method`." category="diagonalization" see_also=["sp_diag", "neig", "eig_target"] values=["shift-invert", "shift-invert-arpack", "krylov-schur", "chebyshev"]
 @configtag neig Int64 6 "number of eigenvalues when using sparse eigensolver." category="diagonalization" see_also=["sp_diag", "eig_target"]
 @configtag eig_target Float64 0.0 "target energy when using sparse eigensolver." category="diagonalization" see_also=["sp_diag", "neig"]
 
