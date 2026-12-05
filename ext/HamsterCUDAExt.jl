@@ -45,7 +45,7 @@ function Hamster.device_eigen(Hk::CuDeviceHk, ::Sparse; Neig=6, target=0.0, meth
     krylovdim = max(30, 2Neig + 10)      # the KrylovKit default (30) is too small for more than about 25 eigenvalues
     for k in axes(Hk.nzval, 2)
         nzval = Hk.nzval[:, k]
-        if method == "shift-invert"
+        if method ∈ ("shift-invert", "shift-invert-arpack")
             nzval[Hk.diag_pos] .-= target
             A = CuSparseMatrixCSR{ComplexF64, Int32}(Hk.rowptr, Hk.colval, nzval, (Hk.Nε, Hk.Nε))
             if isempty(methods(shift_invert_operator))

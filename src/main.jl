@@ -109,15 +109,15 @@ end
     collapse_eigenvalue_files(conf)
 
 Combine the eigenvalue (and eigenvector, if `save_vecs`) files of the single structures in the temporary folder into
-`Es.dat` (`vs.dat`). With several systems (`train_mode = universal`), every system gets its own file `Es_<system>.dat`
-(`vs_<system>.dat`), because the systems have different numbers of bands.
+`Es.dat` (`vs.h5`, see `collapse_vector_files`). With several systems (`train_mode = universal`), every system gets its
+own file `Es_<system>.dat` (`vs_<system>.h5`), because the systems have different numbers of bands.
 """
 function collapse_eigenvalue_files(conf)
     systems = get_systems(conf)
-    files = get_save_vecs(conf) ? ["Es", "vs"] : ["Es"]
-    for str in files, system in systems
-        outname = length(systems) > 1 ? "$(str)_$system" : str
-        collapse_files_with(str, location=temp_path(system), outname=outname)
+    for system in systems
+        suffix = length(systems) > 1 ? "_$system" : ""
+        collapse_files_with("Es", location=temp_path(system), outname="Es" * suffix)
+        get_save_vecs(conf) && collapse_vector_files(location=temp_path(system), filename="vs$suffix.h5")
     end
 end
 

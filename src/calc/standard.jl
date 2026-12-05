@@ -45,6 +45,7 @@ Performs a standard calculation for an effective Hamiltonian model, computing ei
   - Loss values (for iterative calculations, if applicable)  
   - Timings and profiling data
 - `Es.dat` — Plain text file containing computed eigenvalues for each structure (written unless `skip_diag = true`). With several systems (`train_mode = universal`), one file `Es_<system>.dat` per system.
+- `vs.h5` — Eigenvectors (dataset `vs`: orbitals × states × k-points, and structures with more than one structure), written if `save_vecs = true`. With several systems, one file `vs_<system>.h5` per system.
 - `dos.h5` — DOS, PDOS and COHP of every structure, generated if the `dos` tag is set (see [DOS, PDOS and COHP](@ref dos-post-processing)).
 """
 function run_calculation(::Val{:standard}, comm, conf::Config; rank=0, nranks=1, verbosity=get_verbosity(conf), write_output=true)
@@ -144,10 +145,10 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
                     end
                     if Nstrc_tot == 1 && rank == 0
                         if !skip_diag; write_to_file(Es, "Es"); end
-                        if save_vecs && !skip_diag; write_to_file(vs, "vs"); end
+                        if save_vecs && !skip_diag; h5open(f -> (f["vs"] = Array(vs)), "vs.h5", "w"); end
                     else
                         if !skip_diag; write_to_file(Es, joinpath(make_temp_dir(system), "Es$config_index")); end
-                        if save_vecs && !skip_diag; write_to_file(vs, joinpath(make_temp_dir(system), "vs$config_index")); end
+                        if save_vecs && !skip_diag; h5open(f -> (f["vs"] = Array(vs)), joinpath(make_temp_dir(system), "vs$config_index.h5"), "w"); end
                     end
                 end
             else
