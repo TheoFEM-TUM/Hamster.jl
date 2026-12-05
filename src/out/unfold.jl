@@ -272,12 +272,14 @@ function read_unfold_kpoints(conf, system=""; kpoints=get_unfold_kpoints(conf))
 end
 
 """
-    primitive_bands(conf, pc, ks; system="", ml_data_points=nothing) -> (Es, Xs)
+    primitive_bands(conf, pc, ks; system="", ml_data_points=nothing) -> (Es, Xs, band_split)
 
 Bands `Es[:, k]` and eigenvectors `Xs[:, :, k]` of the primitive cell `pc` (see `read_unfold_primitive_cell`) at the
 primitive k-points `ks`, with the model of the run (`conf`: the same parameters and distance dependence, the rllm file of
 the run and the ML data points `ml_data_points`), as reference for the band-resolved unfolding. The orbitals are in the
-order of the primitive orbitals of the unfolding (atoms of the primitive cell, orbitals, spins).
+order of the primitive orbitals of the unfolding (atoms of the primitive cell, orbitals, spins). `band_split` separates the
+valence from the conduction bands: `eig_target`, or for `eig_target = auto` the middle of the gap of the primitive cell
+at its electron count (see `structure_nelec`).
 """
 function primitive_bands(conf, pc, ks; system="", ml_data_points=nothing)
     conf_pc = deepcopy(conf)
@@ -296,7 +298,8 @@ function primitive_bands(conf, pc, ks; system="", ml_data_points=nothing)
         E, X = eigen(Hermitian(Matrix(Hks[k])))
         Es[:, k] = E; Xs[:, :, k] = X
     end
-    return Es, Xs
+    target = get_eig_target(conf)
+    return Es, Xs, isnan(target) ? gap_center(Es, structure_nelec(conf_pc, strc, basis), ham.soc) : target
 end
 
 """
@@ -321,7 +324,8 @@ the `neig` states closest to `eig_target`). With the eigenvectors `bands = Xs` o
 `primitive_bands`), also the band-resolved weights `Wb` (`Nj × Neig × Nk`, see `band_weights!`).
 """
 function unfold_structure(ham, index, umap, ks, conf=get_empty_config(); Neig=nothing, target=get_eig_target(conf),
-                          method=get_eigsolver(conf), memory=0.25 * Sys.free_memory(), bands=nothing, band_energies=nothing)
+                          method=get_eigsolver(conf), memory=0.25 * Sys.free_memory(), bands=nothing, band_energies=nothing,
+                          nelec=NaN)
     Ks, kgroups = supercell_kpoints(ks, umap)
     Nε = length(umap.group)
     sparse_diag = ham.sp_diag isa Sparse
@@ -332,6 +336,10 @@ function unfold_structure(ham, index, umap, ks, conf=get_empty_config(); Neig=no
     Wb = isnothing(bands) ? nothing : zeros(umap.Nj, Neig, size(ks, 2))
     batch = clamp(floor(Int64, memory / (16 * Nε * Neig)), 1, max(1, Threads.nthreads()))
     Hks = unfold_hamiltonians(ham, index)
+    if isnan(target) && sparse_diag
+        Hk_all = Hks(Ks)
+        target = sparse_gap_center(host_hamiltonians(Hk_all), nelec, ham.soc)
+    end
     for Kbatch in Iterators.partition(axes(Ks, 2), batch)
         Hk = Hks(Ks[:, Kbatch])
         E, vs = diagonalize(Hk, Neig=Neig, target=target, method=method, vectors=true)
@@ -724,8 +732,8 @@ function run_unfold(ham, strcs, bases, local_inds, systems, comm, conf=get_empty
     primitive_of(system) = get!(primitive, system) do
         pc = read_unfold_primitive_cell(conf, system)
         ks = read_unfold_kpoints(conf, system)
-        Epc, Xpc = band_resolved ? primitive_bands(conf, pc, ks, system=system, ml_data_points=ml_data_points) : (nothing, nothing)
-        (pc=pc, ks=ks, Epc=Epc, Xpc=Xpc)
+        Epc, Xpc, band_split = band_resolved ? primitive_bands(conf, pc, ks, system=system, ml_data_points=ml_data_points) : (nothing, nothing, NaN)
+        (pc=pc, ks=ks, Epc=Epc, Xpc=Xpc, band_split=band_split)
     end
 
     results = []
@@ -736,7 +744,8 @@ function run_unfold(ham, strcs, bases, local_inds, systems, comm, conf=get_empty
             time = @elapsed begin
                 umap = UnfoldMap(strcs[index], bases[index], p.pc.lattice, p.pc.rs_atom, p.pc.atom_types, soc=soc,
                                  tol=get_unfold_tol(conf), displaced=get_unfold_displaced_mapping(conf))
-                data = method == "exact" ? unfold_structure(ham, index, umap, p.ks, conf, bands=p.Xpc, band_energies=p.Epc) :
+                data = method == "exact" ? unfold_structure(ham, index, umap, p.ks, conf, bands=p.Xpc, band_energies=p.Epc,
+                                                                    nelec=structure_nelec(conf, strcs[index], bases[index])) :
                                            kpm_unfold_structure(ham, index, umap, p.ks, M, bands=p.Xpc, band_energies=p.Epc)
             end
             if rank == 0 && verbosity > 1; println(" Unfolding of structure $system $config_index ($method, $(umap.Nc) cells): $(round(time, digits=2)) s"); end
@@ -766,6 +775,7 @@ function run_unfold(ham, strcs, bases, local_inds, systems, comm, conf=get_empty
         if band_resolved
             Epc = rank == owner ? copy(p.Epc) : zeros(Nj, Nk)
             MPI.Bcast!(Epc, comm, root=owner)
+            band_split = MPI.bcast(rank == owner ? p.band_split : NaN, owner, comm)
         end
         if rank == 0 && verbosity > 0 && Nsubstituted + Nunmapped + Nvacant > 0
             println("Unfolding$(system == "" ? "" : " of $system"): $Nsubstituted substituted and $Nunmapped unmapped atoms, $Nvacant vacant sites " *
@@ -831,10 +841,10 @@ function run_unfold(ham, strcs, bases, local_inds, systems, comm, conf=get_empty
                 for (name, x) in zip(("median", "lower", "upper", "mean", "std", "weight"), stats)
                     gb[name] = x
                 end
-                edges = unfolded_band_edges(Epc, stats[1:3]..., get_eig_target(conf))
+                edges = unfolded_band_edges(Epc, stats[1:3]..., band_split)
                 ge = create_group(g, "band_edges")
                 foreach(name -> ge[string(name)] = edges[name], keys(edges))
-                attributes(ge)["eig_target"] = get_eig_target(conf)
+                attributes(ge)["band_split"] = band_split
                 log_unfolded_band_edges(edges, ks, system)
                 if method == "kpm"
                     S0, S1, S2 = (moment_sums[:, :, i] for i in 1:3)

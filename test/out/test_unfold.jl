@@ -169,7 +169,23 @@
                     @test maximum(abs, read(f["band_resolved/mean"]) .- Es_pc) < (method == "exact" ? 0.01 : 1e-6)
                     method == "kpm" && @test maximum(read(f["band_resolved/std"])) < 1e-3
                 end
-                method == "exact" && @test maximum(abs, h5read("unfold.h5", "effective_bands/energies") .- Es_pc) < 2 * 0.05   # ~σ
+                method == "exact" && @test maximum(abs, h5read("unfold.h5", "effective_bands/energies") .- Es_pc) < 2 * 0.05
+            end
+        end
+        cd(dir) do
+            conf = gaas_config(sc_poscar, sparse=true)
+            set_value!(conf, "eig_target", "auto")
+            set_value!(conf, "poscar", "Unfold", joinpath(path, "POSCAR_gaas"))
+            set_value!(conf, "kpoints", "Unfold", joinpath(dir, "kpoints_pc.h5"))
+            set_value!(conf, "band_resolved", "Unfold", true)
+            Hamster.main(comm, conf, rank=rank)
+            h5open("unfold.h5") do f
+                for (key, n) in (("vbm", 4), ("cbm", 5))
+                    x = read(f["band_edges/$key"]); found = .!isnan.(x)
+                    @test count(found) ≥ 4
+                    @test x[found] ≈ Es_pc[n, found] atol=0.02
+                end
+                @test maximum(Es_pc[4, :]) < read(attributes(f["band_edges"])["band_split"]) < minimum(Es_pc[5, :])
             end
         end
 

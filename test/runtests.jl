@@ -119,6 +119,7 @@ if test_all || test_only == "out"
         include("out/test_model_summary.jl")
         include("out/test_unfold.jl")
         include("out/test_output.jl")
+        include("out/test_localization.jl")
     end
 end
 
@@ -132,6 +133,7 @@ if test_all || test_only == "calc"
     @testset "calc" begin
         include("calc/test_optimization.jl")
         include("calc/test_standard.jl")
+        include("calc/test_localization.jl")
         include("calc/test_hyperopt.jl")
         include("calc/test_universal.jl")
         include("calc/test_mpi.jl")

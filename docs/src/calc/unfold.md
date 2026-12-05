@@ -144,7 +144,7 @@ bands is attributed to the bands it comes from.
 ## Band Edges and Gap of Disordered Supercells
 
 With `band_resolved = true`, the band edges of the disordered supercells are extracted at every primitive k-point: the
-primitive bands below `eig_target` are valence bands, the others conduction bands, and the VBM (CBM) is the median
+primitive bands below `eig_target` (with `eig_target = auto`: the gap of the primitive cell at its `nelec`) are valence bands, the others conduction bands, and the VBM (CBM) is the median
 energy of the spectral function of the highest valence (lowest conduction) band, with half its central 68.2% as the
 width (σ for a Gaussian band). They are written to the group `band_edges` and summarized in `hamster.out`.
 
@@ -171,7 +171,7 @@ group per system,
   (the bands of the ideal primitive cell), and for every band and k-point `median`, `lower`, `upper` (central 68.2%),
   `mean`, `std` and `weight` (its total spectral weight: 1 without defects),
 - `band_edges/` (with `band_resolved = true`): `vbm`, `cbm`, `gap`, `vbm_width` and `cbm_width` per k-point (see
-  above; attribute `eig_target`),
+  above; attribute `band_split`, the energy that separates the valence from the conduction bands),
 - one group per structure (with `write_weights = true`, named by the configuration index): the eigenvalues `Es` and spectral weights `Ws` (states ×
   k-points) of the exact method, or the spectral function and the Chebyshev `moments` of the kpm method; with
   `band_resolved`, also `band_weights` (bands × states × k-points) or `band_moments`.
