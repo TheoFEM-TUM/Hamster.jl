@@ -112,13 +112,21 @@ function run_calculation(::Val{:optimization}, comm, conf::Config; rank=0, nrank
          weight_warning(dl, Nε, Nk, val_weights, conf)
       end
       data_weight_note(dl, conf, comm_active, rank=active_rank, write_output=write_output)
+      if active_rank == 0 && write_output
+         if Nε == 0 && Nk == 0     # the structures differ in the number of bands or k-points
+            log_to_hamster_out("Training data: different numbers of eigenvalues and k-points between the structures")
+         else
+            log_to_hamster_out(@sprintf("Training data: %d eigenvalues and %d k-points per structure", Nε, Nk))
+         end
+      end
       # The weights of the config only if all training structures have the same number of bands and k-points (as main)
       optim = per_structure_optimizer(dl, local_train_inds, local_val_inds, comm_active, conf, val_weights=val_weights,
                                       weights=(Nε, Nk) ≠ (0, 0))
       Nbatch = get_number_of_batches(get_nbatch(conf), ham_train.Nstrc, comm_active, rank=active_rank)
       prof = HamsterProfiler(3, conf, Nbatch=Nbatch)
 
-      optimize_model!(ham_train, ham_val, optim, dl, prof, comm_active, conf, Nbatch=Nbatch, rank=active_rank, nranks=active_size)
+      optimize_model!(ham_train, ham_val, optim, dl, prof, comm_active, conf, Nbatch=Nbatch, rank=active_rank, nranks=active_size,
+                      write_output=write_output)
       if get_save_model(conf)
           save_model(ham_train, train_strcs, train_bases, conf, comm_active; rank=active_rank)
       end

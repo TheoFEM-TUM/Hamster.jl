@@ -1166,3 +1166,87 @@ end
         end
     end
 end
+
+@testset "Compensation species" begin
+    # cubic CsPbBr3 (n × n × n) with one Br removed, slightly distorted
+    function perovskite_vacancy(n; a=5.9)
+        pos = Vector{Float64}[]; types = UInt8[]; q = Float64[]
+        for i in 0:n-1, j in 0:n-1, k in 0:n-1
+            o = a .* [i, j, k]
+            push!(pos, o .+ a .* [0.5, 0.5, 0.5]); push!(types, 0x37); push!(q, 1.02)
+            push!(pos, o); push!(types, 0x52); push!(q, 1.248)
+            for d in ([0.5, 0, 0], [0, 0.5, 0], [0, 0, 0.5])
+                push!(pos, o .+ a .* d); push!(types, 0x23); push!(q, -0.756)
+            end
+        end
+        v = findfirst(==(0x23), types); keep = setdiff(eachindex(pos), [v])
+        shifted = [pos[i] .+ 0.03 .* [sin(1.3i), cos(0.7i), sin(2.1i)] for i in keep]
+        return shifted, types[keep], q[keep], a * n * Matrix(1.0I, 3, 3), pos[v]
+    end
+    for n in (2, 3)
+        pos, types, q, lat, vacancy = perovskite_vacancy(n)
+        Q = sum(q)
+        distance(r) = norm(r - vacancy - lat * round.(lat \ (r - vacancy)))
+        c = Hamster.local_compensation(pos, types, q, lat; species=[0x52])
+        pb = findall(!iszero, c)
+        @test length(pb) == 2 && all(==(0x52), types[pb]) && all(distance(pos[i]) < 3.2 for i in pb)
+        @test c[pb] ≈ fill(-Q / 2, 2)
+        @test Hamster.compensation_charges("local", pos, types, q, lat; species=[0x52]) == c
+        # all species (n = 3): the 2 Pb and the 4 Cs next to the vacancy miss one Br each
+        c_all = Hamster.local_compensation(pos, types, q, lat)
+        n == 3 && @test count(!iszero, c_all) == 6 && c_all[pb] ≈ fill(-Q / 6, 2) && count(==(0x37), types[findall(!iszero, c_all)]) == 4
+        @test_throws ErrorException Hamster.local_compensation(pos, types, q, lat; species=[0x2a])
+    end
+
+    mktempdir() do dir
+        pos, types, q, lat, _ = perovskite_vacancy(3)
+        order = vcat(findall(==(0x37), types), findall(==(0x52), types), findall(==(0x23), types))
+        open(joinpath(dir, "POSCAR"), "w") do io
+            println(io, "CsPbBr3 with a Br vacancy\n1.0")
+            foreach(r -> println(io, join(r, " ")), eachrow(lat'))
+            println(io, "Cs Pb Br\n", join([count(==(t), types) for t in (0x37, 0x52, 0x23)], " "), "\nCartesian")
+            foreach(i -> println(io, join(pos[i], " ")), order)
+        end
+        function vacancy_conf(; species="Pb", kwargs...)
+            local conf = get_empty_config()
+            for (element, orbitals, q) in [("Cs", "s", 1.02), ("Pb", "s px py pz", 1.248), ("Br", "px py pz", -0.756)]
+                set_value!(conf, "orbitals", element, orbitals); set_value!(conf, "qeff", element, q)
+            end
+            for (key, value) in ["poscar" => joinpath(dir, "POSCAR"), "load_rllm" => true, "rcut" => 5.5, "verbosity" => 0,
+                                 "rllm_file" => joinpath(@__DIR__, "..", "model", "test_files/rllm_cspbbr3.dat")]
+                set_value!(conf, key, value)
+            end
+            for (key, value) in ["method" => "wolf", "rcut" => 8.0, "alpha" => 0.3, "charge_compensation" => "local",
+                                 "centering" => "structure"]
+                set_value!(conf, key, "Ewald", value)
+            end
+            isnothing(species) || set_value!(conf, "compensation_species", "Ewald", species)
+            for (key, block, value) in values(kwargs); set_value!(conf, key, block, value); end
+            return conf
+        end
+        conf = vacancy_conf()
+        strc = Structure(conf); basis = Basis(strc, conf)
+        @test Hamster.get_ewald_compensation_species(conf) == ["Pb"]
+        model = EwaldOnsites([strc], [basis], comm, conf, write_summary=false)
+
+        # the potentials are those of the effective charges with the compensating charge on the two Pb next to the vacancy
+        spos = Hamster.get_ion_positions(strc.ions, apply_distortion=true); stypes = Hamster.get_ion_types(strc.ions)
+        sq = Hamster.get_site_charges(strc, conf)[1]
+        c = Hamster.local_compensation(Hamster.get_ion_positions(strc.ions, apply_distortion=false), stypes, sq, strc.lattice;
+                                       species=[0x52])
+        @test count(!iszero, c) == 2
+        φ = Hamster.ewald_sum(spos, sq .+ c, strc.lattice; rcut=8.0, alpha=0.3, method="wolf").potentials
+        φ .-= [mean(φ[stypes .== t]) for t in stypes]
+        @test model.potentials[1] ≈ φ atol=1e-10
+        model_all = EwaldOnsites([strc], [basis], comm, vacancy_conf(species=nothing), write_summary=false)
+        @test !(model_all.potentials[1] ≈ model.potentials[1])
+
+        cd(dir) do
+            write("hamster.out", "")
+            EwaldOnsites([strc], [basis], comm, conf)
+            @test occursin("on atoms with missing neighbors of Pb", read("hamster.out", String))
+        end
+        @test_throws ErrorException EwaldOnsites([strc], [basis], comm, vacancy_conf(g=("charge_compensation", "Ewald", "global")),
+                                                 write_summary=false)
+    end
+end

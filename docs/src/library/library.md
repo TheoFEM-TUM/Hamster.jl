@@ -99,6 +99,13 @@ Modules = [Hamster]
 Pages = ["out/unfold.jl"]
 ```
 
+# Localization
+
+```@autodocs
+Modules = [Hamster]
+Pages = ["out/localization_analysis.jl"]
+```
+
 # Device (GPU)
 
 ```@autodocs

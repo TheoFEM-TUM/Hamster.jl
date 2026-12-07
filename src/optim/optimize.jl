@@ -16,6 +16,7 @@ Optimizes the model by performing training and optional validation steps.
   [`get_number_of_batches`](@ref Hamster.get_number_of_batches)).
 - `validate`: A flag indicating whether to perform validation during training.
 - `shuffle_batches`: A flag indicating whether the structures are shuffled before they are split into batches in every iteration.
+- `write_output`: If `true`, rank 0 also appends the printed status lines and the final summary to `hamster.out`.
 
 # Workflow
 1. Print the start message.
@@ -28,8 +29,10 @@ Optimizes the model by performing training and optional validation steps.
 - Updates the HamsterProfiler `prof` and the model parameters in `ham_train` and `ham_val`.
 """
 function optimize_model!(ham_train, ham_val, optim, dl, prof, comm, conf=get_empty_config(); verbosity=get_verbosity(conf), Nbatch=get_nbatch(conf), validate=get_validate(conf), valeachiter=get_valeachiter(conf), shuffle_batches=get_shuffle_batches(conf), rank=0, nranks=1,
-                         patience=get_early_stopping(conf), es_metric=get_early_stopping_metric(conf), restore_best=get_restore_best(conf))
-    print_start_message(prof; verbosity=verbosity)
+                         patience=get_early_stopping(conf), es_metric=get_early_stopping_metric(conf), restore_best=get_restore_best(conf), write_output=false)
+    # The status lines are written to hamster.out on rank 0 only
+    wout = write_output && rank == 0
+    print_start_message(prof; verbosity=verbosity, write_output=wout)
     early_stopping = patience > 0 && validate
     if patience > 0 && !validate && rank == 0; @warn "early_stopping requires validate = true and is switched off."; end
     # Best validation metric, its iteration and the parameters and energy offsets at that point
@@ -43,13 +46,13 @@ function optimize_model!(ham_train, ham_val, optim, dl, prof, comm, conf=get_emp
         for (batch_id, batch) in enumerate(get_local_batches(ham_train.Nstrc, Nbatch))
             indices = strc_indices[batch]
             train_step!(ham_train, indices, optim, dl.train_data, prof, iter, batch_id, comm, conf, rank=rank, nranks=nranks)
-            print_train_status(prof, iter, batch_id, verbosity=verbosity)
+            print_train_status(prof, iter, batch_id, verbosity=verbosity, write_output=wout)
         end
         if validate && mod(iter, valeachiter) == 0
-            print_val_start(prof, iter, verbosity=verbosity)
+            print_val_start(prof, iter, verbosity=verbosity, write_output=wout)
             copy_params!(ham_val, ham_train)
-            val_step!(ham_val, optim.val_losses, dl.val_data, prof, iter, comm, rank=rank, nranks=nranks, valeachiter=valeachiter, conf = conf)
-            print_val_status(prof, iter, verbosity=verbosity)
+            val_step!(ham_val, optim.val_losses, dl.val_data, prof, iter, comm, rank=rank, nranks=nranks, valeachiter=valeachiter, conf=conf)
+            print_val_status(prof, iter, verbosity=verbosity, write_output=wout)
         end
         stop = false
         if early_stopping && mod(iter, valeachiter) == 0
@@ -64,10 +67,14 @@ function optimize_model!(ham_train, ham_val, optim, dl, prof, comm, conf=get_emp
         end
         MPI.Barrier(comm)
         iter_time = MPI.Wtime() - iter_begin
-        if verbosity > 1 && rank == 0; println("Iteration time: $iter_time s"); end
+        if verbosity > 1 && rank == 0; println("Iteration time: $(format_duration(iter_time))"); end
         if stop
             last_iter = iter
-            if verbosity > 0 && rank == 0; println("Early stopping at iteration $iter: no improvement of the validation $es_metric since iteration $best_iter."); end
+            if verbosity > 0 && rank == 0
+                line = "Early stopping at iteration $iter: no improvement of the validation $es_metric since iteration $best_iter."
+                println(line)
+                wout && log_to_hamster_out(line)
+            end
             break
         end
     end
@@ -76,12 +83,16 @@ function optimize_model!(ham_train, ham_val, optim, dl, prof, comm, conf=get_emp
         for (model, params) in zip(ham_train.models, best_params); set_params!(model, params); end
         for (l, offset) in zip(optim.losses, best_offsets); l.offset = offset; end
         final_iter = best_iter
-        if verbosity > 0 && rank == 0; println("Restored the parameters of iteration $best_iter (validation $es_metric: $(round(best_value, digits=6)))."); end
+        if verbosity > 0 && rank == 0
+            line = "Restored the parameters of iteration $best_iter (validation $es_metric: $(round(best_value, digits=6)))."
+            println(line)
+            wout && log_to_hamster_out(line)
+        end
     end
     if uses_offsets(dl.train_data, conf) && get_onsite_shift(conf) == "end"
         shift_onsite_params!(ham_train, optim.losses, comm, val_losses=optim.val_losses, rank=rank, verbosity=verbosity)
     end
-    print_final_status(prof; verbosity=verbosity, iter=final_iter)
+    print_final_status(prof; verbosity=verbosity, iter=final_iter, write_output=wout)
 end
 
 """

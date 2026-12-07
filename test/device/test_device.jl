@@ -394,3 +394,25 @@ end
         end
     end
 end
+
+@testset "Localization analysis of a device Hamiltonian matches CPU" begin
+    conf = get_device_test_config(sp_mode=true, sp_diag=true)
+    ham_cpu, ham_dev = get_device_test_hams(conf, ArrayDevice(JLArray))
+    ks = zeros(3, 1)
+    Hk_cpu = get_hamiltonian(ham_cpu, 1, ks)
+    Hk_dev = get_hamiltonian(ham_dev, 1, ks)
+    Es_cpu, vs_cpu = diagonalize(Hk_cpu, Neig=6, target=0.0, method="shift-invert", vectors=true)
+    Es_dev, vs_dev = diagonalize(Hk_dev, Neig=6, target=0.0, method="shift-invert", vectors=true)
+    @test Es_dev ≈ Es_cpu atol = 1e-10
+    strc = Structure(conf); basis = Basis(strc, conf)
+    _, atoms = Hamster.orbital_labels(strc, basis, soc=ham_cpu.soc)
+    elements = [Hamster.number_to_element(ion.type) for ion in strc.ions]
+    volume = abs(det(strc.lattice))
+    r_cpu = Hamster.analyze_localization(Es_cpu, vs_cpu, atoms, elements, volume, 0.0, neig=6)
+    r_dev = Hamster.analyze_localization(Es_dev, vs_dev, atoms, elements, volume, 0.0, neig=6)
+    @test r_dev.energies ≈ r_cpu.energies atol = 1e-10
+    @test r_dev.participation_ratio ≈ r_cpu.participation_ratio atol = 1e-10
+    @test r_dev.species_weight ≈ r_cpu.species_weight atol = 1e-10
+    @test r_dev.species_counts == r_cpu.species_counts
+    @test isequal(r_dev.gap, r_cpu.gap)
+end
