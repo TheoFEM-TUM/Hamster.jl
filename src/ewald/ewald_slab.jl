@@ -185,37 +185,40 @@ function coordination_numbers(pos, types, q, lattice; shell_gap=1.1)
 end
 
 """
-    local_compensation(pos, types, q, lattice)
+    local_compensation(pos, types, q, lattice; species=UInt8[])
 
 Compensating charges at defects: the net charge -Σq is distributed over the atoms with fewer neighbors of opposite
 charge than the most common number of their species (`coordination_numbers`), in proportion to the missing neighbors,
-e.g. on the cations next to an anion vacancy.
+e.g. on the cations next to an anion vacancy. With `species` (atomic numbers), only atoms of these species are
+compensated, e.g. the Pb atoms next to a Br vacancy in CsPbBr3.
 """
-function local_compensation(pos, types, q, lattice)
+function local_compensation(pos, types, q, lattice; species=UInt8[])
     Q = sum(q)
     abs(Q) < 1e-10 && return zeros(length(q))
     cn = coordination_numbers(pos, types, q, lattice)
     missing_nb = zeros(length(q))
     for t in unique(types)
+        isempty(species) || t ∈ species || continue
         m = findall(==(t), types)
         counts = Dict{Int, Int}()
         foreach(i -> counts[cn[i]] = get(counts, cn[i], 0) + 1, m)
         bulk = first(argmax(last, collect(counts)))
         missing_nb[m] .= max.(bulk .- cn[m], 0)
     end
-    sum(missing_nb) > 0 || error("charge_compensation = local: no atom with missing neighbors found to compensate the net " *
-                                 "charge $(round(Q, digits=4)) e; use charge_compensation = global.")
+    restricted = isempty(species) ? "" : " of the species $(join(number_to_element.(species), ", ")) (compensation_species)"
+    sum(missing_nb) > 0 || error("charge_compensation = local: no atom$restricted with missing neighbors found to " *
+                                 "compensate the net charge $(round(Q, digits=4)) e; use charge_compensation = global.")
     return -Q .* missing_nb ./ sum(missing_nb)
 end
 
 """
-    compensation_charges(mode, pos, types, q, lattice; slab_axis=0)
+    compensation_charges(mode, pos, types, q, lattice; slab_axis=0, species=UInt8[])
 
 Charges to add to the effective charges `q` for `charge_compensation = mode`: none for `global` (the uniform background
 of the slab terms), `surface_compensation` on the outermost layers along `slab_axis` for `surface`, and
-`local_compensation` for `local`.
+`local_compensation` (on the atoms of `species` only, if given) for `local`.
 """
-function compensation_charges(mode, pos, types, q, lattice; slab_axis=0)
+function compensation_charges(mode, pos, types, q, lattice; slab_axis=0, species=UInt8[])
     if mode == "global"
         return zeros(length(q))
     elseif mode == "surface"
@@ -223,7 +226,7 @@ function compensation_charges(mode, pos, types, q, lattice; slab_axis=0)
         z, _, _ = slab_heights(pos, lattice, slab_axis)
         return surface_compensation(z, q)
     elseif mode == "local"
-        return local_compensation(pos, types, q, lattice)
+        return local_compensation(pos, types, q, lattice; species=species)
     end
     error("charge_compensation = $mode: unknown, use global, surface or local.")
 end
