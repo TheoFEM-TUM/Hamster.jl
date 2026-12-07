@@ -364,6 +364,16 @@ function get_config_inds_for_systems(
                     write(g, "config_inds", system_train_inds)
                 end
             end
+            label = system == "" ? "" : "System \"$system\": "
+            if optimize
+                if separate
+                    log_to_hamster_out("$label$(length(system_train_inds)) training configurations (validation configurations from val_xdatcar)")
+                else
+                    log_to_hamster_out("$label$(length(system_train_inds)) training, $(length(system_val_inds)) validation configurations")
+                end
+            else
+                log_to_hamster_out("$label$(length(system_train_inds)) configurations")
+            end
         end
 
         train_config_inds[system] = system_train_inds
@@ -571,6 +581,10 @@ function separate_val_config_inds(conf, comm; rank=0, write_output=false)
                 g = system == "" ? outfile : (haskey(outfile, system) ? outfile[system] : create_group(outfile, system))
                 write(g, "val_config_inds", inds)
             end
+        end
+        for (system, inds) in val_inds
+            label = system == "" ? "" : "System \"$system\": "
+            log_to_hamster_out("$label$(length(inds)) validation configurations")
         end
     end
     return val_inds
