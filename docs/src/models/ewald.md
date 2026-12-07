@@ -504,13 +504,41 @@ sides has a net charge. Where the compensating charge sits matters for the long 
   than 1 Å along the axis.
 - `local`: the net charge is distributed over the atoms with fewer neighbors of opposite charge than the most common
   number of their species, in proportion to the missing neighbors, e.g. on the cations around an anion vacancy. Meant
-  for defects; the neighbors follow from the first shell of every pair of species.
+  for defects (see [Defects](@ref)); the neighbors follow from the first shell of every pair of species.
 
 `global` is the default without `slab_axis`. The compensating charges of `surface` stand for a smooth electronic
 charge at the surfaces and enter only the slab terms; the effective charges of the surface atoms in the short-range
 Wolf/Zahn/Ewald sum stay unchanged. Those of `local` sit on the atoms next to the defect and are added to the effective
 charges in the whole sum. Both are determined from the reference positions of each structure, so that they are the
 same for all of its distortions.
+
+## Defects
+
+A vacancy leaves the effective charge of the missing atom uncompensated: with a Br vacancy in CsPbBr₃, the cell has the
+net charge ``-q_\mathrm{Br}``. In a neutral defect cell, the electrons take this charge, typically on the atoms next to
+the vacancy, which host the defect state. `charge_compensation = local` places the compensating charge there, and
+`compensation_species` in the `Ewald` block names the species that take it:
+
+```
+begin Ewald
+    charge_compensation = local
+    compensation_species = Pb
+end
+```
+
+Without `compensation_species`, all atoms with missing neighbors share the charge, in CsPbBr₃ also the Cs atoms around a
+Br vacancy (they miss one of their twelve Br neighbors). Whether such atoms count as having missing neighbors depends on
+the cell: in a 2×2×2 cell with one Br vacancy, half of the Cs atoms are next to the vacancy, so the most common
+coordination of Cs is ambiguous, and the split between Cs and Pb changes with the cell size. Which species hosts the
+defect electron is a property of the material and the defect, e.g. the cations whose orbitals form the defect state of
+an anion vacancy; atomic charges of a DFT calculation of the
+defect cell (e.g. Hirshfeld) show where the charge goes. With `compensation_species`, the compensating charges do not
+depend on the coordination of the other species.
+
+Since the compensating charges are computed from the reference structure of each system, all frames of a system must
+have the defect at the same site. To check a model for defects, compare cells of different size: with a suitable
+compensation, the defect level relative to the band edges should not depend on the cell size beyond the change of the
+DFT reference.
 
 ## Clusters
 
