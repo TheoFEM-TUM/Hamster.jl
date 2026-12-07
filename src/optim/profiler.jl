@@ -78,10 +78,11 @@ Prints the training status during an iterative training process, including loss,
 - `iter::Int`: The current iteration number.
 - `batch_id::Int`: The current batch identifier (use `0` if not using batches).
 - `verbosity::Int` (optional): Controls the level of detail in the output. Default is `1`.
+- `write_output::Bool` (optional): Also append the printed line to `hamster.out`. Default is `false`.
 """
-function print_train_status(prof, iter, batch_id; verbosity=1)
+function print_train_status(prof, iter, batch_id; verbosity=1, write_output=false)
     Nbatch, Niter = size(prof.L_train)
-    
+
     printit = decide_printit(batch_id, Nbatch, iter, prof.printeachbatch, prof.printeachiter; verbosity=verbosity)
 
     time_iter = sum(prof.timings[batch_id, iter, :])
@@ -95,9 +96,9 @@ function print_train_status(prof, iter, batch_id; verbosity=1)
     end
 
     if printit && prof.printeachbatch
-        print_iteration_status(iter, Niter, batch_id, Nbatch, prof.L_train[batch_id, iter], time_iter, time_left)
+        print_iteration_status(iter, Niter, batch_id, Nbatch, prof.L_train[batch_id, iter], time_iter, time_left; write_output=write_output)
     elseif printit && !prof.printeachbatch
-        print_iteration_status(iter, Niter, 0, 0, mean(prof.L_train[:, iter]), time_iter, time_left)
+        print_iteration_status(iter, Niter, 0, 0, mean(prof.L_train[:, iter]), time_iter, time_left; write_output=write_output)
     end
 end
 
@@ -108,10 +109,15 @@ Prints a message indicating the start of the model validation process.
 
 # Arguments
 - `verbosity`: (optional) An integer controlling the level of output. If `verbosity > 0`, the message "Validating model..." will be printed. Default is `1`.
+- `write_output` (optional): Also append the printed line to `hamster.out`. Default is `false`.
 """
-function print_val_start(prof, iter; verbosity=1)
+function print_val_start(prof, iter; verbosity=1, write_output=false)
     printit = decide_printit(1, 1, iter, prof.printeachbatch, prof.printeachiter; verbosity=verbosity)
-    if printit; println("   Validating model..."); end
+    if printit
+        line = "   Validating model..."
+        println(line)
+        write_output && log_to_hamster_out(line)
+    end
 end
 
 """
@@ -123,13 +129,16 @@ Prints the validation loss and the time taken for validation at a specific itera
 - `prof`: A `HamsterProfiler` object that contains profiling information, including the validation loss (`L_val`) and validation times (`val_times`).
 - `iter`: The current iteration number in the training process.
 - `verbosity`: (optional) An integer controlling the level of output. If `verbosity > 0`, the validation status will be printed. Default is `1`.
+- `write_output` (optional): Also append the printed line to `hamster.out`. Default is `false`.
 """
-function print_val_status(prof, iter; verbosity=1)
+function print_val_status(prof, iter; verbosity=1, write_output=false)
     _, Niter = size(prof.L_train)
     printit = decide_printit(1, 1, iter, prof.printeachbatch, prof.printeachiter; verbosity=verbosity)
     if printit
-        println(@sprintf("   Iteration: %d / %d | Val Loss: %.4f | Time: %.5f s", iter, Niter, prof.L_val[iter], prof.val_times[iter]))
+        line = @sprintf("   Iteration: %d / %d | Val Loss: %.4f | Time: %s", iter, Niter, prof.L_val[iter], format_duration(prof.val_times[iter]))
+        println(line)
         flush(stdout)       # stdout redirected to a file (jobs) is buffered otherwise
+        write_output && log_to_hamster_out(line)
     end
 end
 
@@ -146,6 +155,7 @@ Prints the current status of an iterative process, including iteration number, b
 - `L_train::Union{Float64, Int}`: The current training loss value. Use `0` if loss is not being reported.
 - `time_iter::Float64`: Time elapsed for the current iteration, in seconds.
 - `time_left::Float64`: Estimated time remaining to complete the process, in seconds.
+- `write_output::Bool` (optional): Also append the printed line to `hamster.out`. Default is `false`.
 
 # Behavior
 The function adapts its printed output based on the values of `batch_id` and `L_train`:
@@ -158,17 +168,20 @@ The function adapts its printed output based on the values of `batch_id` and `L_
 4. **With batches, no loss reported**:
    - Prints batch number, total batches, iteration number, total iterations, iteration time, and estimated time left.
 """
-function print_iteration_status(iter, Niter, batch_id, Nbatch, L_train, time_iter, time_left)
-    if L_train ≠ 0 && batch_id == 0
-        println(@sprintf("Iteration: %d / %d | Loss: %.4f | Time: %.5f s | ETA: %.2f s", iter, Niter, L_train, time_iter, time_left))
+function print_iteration_status(iter, Niter, batch_id, Nbatch, L_train, time_iter, time_left; write_output=false)
+    line = if L_train ≠ 0 && batch_id == 0
+        @sprintf("Iteration: %d / %d | Loss: %.4f | Time: %s | ETA: %s", iter, Niter, L_train, format_duration(time_iter), format_eta(time_left))
     elseif batch_id == 0 && L_train == 0
-        println(@sprintf("Iteration: %d / %d | Time: %.5f s | ETA: %.2f s", iter, Niter, time_iter, time_left))
+        @sprintf("Iteration: %d / %d | Time: %s | ETA: %s", iter, Niter, format_duration(time_iter), format_eta(time_left))
     elseif L_train ≠ 0 && batch_id ≠ 0
-        println(@sprintf("Batch %d / %d | Iteration: %d / %d | Loss: %.4f | Time: %.5f s | ETA: %.2f s", batch_id, Nbatch, iter, Niter, L_train, time_iter, time_left))
-    elseif L_train == 0 && batch_id ≠ 0
-        println(@sprintf("Batch %d / %d | Iteration: %d / %d | Time: %.5f s | ETA: %.2f s", batch_id, Nbatch, iter, Niter, time_iter, time_left))
+        @sprintf("Batch %d / %d | Iteration: %d / %d | Loss: %.4f | Time: %s | ETA: %s", batch_id, Nbatch, iter, Niter, L_train, format_duration(time_iter), format_eta(time_left))
+    else
+        @sprintf("Batch %d / %d | Iteration: %d / %d | Time: %s | ETA: %s", batch_id, Nbatch, iter, Niter, format_duration(time_iter), format_eta(time_left))
     end
+    println(line)
     flush(stdout)           # stdout redirected to a file (jobs) is buffered otherwise
+    write_output && log_to_hamster_out(line)
+    return nothing
 end
 
 """
@@ -178,17 +191,21 @@ Prints a message indicating the start of a run, along with the total number of i
 
 # Arguments
 - `prof`: A HamsterProfiler instance.
-""" 
-function print_start_message(prof::HamsterProfiler; verbosity=1)
+- `verbosity` (optional): If `verbosity > 0`, the message is printed. Default is `1`.
+- `write_output` (optional): Also append the printed block to `hamster.out`. Default is `false`.
+"""
+function print_start_message(prof::HamsterProfiler; verbosity=1, write_output=false)
     Nbatch, Niter = size(prof.L_train)
     if verbosity > 0
-        println("========================================")
-        println("Run Starting!")
-        println("Initializing HamsterProfiler...")
-        println(@sprintf("Total Iterations: %d", Niter))
-        println(@sprintf("Total Batches per Iteration: %d", Nbatch))
-        println("========================================")
+        lines = ["========================================",
+                 "Run Starting!",
+                 "Initializing HamsterProfiler...",
+                 @sprintf("Total Iterations: %d", Niter),
+                 @sprintf("Total Batches per Iteration: %d", Nbatch),
+                 "========================================"]
+        foreach(println, lines)
         flush(stdout)
+        write_output && foreach(log_to_hamster_out, lines)
     end
 end
 
@@ -199,8 +216,10 @@ Prints the final loss, the total time elapsed, and a message indicating that the
 
 # Arguments
 - `prof`: A HamsterProfiler instance used to compute `final_loss` and `total_time`.
+- `verbosity` (optional): If `verbosity > 0`, the summary is printed. Default is `1`.
+- `write_output` (optional): Also append the printed block to `hamster.out`. Default is `false`.
 """
-function print_final_status(prof; verbosity=1)
+function print_final_status(prof; verbosity=1, write_output=false)
     total_time = sum(prof.timings) + sum(prof.val_times)
     forward_time = sum(prof.timings[:, :, 1])
     backward_time = sum(prof.timings[:, :, 2])
@@ -210,20 +229,20 @@ function print_final_status(prof; verbosity=1)
     final_train_loss = mean(prof.L_train[:, end])
     final_val_loss = prof.L_val[end]
     if verbosity > 0
-        println("")
-        println("========================================")
-        println("Run Finished!")
-        println(@sprintf("Final Train Loss: %.6f", final_train_loss))
-        if final_val_loss ≠ 0; println(@sprintf("Final Val Loss: %.6f", final_val_loss)); end
-        println(@sprintf("Total Time: %.2f seconds", total_time))
+        lines = String["", "========================================", "Run Finished!",
+                       @sprintf("Final Train Loss: %.6f", final_train_loss)]
+        if final_val_loss ≠ 0; push!(lines, @sprintf("Final Val Loss: %.6f", final_val_loss)); end
+        push!(lines, "Total Time: " * format_duration(total_time))
         if verbosity > 1
-            println(@sprintf("Forward Time: %.2f seconds", forward_time))
-            println(@sprintf("Backward Time: %.2f seconds", backward_time))
-            println(@sprintf("Update Time: %.2f seconds", update_time))
-            println(@sprintf("Validation Time: %.2f seconds", val_time))
+            push!(lines, "Forward Time: " * format_duration(forward_time))
+            push!(lines, "Backward Time: " * format_duration(backward_time))
+            push!(lines, "Update Time: " * format_duration(update_time))
+            push!(lines, "Validation Time: " * format_duration(val_time))
         end
-        println("========================================")
+        push!(lines, "========================================")
+        foreach(println, lines)
         flush(stdout)
+        write_output && foreach(log_to_hamster_out, lines)
     end
 end
 
