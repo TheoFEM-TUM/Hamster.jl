@@ -57,7 +57,7 @@ end
     # Test 1: test parameter read and write
     params_1, data_points_1 = Hamster.read_ml_params(conf)
     @test params_1 == params
-    @test data_points_1 == data_points
+    @test data_points_1 ≈ data_points   # written unscaled (environment / env_scale) and scaled again
 
     # Test 2: test parameter initialization
     # set_value!(conf, "init_params", "ML", "zeros") [default]
@@ -149,7 +149,7 @@ end
         kernel = HamiltonianKernel([1.0, 2.0], [SVector{ND}([0.0; fill(0.1, ND - 1)]), SVector{ND}([0.0; fill(0.3, ND - 1)])], 0.2, [], false)
         write_params(kernel, fitted, filename=file)
         header = Hamster.read_ml_header(file)
-        @test Set(keys(header)) == Set(vcat(lowercase.(Hamster.ML_HEADER_TAGS), "rcut_pair_selection"))   # + Options tag of the pair set
+        @test Set(keys(header)) == Set(vcat(lowercase.(Hamster.ML_HEADER_TAGS), "rcut_pair_selection", "scaled_data_points"))   # + Options tag of the pair set
         @test header["key_dims"] == "1 3" && header["strc_scale"] == "0.7" && header["rcut_pair_selection"] == "reference"
 
         # Settings not in the ML block are taken from the file
@@ -194,6 +194,7 @@ end
         Hamster.apply_ml_settings!(gpu)
         @test !Hamster.get_ml_apply_distortion_scaling(gpu) && Hamster.get_ml_overlap_scale(gpu) == 1.0
         @test Hamster.get_ml_key_dims(gpu) == [1, 2, 3]   # the keys of ML_features_GPU
+        @test Hamster.descriptor_scales(gpu) == ones(ND)    # unscaled descriptor: scaled and unscaled data points agree
         @test Hamster.get_ml_key_dims(get_empty_config()) == Int64[]   # default: no keys (as main)
         @test !haskey(Hamster.read_ml_header(file * "_old"), "apply_distortion_scaling")   # main's header: default (true)
         @test Hamster.read_ml_header(file * "_ids")["apply_distortion_scaling"] == "true"
@@ -207,6 +208,67 @@ end
         @test_throws r"files without the overlap type need overlap_scale = 0" Hamster.read_ml_params(ids, filename=file * "_8d")
         write(file * "_7d.dat", "begin unknown\nend\n\n1.5 " * join(fill("0.2", 7), " ") * "\n")
         @test_throws r"another version of the descriptor" Hamster.read_ml_params(get_empty_config(), filename=file * "_7d")
+    end
+end
+
+@testset "Scaled and unscaled data points in the ML parameter file (scaled_data_points)" begin
+    # Data points of a fit with main (apply_distortion = true, rcut = 5.5, env_scale = 1.6, 8 dimensions): scaled as the
+    # descriptor, without scaled_data_points in the header
+    main_file = joinpath(@__DIR__, "test_files", "ml_params_main_scaled.dat")
+    rows = [parse.(Float64, split(line)) for line in eachline(main_file) if length(split(line)) == ND]
+    @test length(rows) == 28 && !haskey(Hamster.read_ml_header(main_file), "scaled_data_points")
+    conf = get_empty_config()
+    set_value!(conf, "init_params", "ML", main_file)
+    Hamster.apply_ml_settings!(conf)
+    @test Hamster.get_ml_apply_distortion(conf) && Hamster.get_ml_rcut(conf) == 5.5 && Hamster.get_ml_env_scale(conf) == 1.6
+    @test !Hamster.get_ml_scaled_data_points(conf)   # default: written unscaled (not taken from the file)
+    scales = Hamster.descriptor_scales(conf)
+    @test scales ≈ [1, 1, 1, 1 / 5.5, 1 / 2π, 1 / 2π, 1 / 2π, 1.6, 1.6]
+    @test Hamster.descriptor_scales(get_empty_config()) == ones(ND)   # no distortion tag, env_scale = 1
+
+    # Read as scaled: the data points are the rows of the file (with overlap type 0)
+    params, points = Hamster.read_ml_params(conf, filename=main_file)
+    @test params == first.(rows)
+    @test points == [SVector{ND}([0.0; row[2:end]]) for row in rows]
+    @test all(p -> 0 ≤ p[4] ≤ 1 && all(0 .≤ p[5:7] .≤ 0.5), points)   # distance / rcut, angles / 2π
+
+    data_rows(file) = [parse.(Float64, split(line))[2:end] for line in eachline(file) if length(split(line)) == ND + 1]
+    mktempdir() do dir
+        # Written unscaled (default): distances in Å, angles in radians, environment / env_scale
+        file = joinpath(dir, "unscaled")
+        write_params((params, points), conf, filename=file)
+        @test Hamster.read_ml_header(file)["scaled_data_points"] == "false"
+        written = data_rows(file * ".dat")
+        @test written ≈ [collect(p) ./ scales for p in points]
+        @test any(w -> w[5] ≈ π / 2, written) && all(w -> w[4] ≤ 5.5, written) && any(w -> w[4] > 1, written)
+        @test [w[2:3] for w in written] == [row[2:3] for row in rows]   # atomic numbers unchanged
+        # ... and read scaled again: the same model as the file of main
+        params_u, points_u = Hamster.read_ml_params(conf, filename=file)
+        @test params_u == params && points_u ≈ points
+        @test maximum(maximum(abs.(points_u[k] - points[k])) for k in eachindex(points)) < 1e-14
+
+        # Written scaled (scaled_data_points = true): the numbers of the file of main
+        set_value!(conf, "scaled_data_points", "ML", true)
+        file = joinpath(dir, "scaled")
+        write_params((params, points), conf, filename=file)
+        @test Hamster.read_ml_header(file)["scaled_data_points"] == "true"
+        @test data_rows(file * ".dat") == [[0.0; row[2:end]] for row in rows]
+        @test Hamster.read_ml_params(conf, filename=file) == (params, points)
+
+        # The file decides how it is read, not the tag (the settings of the descriptor must agree)
+        set_value!(conf, "scaled_data_points", "ML", false)
+        @test Hamster.read_ml_params(conf, filename=file)[2] == points
+        set_value!(conf, "scaled_data_points", "ML", true)
+        @test Hamster.read_ml_params(conf, filename=joinpath(dir, "unscaled"))[2] ≈ points
+
+        # Zero scaling factors (strc_scale = 0) cannot be undone: written scaled, with a warning
+        zero_scale = get_empty_config()
+        set_value!(zero_scale, "apply_distortion", "ML", true)
+        set_value!(zero_scale, "strc_scale", "ML", 0.0)
+        file = joinpath(dir, "zero_scale")
+        @test_logs (:warn, r"cannot be unscaled") write_params(([1.0], [points[5]]), zero_scale, filename=file)
+        @test Hamster.read_ml_header(file)["scaled_data_points"] == "true"
+        @test data_rows(file * ".dat") == [collect(points[5])]
     end
 end
 

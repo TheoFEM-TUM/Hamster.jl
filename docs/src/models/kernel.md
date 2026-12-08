@@ -122,3 +122,12 @@ Files of earlier versions, whose header has only some of these settings, use the
 `ML_features_GPU` branch (with `overlap_scale` but without `apply_distortion_scaling` in the header) are read with
 `apply_distortion_scaling = false`, the unscaled descriptor they were fitted with, and, if their header has no
 `key_dims`, with `key_dims = 1 2 3`.
+
+The data points are written unscaled by default: distances in Å, angles in radians and the environment entries without
+`env_scale`, i.e. the descriptor entries divided by the factors of `apply_distortion_scaling` (`Δr / rcut · strc_scale`,
+`angle / 2π · strc_scale`, `env · env_scale`); the overlap type and the atomic numbers are written as they are. With
+`scaled_data_points = true` in the `ML` block they are written scaled, as the descriptor (and as main writes them). The
+header records which (`scaled_data_points = true` or `false`), and the file is read accordingly, whatever the tag in the
+`ML` block says: unscaled data points are scaled with the settings of the file. Files without `scaled_data_points` in
+the header (main and earlier versions) are read as scaled. If a scaling factor is zero (`strc_scale = 0` or
+`env_scale = 0`), the data points cannot be unscaled and are written scaled, with a warning.
