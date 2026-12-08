@@ -66,7 +66,10 @@ end
 
     # Test 1: test Ewald energy vs reference implementation
     latvecs = [v for v in eachcol(box)]
-    sys = Ewalder.System(; latvecs=latvecs, pos=pos)
+    # Ewalder warns about ions outside the unit cell (one of the POSCAR is slightly outside) and wraps them itself; the
+    # energy is periodic, so they are wrapped into the cell here beforehand
+    pos_cell = [box * mod.(box \ r, 1) for r in pos]
+    sys = Ewalder.System(; latvecs=latvecs, pos=pos_cell)
     E = Ewalder.energy(sys; charges=q)
     @test isapprox(ewald.energy, E * Hamster.ke, rtol=1e-3)
 
