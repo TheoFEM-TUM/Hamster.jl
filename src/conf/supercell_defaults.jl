@@ -33,7 +33,7 @@ The `xdatcar` tag points to a file containing atomic positions and lattice infor
   - `lattice` — lattice vectors with shape **[3 × 3 × N_structures]** (optional for each structure)
 """
 get_xdatcar(conf::Config)::String = conf("XDATCAR", "Supercell") == "default" ? "XDATCAR" : conf("XDATCAR", "Supercell")
-@configtag xdatcar String "XDATCAR" "path to the trajectory: a VASP XDATCAR or an HDF5 file with positions (3 × atoms × structures) and optionally lattice (3 × 3 × structures)." "Supercell" getter=:custom value=(conf -> get_xdatcar(conf)) category="structure" see_also=["poscar", "Nconf"]
+@configtag xdatcar String "XDATCAR" "path to the trajectory: a VASP XDATCAR or an HDF5 file with positions (3 × atoms × structures) and optionally lattice (3 × 3 × structures); in universal mode an HDF5 file with one group per system (layout: strc_format)." "Supercell" getter=:custom value=(conf -> get_xdatcar(conf)) category="structure" see_also=["poscar", "Nconf", "strc_format", "val_xdatcar"]
 
 """
     config_inds=none
@@ -55,12 +55,12 @@ function get_config_inds(conf::Config)::Union{String, Vector{Int64}}
         end
     end
 end
-
 """
     val_config_inds=none
 
-The `val_config_inds` tag sets a file from which configuration indices are read. By default, indices are not read from file.
-It is also possible to provide a list of integers directly.
+The `val_config_inds` tag sets a file from which validation configuration indices are read. By default, indices are not read from file.
+It is also possible to provide a list of integers directly. From `.h5` files, the indices are read from `<system>/val_config_inds`.
+With `val_xdatcar`, the indices refer to the validation trajectory.
 """
 function get_val_config_inds(conf::Config)::Union{String, Vector{Int64}}
     if conf("val_config_inds", "Supercell") == "default" 
@@ -77,8 +77,8 @@ function get_val_config_inds(conf::Config)::Union{String, Vector{Int64}}
     end
 end
 
-@configtag config_inds String "none" "configurations to use: a list of indices separated by spaces, a .dat file (number of indices in the first line, then one index per line) or an HDF5 file with the dataset train_config_inds (e.g. hamster_out.h5 of an earlier fit)." "Supercell" getter=:custom value=(conf -> string(get_config_inds(conf))) default_doc="none (Nconf configurations between Nconf_min and Nconf_max)" category="structure"
-@configtag val_config_inds String "none" "validation configurations: a list of indices, a .dat file or an HDF5 file with the dataset val_config_inds (formats as for config_inds)." "Supercell" getter=:custom value=(conf -> string(get_val_config_inds(conf))) default_doc="none" category="structure"
+@configtag config_inds String "none" "configurations to use: a list of indices separated by spaces, a .dat file (number of indices in the first line, then one index per line) or an HDF5 file with the dataset train_config_inds (e.g. hamster_out.h5 of an earlier fit; universal: <system>/train_config_inds per system if present)." "Supercell" getter=:custom value=(conf -> string(get_config_inds(conf))) default_doc="none (Nconf configurations between Nconf_min and Nconf_max)" category="structure"
+@configtag val_config_inds String "none" "validation configurations: a list of indices, a .dat file or an HDF5 file with the dataset val_config_inds (formats as for config_inds; universal: <system>/val_config_inds per system if present). With val_xdatcar, the indices refer to that file." "Supercell" getter=:custom value=(conf -> string(get_val_config_inds(conf))) default_doc="none" category="structure"
 
 """
     val_xdatcar=XDATCAR (same as xdatcar)
@@ -119,3 +119,38 @@ the structures of the calculation (training set of a fit) are then supercells of
 """
 has_trajectory(conf::Config)::Bool =
     haskey(conf, "Supercell") && any(∉(("val_xdatcar", "val_poscar")), keys(conf.blocks["Supercell"]))
+
+"""
+    filter_config_inds=false
+
+The `filter_config_inds::Bool` tag determines whether a standard calculation only samples configurations that are neither in `config_inds` nor in `val_config_inds`
+(e.g., to evaluate a trained model on unseen configurations). From `.h5` files, the indices are read from `<system>/train_config_inds` and `<system>/val_config_inds`.
+"""
+get_filter_config_inds(conf::Config)::Bool = get(conf, "filter_config_inds", "Supercell", false)
+@configtag filter_config_inds Bool false "standard runs only sample configurations that are neither in config_inds nor in val_config_inds (e.g. to evaluate a fitted model on unseen configurations)." "Supercell" getter=:custom category="structure" see_also=["config_inds", "val_config_inds"]
+
+"""
+    pc_weight=0
+
+The `pc_weight` tag sets the weight of the primitive-cell systems (HDF5 groups `<system>_PC` in universal mode) relative to
+one configuration of a supercell system, times `Nconf`. `0` leaves the primitive-cell systems out. To fit only the
+primitive cells, use `pc_only` (`pc_only_val` for the validation set).
+"""
+get_pc_weight(conf::Config)::Float64 = conf("pc_weight", "Supercell") == "default" ? 0 : conf("pc_weight", "Supercell") * get_Nconf(conf)
+get_pc_weight_val(conf::Config)::Float64 = conf("pc_weight_val", "Supercell") == "default" ? 0 : conf("pc_weight_val", "Supercell") * get_Nconf(conf)
+@configtag pc_weight Float64 0. "weight of the primitive-cell systems (groups <system>_PC of the universal structure file) relative to one supercell configuration, multiplied by Nconf; 0: no primitive cells (see pc_only to fit only them)." "Supercell" getter=:custom value=(conf -> conf("pc_weight", "Supercell") == "default" ? 0. : conf("pc_weight", "Supercell")) category="structure" see_also=["pc_weight_val", "Nconf"]
+@configtag pc_weight_val Float64 0. "pc_weight of the validation set." "Supercell" getter=:custom value=(conf -> conf("pc_weight_val", "Supercell") == "default" ? 0. : conf("pc_weight_val", "Supercell")) category="structure" see_also=["pc_weight"]
+@configtag pc_only Bool false "fit only the primitive-cell systems (groups <system>_PC of the universal structure file, one configuration each, all with weight 1): the configurations of the supercell systems are left out of the training set." "Supercell" category="structure" see_also=["pc_weight", "pc_only_val"]
+@configtag pc_only_val Bool false "validate only with the primitive-cell systems (groups <system>_PC, weight 1): the configurations of the supercell systems are left out of the validation set." "Supercell" category="structure" see_also=["pc_weight_val", "pc_only"]
+@configtag balance_ranks Bool false "distribution of the structures over the MPI ranks: false gives every rank the same number of structures (contiguous chunks of the structure list); true balances the estimated size of the structures (number of Hamiltonian matrix elements of the reference structure of each system, universal mode), the largest first onto the least loaded rank, which evens out memory and time per step when the systems differ in size." "Supercell" category="structure" see_also=["nbatch"]
+
+#     strc_format=auto
+#
+# The `strc_format` tag sets the layout of the system groups of an HDF5 structure file in universal mode:
+# - `positions`: `positions` (3 × atoms × configurations, fractional) and `lattice` (3 × 3 or 3 × 3 × configurations);
+#   the first configuration is the reference structure (the format of Hamster ≤ 0.7).
+# - `configs`: `configs` (3 × atoms × configurations, fractional), the reference structure `rs_atom` (3 × atoms, fractional)
+#   and one `lattice` (3 × 3).
+# - `auto` (default): `configs` if the group has `configs` and `rs_atom`, else `positions`.
+# Both layouts also need `atom_types`.
+@configtag strc_format String "auto" "layout of the system groups of an HDF5 structure file in universal mode: positions (positions and lattice per configuration, the first configuration is the reference), configs (configs, a reference structure rs_atom and one lattice) or auto (configs if the group has configs and rs_atom, else positions)." "Supercell" category="structure" values=["auto", "positions", "configs"] see_also=["xdatcar"]

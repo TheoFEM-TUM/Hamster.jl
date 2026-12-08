@@ -1,20 +1,49 @@
 """
-    get_systems(conf; xdatcar=get_xdatcar(conf), mode=get_train_mode(conf)) -> Vector{String}
+    is_universal_strc_file(file) -> Bool
+
+Whether `file` is an HDF5 structure file with one group per system (universal mode), as opposed to an XDATCAR or an
+HDF5 file with the datasets of a single trajectory (md mode).
+"""
+function is_universal_strc_file(file)
+    (isfile(file) && occursin(".h5", file)) || return false
+    return h5open(f -> !isempty(keys(f)) && all(key -> f[key] isa HDF5.Group, keys(f)), file, "r")
+end
+
+"""
+    is_pc_system(system) -> Bool
+
+Whether `system` is a primitive-cell system: an HDF5 group `<system>_PC` of the universal structure file (see
+`pc_weight`).
+"""
+is_pc_system(system) = endswith(system, "_PC")
+
+"""
+    get_systems(conf; xdatcar=get_xdatcar(conf), mode=get_train_mode(conf), pc_weight=get_pc_weight(conf), pc_only=get_pc_only(conf)) -> Vector{String}
 
 Return the list of system names available for a given configuration `conf`.
 
 # Arguments
 - `conf`: A configuration object.
 - `xdatcar`, `mode`: the structure file and its mode (the validation trajectory `val_xdatcar` with `val_mode`).
+- `pc_weight`, `pc_only`: the primitive-cell systems (`<system>_PC`) are only listed with `pc_weight ≠ 0` or `pc_only`.
 
 # Returns
 - `Vector{String}`: A list of system names (HDF5 group names or a single system).
 """
-function get_systems(conf; xdatcar=get_xdatcar(conf), mode=get_train_mode(conf))
+function get_systems(conf; xdatcar=get_xdatcar(conf), mode=get_train_mode(conf), pc_weight=get_pc_weight(conf), pc_only=get_pc_only(conf))
     strc_file = xdatcar
-    if isfile(strc_file) && lowercase(mode) == "universal"
+    filter_systems = get_systems_conf(conf)
+    mode = lowercase(mode)
+    # Systems only from files with one group per system (other layouts in universal mode: trajectory_layout_error)
+    if mode != "pc" && is_universal_strc_file(strc_file)
         h5open(strc_file, "r") do file
             systems = keys(file)
+            if pc_weight == 0 && !pc_only
+                systems = [sys for sys in systems if !is_pc_system(sys)]
+            end
+            if length(filter_systems) > 0
+                systems = [sys for sys in systems if sys in filter_systems]
+            end
             return systems
         end
     else
@@ -203,15 +232,48 @@ function read_structure_file(system, conf=get_empty_config(); mode="md", sc_posc
     elseif mode == "universal"
         h5open(xdatcar, "r") do file
             system_group = file[system]
-            configs = read(system_group["positions"])
-            lattice = read(system_group["lattice"])
             atom_types = read(system_group["atom_types"])
-            for n in axes(configs, 3)
-                configs[:, :, n] .= frac_to_cart(configs[:, :, n], lattice[:, :, n])
+            if universal_strc_format(system_group, conf) == "configs"
+                # Reference structure rs_atom and one lattice for all configurations
+                configs = read(system_group["configs"])
+                lattice = read(system_group["lattice"])
+                lattice = ndims(lattice) == 3 ? lattice[:, :, 1] : lattice
+                rs_atom = frac_to_cart(read(system_group["rs_atom"]), lattice)
+                for n in axes(configs, 3)
+                    configs[:, :, n] .= frac_to_cart(configs[:, :, n], lattice)
+                end
+                return rs_atom, atom_types, lattice, configs
+            else
+                # positions with one lattice per configuration (or one for all); the first configuration is the reference
+                configs = read(system_group["positions"])
+                lattice = read(system_group["lattice"])
+                for n in axes(configs, 3)
+                    lattice_n = ndims(lattice) == 3 ? lattice[:, :, n] : lattice
+                    configs[:, :, n] .= frac_to_cart(configs[:, :, n], lattice_n)
+                end
+                return configs[:, :, 1], atom_types, lattice, configs
             end
-            return configs[:, :, 1], atom_types, lattice, configs
         end
     end
+end
+
+"""
+    universal_strc_format(group, conf=get_empty_config(); strc_format=get_strc_format(conf)) -> String
+
+Layout of the system group `group` of an HDF5 structure file in universal mode (see the `strc_format` tag): `"configs"`
+(datasets `configs`, `rs_atom` and one `lattice`) or `"positions"` (datasets `positions` and `lattice` per
+configuration, the first configuration is the reference structure). With `strc_format = auto`, `"configs"` if the group
+has `configs` and `rs_atom`, else `"positions"`.
+"""
+function universal_strc_format(group, conf=get_empty_config(); strc_format=get_strc_format(conf))
+    format = lowercase(strc_format)
+    has_configs = haskey(group, "configs") && haskey(group, "rs_atom")
+    format == "auto" && return has_configs ? "configs" : "positions"
+    format == "configs" && !has_configs &&
+        error("strc_format = configs, but the group $(HDF5.name(group)) of the structure file has no datasets configs and rs_atom.")
+    format == "positions" && !haskey(group, "positions") &&
+        error("strc_format = positions, but the group $(HDF5.name(group)) of the structure file has no dataset positions.")
+    return format
 end
 
 """
@@ -259,7 +321,9 @@ function get_config_inds_for_systems(
         Nconf_max = get_Nconf_max(conf)
 
         if file !== nothing
-            Nconf_total = size(read(file[system]["positions"]), 3)
+            # All ranks execute this collectively
+            which_key = universal_strc_format(file[system], conf) == "configs" ? "configs" : "positions"
+            Nconf_total = size(file[system][which_key], 3)
 
             if Nconf_total < Nconf
                 Nconf = Nconf_total
@@ -269,9 +333,12 @@ function get_config_inds_for_systems(
             end
         end
 
-        system_train_inds, system_val_inds =
+        system_train_inds, system_val_inds = if !optimize && get_filter_config_inds(conf) && !is_pc_system(system)
+            get_filtered_config_index_sample(system, conf; Nconf=Nconf, Nconf_max=Nconf_max, rank=rank), Int64[]
+        else
             get_config_index_sample(conf; Nconf=Nconf, Nconf_max=Nconf_max, system=system,
                                     validate=get_validate(conf) && !separate)
+        end
 
         MPI.Bcast!(system_train_inds, comm, root=0)
         MPI.Bcast!(system_val_inds,   comm, root=0)
@@ -281,6 +348,7 @@ function get_config_inds_for_systems(
         message = MPI.bcast(message, comm, root=0)
         isempty(message) || error(message)
 
+        # Only rank 0 writes output (serial HDF5)
         if rank == 0 && write_output
             h5open("hamster_out.h5", "cw") do outfile
                 g = system == "" ?
@@ -312,6 +380,7 @@ function get_config_inds_for_systems(
         separate || (val_config_inds[system] = system_val_inds)
     end
 
+    # Close input file collectively
     if file !== nothing
         close(file)
     end
@@ -319,6 +388,33 @@ function get_config_inds_for_systems(
     separate && merge!(val_config_inds, separate_val_config_inds(conf, comm, rank=rank, write_output=write_output))
 
     return train_config_inds, val_config_inds
+end
+
+
+"""
+    get_filtered_config_index_sample(system, conf=get_empty_config(); Nconf=get_Nconf(conf), Nconf_min=get_Nconf_min(conf), Nconf_max=get_Nconf_max(conf), rank=0)
+
+Randomly selects configuration indices from `Nconf_min:Nconf_max` that are neither training (`config_inds`) nor validation (`val_config_inds`) indices.
+Used for standard calculations with `filter_config_inds = true`. If fewer than `Nconf` indices remain, all remaining indices are returned.
+
+# Returns
+- `Vector{Int64}`: The sampled configuration indices.
+"""
+function get_filtered_config_index_sample(system, conf=get_empty_config();
+                                Nconf=get_Nconf(conf),
+                                Nconf_min=get_Nconf_min(conf),
+                                Nconf_max=get_Nconf_max(conf),
+                                inds_conf=get_config_inds(conf),
+                                val_inds_conf=get_val_config_inds(conf),
+                                rank=0)::Vector{Int64}
+    excluded_inds = union(read_config_inds(inds_conf, "config_inds", "train_config_inds", system=system, missing_ok=true),
+                          read_config_inds(val_inds_conf, "val_config_inds", "val_config_inds", system=system, missing_ok=true))
+    remaining_indices = setdiff(Nconf_min:Nconf_max, excluded_inds)
+    Nsample = min(Nconf, length(remaining_indices))
+    if Nsample < Nconf && rank == 0
+        @warn "System $system: only $Nsample configurations remain after filtering out training and validation indices (Nconf = $Nconf)."
+    end
+    return sample(remaining_indices, Nsample, replace=false, ordered=true)
 end
 
 """
@@ -351,12 +447,16 @@ function get_config_index_sample(conf=get_empty_config();
                                 val_mode = get_val_mode(conf), 
                                 inds_conf=get_config_inds(conf), 
                                 val_inds_conf=get_val_config_inds(conf),
+                                pc_weight = get_pc_weight(conf),
+                                pc_weight_val = get_pc_weight_val(conf),
+                                pc_only = get_pc_only(conf),
+                                pc_only_val = get_pc_only_val(conf),
                                 system="") :: Tuple{Vector{Int64}, Vector{Int64}}
 
     # Training config inds
     train_config_inds = read_config_inds(inds_conf, "config_inds", "train_config_inds", system=system)
 
-    if (lowercase(train_mode) ∈ ["md", "universal"] || lowercase(train_mode) == lowercase(val_mode)) && length(train_config_inds) < Nconf
+    if (lowercase(train_mode) ∈ ["md", "universal"] || lowercase(train_mode) == lowercase(val_mode)) && length(train_config_inds) < Nconf && !is_pc_system(system)
         candidates = isempty(train_config_inds) ? (Nconf_min:Nconf_max) : setdiff(Nconf_min:Nconf_max, train_config_inds)
         Nsample = Nconf - length(train_config_inds)
         Nsample ≤ length(candidates) || error("Nconf = $Nconf configurations are requested, but there are only " *
@@ -367,10 +467,10 @@ function get_config_index_sample(conf=get_empty_config();
         push!(train_config_inds, 1)
     end
 
-    # Validation config inds
-    val_config_inds = read_config_inds(val_inds_conf, "val_config_inds", "val_config_inds", system=system)
+    # Validation config inds (an index file of a previous run may have none for a system, e.g. a _PC system with pc_weight_val = 0)
+    val_config_inds = read_config_inds(val_inds_conf, "val_config_inds", "val_config_inds", system=system, missing_ok=system != "")
 
-    if length(val_config_inds) < Nconf && (lowercase(val_mode) ∈ ["md", "universal"])
+    if length(val_config_inds) < Nconf && (lowercase(val_mode) ∈ ["md", "universal"]) && !is_pc_system(system)
         Nval = train_mode == val_mode ? round(Int64, Nconf * val_ratio) : Nconf
         Nval = max(Nval - length(val_config_inds), 0)
         remaining_indices = lowercase(train_mode) == "pc" ? (Nconf_min:Nconf_max) : setdiff(Nconf_min:Nconf_max, train_config_inds)
@@ -390,19 +490,34 @@ function get_config_index_sample(conf=get_empty_config();
         val_config_inds = Int64[]
     end
 
+    # Primitive-cell systems: one configuration, with pc_weight ≠ 0 or pc_only (pc_weight_val, pc_only_val)
+    if is_pc_system(system)
+        train_config_inds = pc_weight != 0 || pc_only ? [1] : Int64[]
+        val_config_inds = validate && (pc_weight_val != 0 || pc_only_val) ? [1] : Int64[]
+    else
+        # pc_only: only the primitive cells are fitted (validated), the supercell configurations are left out
+        pc_only && (train_config_inds = Int64[])
+        validate && pc_only_val && (val_config_inds = Int64[])
+    end
+
     return train_config_inds, val_config_inds
 end
 
+# The system as the first argument (as in earlier versions of Hamster)
+get_config_index_sample(system::AbstractString, conf=get_empty_config(); kwargs...) =
+    get_config_index_sample(conf; system=system, kwargs...)
+
 """
-    read_config_inds(value, tag, dataset; system="") -> Vector{Int64}
+    read_config_inds(value, tag, dataset; system="", missing_ok=false) -> Vector{Int64}
 
 The configuration indices given by the value of the tag `tag` (`config_inds` or `val_config_inds`): a list of indices,
 `none` (no indices), a `.dat` file (number of indices in the first line, then one index per line) or an HDF5 file with
 the dataset `dataset` (e.g. the `hamster_out.h5` of an earlier fit). For a `system` of universal mode, the dataset in
 the group of the system (`<system>/<dataset>`, as in the `hamster_out.h5` of a universal fit) is read if the file has
-one, else the dataset at the top of the file (the same indices for all systems).
+one, else the dataset at the top of the file (the same indices for all systems). With `missing_ok`, an HDF5 file without
+the dataset gives no indices (e.g., a system of a previous fit without validation structures).
 """
-function read_config_inds(value, tag, dataset; system="")
+function read_config_inds(value, tag, dataset; system="", missing_ok=false)
     value isa Vector{Int64} && return copy(value)
     value == "none" && return Int64[]
     usage = "use a list of indices separated by spaces (e.g. $tag = 1 5 9), a .dat file (number of indices in the " *
@@ -414,6 +529,7 @@ function read_config_inds(value, tag, dataset; system="")
             system != "" && haskey(f, system) && f[system] isa HDF5.Group && haskey(f[system], dataset) ?
                 "$system/$dataset" : haskey(f, dataset) ? dataset : ""
         end
+        isempty(path) && missing_ok && return Int64[]
         isempty(path) && error("$tag = $value: the file has no dataset $dataset" *
                                (system == "" ? "." : " (and no dataset $system/$dataset)."))
         return vec(h5read(value, path))
@@ -431,8 +547,10 @@ end
     separate_val_config_inds(conf, comm; rank=0, write_output=false) -> Dict{String, Vector{Int64}}
 
 Validation configurations of every system of the validation trajectory `val_xdatcar` (one system unless
-`val_mode = universal`): `val_config_inds` if given (for a universal HDF5 index file, those in the group of the
-system), else all configurations of the trajectory. They are independent of the training configurations. Read and
+`val_mode = universal`; primitive-cell systems `<system>_PC` only with `pc_weight_val > 0`, and with `pc_only_val` only
+them, without the supercell systems): `val_config_inds` if given
+(for a universal HDF5 index file, those in the group of the system), else all configurations of the trajectory (also
+for a system without indices in the index file). They are independent of the training configurations. Read and
 checked on rank 0 (written to `hamster_out.h5` with `write_output`) and broadcast to all ranks.
 """
 function separate_val_config_inds(conf, comm; rank=0, write_output=false)
@@ -443,9 +561,13 @@ function separate_val_config_inds(conf, comm; rank=0, write_output=false)
     if rank == 0
         message = try
             isfile(xdatcar) || error("val_xdatcar = $xdatcar: file not found.")
-            for system in get_systems(conf, xdatcar=xdatcar, mode=mode)
+            pc_only = get_pc_only_val(conf)
+            for system in get_systems(conf, xdatcar=xdatcar, mode=mode, pc_weight=get_pc_weight_val(conf), pc_only=pc_only)
+                # pc_only_val: the supercell systems are left out of the validation set (as in get_config_index_sample)
+                pc_only && system != "" && !is_pc_system(system) && continue
                 Nframes = number_of_trajectory_frames(xdatcar, system)
-                inds = read_config_inds(get_val_config_inds(conf), "val_config_inds", "val_config_inds", system=system)
+                inds = read_config_inds(get_val_config_inds(conf), "val_config_inds", "val_config_inds", system=system,
+                                        missing_ok=system != "")
                 val_inds[system] = isempty(inds) ? collect(1:Nframes) : inds
                 m = config_inds_error(Int64[], val_inds[system], conf, optimize=true, system=system, val_Nframes=Nframes)
                 isempty(m) || error(m)
@@ -570,7 +692,8 @@ error message, or an empty string (also if the file does not exist; that is repo
 """
 function trajectory_layout_error(file, tag, mode, mode_tag)
     (mode ∈ ("md", "universal") && isfile(file)) || return ""
-    universal_layout = "one group per system with the datasets positions, lattice and atom_types"
+    universal_layout = "one group per system with the datasets positions, lattice and atom_types (or configs, rs_atom, " *
+                       "lattice and atom_types, see strc_format)"
     if !occursin(".h5", file)
         mode == "md" && return ""
         return "$tag = $file: $mode_tag = universal needs an HDF5 file with $universal_layout."
@@ -590,7 +713,8 @@ function trajectory_layout_error(file, tag, mode, mode_tag)
         return "$tag = $file has no groups: $mode_tag = universal needs $universal_layout."
     end
     missing_sets = h5open(file, "r") do f
-        ["$group/$name" for group in groups for name in ("positions", "lattice", "atom_types") if !haskey(f[group], name)]
+        names(group) = haskey(f[group], "configs") ? ("configs", "rs_atom", "lattice", "atom_types") : ("positions", "lattice", "atom_types")
+        ["$group/$name" for group in groups for name in names(group) if !haskey(f[group], name)]
     end
     isempty(missing_sets) && return ""
     return "$tag = $file: $mode_tag = universal needs $universal_layout; missing: $(join(missing_sets, ", "))."
@@ -693,20 +817,77 @@ function split_indices_into_chunks(indices::AbstractVector{T}, nchunks; rank=0) 
     end
  end
 
-function split_indices_into_chunks(indices::Dict{String, Vector{T}}, nchunks; rank=0) where {T}
-    all_pairs = [(sys, i) for (sys, idxs) in indices for i in idxs]
+"""
+    split_indices_into_chunks(indices::AbstractDict, nchunks, costs=nothing; rank=0) -> OrderedDict
 
-    chunk_indices = collect(chunks(all_pairs, n=nchunks))
+Distributes the configurations `indices` (system => config indices) over `nchunks` ranks and returns those of `rank`.
+The result is the same on every rank.
 
-    if length(chunk_indices) ≥ rank + 1
-        local_inds = OrderedDict{String, Vector{T}}()
+- `costs = nothing` (default, `balance_ranks = false`): the (system, configuration) pairs, in the iteration order of
+  `indices`, are split into `nchunks` contiguous chunks of equal size (the sizes differ by at most one).
+- `costs` (system => cost, `balance_ranks = true`): the configurations are assigned greedily, largest first
+  (longest-processing-time scheduling): sorted by the cost of their system (descending), each goes to the rank with
+  the lowest total cost so far (ties: fewer configurations, then lower rank). This balances the memory and the time per
+  step across ranks when the systems differ in size. Systems missing in `costs` cost 1.
+"""
+function split_indices_into_chunks(indices::AbstractDict{String, <:AbstractVector{T}}, nchunks, costs=nothing; rank=0) where {T}
+    local_inds = OrderedDict{String, Vector{T}}()
+    if isnothing(costs)
+        chunk_indices = collect(chunks([(sys, i) for (sys, idxs) in indices for i in idxs], n=nchunks))
+        length(chunk_indices) ≥ rank + 1 || return local_inds
         for (sys, i) in chunk_indices[rank+1]
             push!(get!(local_inds, sys, T[]), i)
         end
         return local_inds
-    else
-        return Dict{String, Vector{T}}()
     end
+    cost(sys) = Float64(get(costs, sys, 1.0))
+    all_pairs = sort!([(sys, i) for (sys, idxs) in indices for i in idxs], by = ((sys, i),) -> (-cost(sys), sys, i))
+    loads = zeros(Float64, nchunks)
+    counts = zeros(Int64, nchunks)
+    for (sys, i) in all_pairs
+        r = argmin(k -> (loads[k], counts[k], k), 1:nchunks)
+        loads[r] += cost(sys)
+        counts[r] += 1
+        r - 1 == rank && push!(get!(local_inds, sys, T[]), i)
+    end
+    return local_inds
+end
+
+"""
+    estimate_structure_cost(rs_ion, atom_types, lattice, conf=get_empty_config(); rcut=get_rcut(conf)) -> Float64
+
+Estimated number of real-space Hamiltonian matrix elements of a structure (Cartesian positions `rs_ion`): the sum of
+`norb(i) * norb(j)` over all atom pairs `(i, j, R)` within `rcut`. The memory of the similarity matrices and the time
+per step grow with this number, so it is used to balance the structures across ranks.
+"""
+function estimate_structure_cost(rs_ion, atom_types, lattice, conf=get_empty_config(); rcut=get_rcut(conf))
+    norb = Dict(t => length(get_orbitals(conf, number_to_element(t))) for t in unique(atom_types))
+    Ts = frac_to_cart(get_translation_vectors(rs_ion, lattice, rcut=rcut), lattice)
+    cost = 0
+    for (i, j, R) in iterate_nn_grid_points(PointGrid(rs_ion, Ts, grid_size=rcut))
+        if normdiff(rs_ion[:, i], rs_ion[:, j], Ts[:, R]) ≤ rcut
+            cost += norb[atom_types[i]] * norb[atom_types[j]]
+        end
+    end
+    return Float64(cost)
+end
+
+"""
+    get_system_costs(systems, conf=get_empty_config(); mode=get_train_mode(conf), xdatcar=get_xdatcar(conf)) -> Dict{String, Float64}
+
+The `estimate_structure_cost` of the reference structure of every system, used by `split_indices_into_chunks` with
+`balance_ranks = true`.
+Only computed in `universal` mode (several systems in one file); otherwise empty (all configurations cost the same).
+"""
+function get_system_costs(systems, conf=get_empty_config(); mode=get_train_mode(conf), xdatcar=get_xdatcar(conf))
+    costs = Dict{String, Float64}()
+    lowercase(mode) == "universal" || return costs
+    for system in systems
+        rs_0, atom_types, lattice, _ = read_structure_file(system, conf, mode="universal", xdatcar=xdatcar)
+        lattice_0 = ndims(lattice) == 3 ? lattice[:, :, 1] : lattice     # strc_format = positions: one lattice per configuration
+        costs[system] = max(estimate_structure_cost(rs_0, atom_types, lattice_0, conf), 1.0)
+    end
+    return costs
 end
 
 """
@@ -737,6 +918,56 @@ function get_number_of_bands_per_structure(bases, indices; soc=false)
         Nε_all[system] = Nε_system[1]
     end
     return Nε_all
+end
+
+"""
+    read_system_band_index(path, system, key) -> Int64
+
+The band index `key` (`N_VBM` or `N_core_min`) of `system` in the HDF5 eigenvalue file `path` (dataset `<system>/<key>`,
+or `<key>` without system); 0 if the file is not an HDF5 file or has no such dataset (e.g. data from an EIGENVAL file).
+"""
+function read_system_band_index(path, system, key)
+    (occursin(".h5", path) && isfile(path)) || return 0
+    dataset = system == "" ? key : "$system/$key"
+    return h5open(path, "r") do file
+        haskey(file, dataset) ? Int64(read(file[dataset])) : 0
+    end
+end
+
+"""
+    get_VBM_per_structure(indices; path="eigenval.h5") -> Dict{String, Int64}
+
+The index of the valence band maximum among the fitted bands of every system of `indices` (system => configuration
+indices), from the dataset `<system>/N_VBM` of the eigenvalue file `path` (already counted with spin for SOC). 0 if the
+data has no `N_VBM` (the band edges are then unknown, see `Losses`).
+"""
+function get_VBM_per_structure(indices; path = "eigenval.h5")
+    return Dict{String, Int64}(system => read_system_band_index(path, system, "N_VBM") for system in keys(indices))
+end
+
+"""
+    get_core_band_min_per_structure(indices; path="eigenval.h5") -> Dict{String, Int64}
+
+The number of core bands among the fitted bands of every system (dataset `<system>/N_core_min` of the eigenvalue file
+`path`, already counted with spin for SOC; 0 if there is none).
+"""
+function get_core_band_min_per_structure(indices; path = "eigenval.h5")
+    return Dict{String, Int64}(system => read_system_band_index(path, system, "N_core_min") for system in keys(indices))
+end
+
+"""
+    get_weight_per_structure(indices; pc_weight=1) -> Dict{String, Float64}
+
+The weight of the structures of every system of `indices` (system => configuration indices) in the loss: `pc_weight`
+for the primitive-cell systems (`<system>_PC`, see `is_pc_system`), 1 for all others.
+"""
+function get_weight_per_structure(indices; pc_weight = 1)
+    N_weight_all = Dict{String, Float64}()
+    for (system, index_list) in indices
+        N_weight = is_pc_system(system) ? pc_weight : 1
+        N_weight_all[system] = N_weight
+    end
+    return N_weight_all
 end
 
 """

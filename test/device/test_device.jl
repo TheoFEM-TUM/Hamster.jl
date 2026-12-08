@@ -139,8 +139,8 @@ end
     data_shifted = Hamster.EigData(ks_device_test, data.Es .+ 2.0)
 
     # offset_mode = system: the stored per-system offset is subtracted on the device as on the CPU
-    loss = Loss(ones(size(Es, 1)), ones(size(Es, 2)), 1; offset_flag=true, offset_mode="system")
-    loss.offsets[ham_cpu.systems[1]] = 0.7
+    # Per-structure loss: (wE, wk, n, offset, offset_flag, pc_weight, system, N_VBM, min_delta, gap_weight)
+    loss = Loss(ones(size(Es, 1)), ones(size(Es, 2)), 1, 0.7, true, 1.0, "system", 0, 0.0, 1.0; ls_weight=false)
     L_cpu, cache_cpu = Hamster.forward(ham_cpu, 1, loss, data)
     L_dev, cache_dev = Hamster.forward(ham_dev, 1, loss, data)
     @test L_cpu ≈ L_dev
@@ -153,7 +153,7 @@ end
     end
 
     # offset_mode = individual: a constant shift of the reference eigenvalues costs nothing on the device either
-    loss_ind = Loss(ones(size(Es, 1)), ones(size(Es, 2)), 1; offset_flag=true, offset_mode="individual")
+    loss_ind = Loss(ones(size(Es, 1)), ones(size(Es, 2)), 1, 0.0, true, 1.0, "individual", 0, 0.0, 1.0; ls_weight=false)
     @test Hamster.forward(ham_dev, 1, loss_ind, data_shifted)[1] ≈ Hamster.forward(ham_dev, 1, loss_ind, data)[1]
     @test Hamster.forward(ham_cpu, 1, loss_ind, data_shifted)[1] ≈ Hamster.forward(ham_cpu, 1, loss_ind, data)[1]
 end
@@ -296,6 +296,38 @@ end
     end
 end
 
+@testset "Device path with fixed TB parameters of a structure (target_directory)" begin
+    mktempdir() do dir
+        conf = get_config(filename=joinpath(device_path, "hconf"))
+        set_value!(conf, "poscar", joinpath(device_path, "POSCAR_gaas"))
+        set_value!(conf, "rllm_file", joinpath(device_path, "rllm.dat"))
+        set_value!(conf, "verbosity", 0)
+        strc = Structure(conf); basis = Basis(strc, conf)
+        labels = basis.parameters
+        Hamster.write_params(labels, collect(1.0:length(labels)) ./ length(labels), get_empty_config(), filename=joinpath(dir, "params"))
+        # Structure 2 with the parameters of dir: constant contributions to the device Hamiltonian
+        hams = [EffectiveHamiltonian([strc, strc], [basis, basis], comm, conf, rank=rank, nranks=nranks, subdirs=["missing", dir], device=device)
+                for device in (nothing, ArrayDevice(Array))]
+        ham_cpu, ham_dev = hams
+        @test any(block -> block isa Hamster.DeviceConstantBlock, ham_dev.device_ctx.maps[2].blocks)
+        for index in 1:2
+            @test maxdiff(Matrix.(get_hr(ham_cpu, index)), get_dense_device_hr(ham_dev, index)) < 1e-10
+        end
+        # Gradients: none from the fixed structure; the gradients of a batch are summed per model
+        loss = Loss(2)
+        grads = map(1:2) do index
+            Es, _ = diagonalize(get_hamiltonian(ham_cpu, index, ks_device_test))
+            data = Hamster.EigData(ks_device_test, Es .+ 0.1)
+            _, cache = Hamster.forward(ham_dev, index, loss, data)
+            g = Hamster.device_backward(ham_dev, index, loss, data, cache)
+            @test g.grads[1] ≈ Hamster.backward(ham_dev, index, loss, data, cache, conf).grads[1]
+            g
+        end
+        @test iszero(grads[2].grads[1]) && !iszero(grads[1].grads[1])
+        @test Hamster.model_gradient_input(grads, 1).grad ≈ grads[1].grads[1]
+    end
+end
+
 @testset "Device selection" begin
     conf = get_empty_config()
     @test Hamster.init_device(conf) isa CPUDevice
@@ -313,6 +345,29 @@ end
     @test 0 ≤ Hamster.get_node_local_rank(comm) < MPI.Comm_size(comm)
     H = [rand(ComplexF64, 2, 2)]
     @test Hamster.host_hamiltonians(H) === H
+end
+
+@testset "Number of GPUs of the ranks" begin
+    conf = get_empty_config()
+    @test Hamster.get_num_gpus(conf, comm, "node") == 0                  # device = cpu
+    # Without the CUDA extension, gpu_count is defined here: the distinct (node, GPU) pairs of the ranks
+    if isempty(methods(Hamster.gpu_count))
+        # One stub that returns the number of GPUs stored in `ngpus_stub` (a method defined once: redefining it would
+        # warn with --warn-overwrite=yes, as in CI)
+        ngpus_stub = Ref(2)
+        try
+            @eval Hamster.gpu_count() = $ngpus_stub[]
+            # (methods defined in this testset: called in the latest world)
+            num_gpus() = Base.invokelatest(Hamster.get_num_gpus, conf, comm, "node"; device="gpu")
+            ngpus = num_gpus()
+            rank == 0 && @test ngpus == min(nranks, 2)
+            ngpus_stub[] = 0
+            @test num_gpus() == 0
+        finally
+            isempty(methods(Hamster.gpu_count)) || Base.delete_method(first(methods(Hamster.gpu_count)))
+        end
+        @test isempty(methods(Hamster.gpu_count))
+    end
 end
 
 @testset "Device SOC parameter gradient and Hr output" begin
