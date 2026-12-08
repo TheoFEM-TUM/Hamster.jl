@@ -53,6 +53,14 @@ onsite parameters.
 - `update_polarizability::Bool`:
     Flag indicating whether the polarizabilities are updated during optimization/training.
 
+- `means::Matrix{Float64}`:
+    Species means (species × columns, ordered as `species`) of the charge potentials (column 1, with
+    `induced_dipoles = self_consistent` including the dipoles) and of the dipole potentials of each polarizable species
+    (columns 2, 3, ..., ordered as `pol_labels`) that were subtracted from the potentials with `centering = global` or
+    `reference`. Written to the parameter file (`ewald_mean_<element>`, `ewald_mean_<element>_<polarizable element>`)
+    and the model file, from which later runs with `centering = reference` read them (`reference_means`). Empty with
+    `centering = structure`.
+
 - `induced_dipoles::String`:
     `"first_order"` (default) or `"self_consistent"`: whether the induced dipoles polarize each other
     (`self_consistent_dipoles`). With `"self_consistent"`, the total dipole potential is already included in
@@ -81,8 +89,10 @@ Builds the container by:
 3. Computing the induced-dipole potentials of the polarizable species
 4. Initializing the couplings per species and orbital angular momentum, and the polarizabilities
 5. Computing global per-species mean potentials (MPI-reduced)
-6. Subtracting these means from all site potentials (`centering = global`), or the species means of each structure
-   (`centering = structure`)
+6. Subtracting these means from all site potentials (`centering = global`), the species means of each structure
+   (`centering = structure`) or fixed reference means (`centering = reference`): in a fit the means over the training
+   structures, otherwise the means of the fit (`reference_means`), such that the onsites of a structure do not depend
+   on the other structures of the run
 
 # Notes
 - Potentials are only defined up to a constant; per-species centering ensures
@@ -103,6 +113,7 @@ mutable struct EwaldOnsites{P, T, N}
     Rs_info :: Matrix{Int64}
     update :: Bool
     update_polarizability :: Bool
+    means :: Matrix{Float64}
     induced_dipoles :: String
 end
 
@@ -125,6 +136,8 @@ function EwaldOnsites(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, co
         dipole_tol      = get_ewald_dipole_tol(conf),
         dipole_maxiter  = get_ewald_dipole_maxiter(conf),
         coupling        = get_ewald_coupling(conf),
+        training        = false,
+        reference       = nothing,
         label           = "",
         write_summary   = true)
 
@@ -135,7 +148,7 @@ function EwaldOnsites(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, co
     comp_species = sort(unique(element_to_number.(compensation_species)))
     check_ewald_options(conf; method=method, slab_axis=slab_axis, cluster=cluster, coupling=coupling, polarizable=!isempty(pol_labels),
                         epsilon_inf=epsilon_inf, induced_dipoles=induced_dipoles, update_polarizability=update_polarizability,
-                        charge_compensation=charge_compensation, compensation_species=comp_species)
+                        charge_compensation=charge_compensation, compensation_species=comp_species, centering=centering)
     # the polarizabilities are needed before the potentials: with self-consistent dipoles they enter the potentials themselves
     p = init_ewald_polarizabilities(pol_labels, conf)
     site_counts = Dict{Tuple{String, Float64}, Int64}()
@@ -154,10 +167,16 @@ function EwaldOnsites(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, co
     coupling_labels, coupling_per_strc = ewald_coupling_labels(sites, coupling, comm, rank=rank)
     species = gather_unique(reduce(vcat, types_per_strc, init=UInt8[]), comm, rank=rank)
     params = vcat(init_ewald_couplings(coupling_labels, conf, species=species), p)
-    species_mean, structure_means = center_potentials!(potentials, dipole_potentials, types_per_strc, species, p, centering, comm)
+    # centering = reference: the means of the fit, except in the fit itself (unless given by mean_params or reference)
+    fixed = centering == "reference" ?
+        reference_means(conf, species, pol_labels, p, training=training, reference=reference, induced_dipoles=induced_dipoles,
+                        rank=rank) : nothing
+    species_mean, structure_means, means = center_potentials!(potentials, dipole_potentials, types_per_strc, species, p, centering,
+                                                              comm, fixed_means=isnothing(fixed) ? nothing : fixed.means,
+                                                              systems=[strc.system for strc in strcs])
 
     model = EwaldOnsites(params, coupling_labels, species, pol_labels, potentials, dipole_potentials, types_per_strc, norb_per_strc,
-                         coupling_per_strc, Rs_info, update, update_polarizability, induced_dipoles)
+                         coupling_per_strc, Rs_info, update, update_polarizability, means, induced_dipoles)
     has_sites = any(!isempty(get_site_qeff(conf, type)) for type in keys(conf.blocks))
     write_summary && write_model_summary(model, comm, conf, rank=rank, label=label, species=species, species_mean=species_mean,
                                          structure_means=structure_means, method=method, rcut=rcut, alpha=α, alpha_auto=alpha == 0,
@@ -165,6 +184,7 @@ function EwaldOnsites(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, co
                                          grid_rebuilt=grid_rebuilt && method == "ewald", slab_axis=slab_axis, slab_scale=slab_scale,
                                          cluster=cluster, charge_compensation=charge_compensation,
                                          compensation_species=comp_species, centering=centering,
+                                         reference_source=isnothing(fixed) ? "" : fixed.source,
                                          induced_dipoles=induced_dipoles,
                                          site_counts=has_sites ? site_counts : nothing)
     return model
@@ -173,18 +193,24 @@ end
 """
     check_ewald_options(conf; method, slab_axis, cluster, coupling, polarizable, epsilon_inf=1.0,
                         induced_dipoles="first_order", update_polarizability=false, charge_compensation="global",
-                        compensation_species=UInt8[])
+                        compensation_species=UInt8[], centering="global")
 
 Stop with an error for settings of the Ewald model that exclude each other: `cluster` with `slab_axis` or without
 `method = ewald`; an unknown `coupling`; `charge_scale` in an atom block with `coupling = global`; `charge_scale_<l>` without
 `coupling = orbital`; polarizable species (`polarizable`) with slabs and clusters; `epsilon_inf ≠ 1` without
 `method = ewald` or `epsilon_inf ≤ 0`; an unknown `induced_dipoles`; `induced_dipoles = self_consistent` without
 `method = ewald`, with slabs or clusters, or with `update_polarizability` (the self-consistent dipole potential is not
-linear in the polarizabilities); `compensation_species` without `charge_compensation = local`.
+linear in the polarizabilities); `compensation_species` without `charge_compensation = local`; an unknown `centering`,
+or `centering = reference` for slabs and clusters (the level of their potential depends on the whole structure).
 """
 function check_ewald_options(conf; method, slab_axis, cluster, coupling, polarizable, epsilon_inf=1.0,
                              induced_dipoles="first_order", update_polarizability=false, charge_compensation="global",
-                             compensation_species=UInt8[])
+                             compensation_species=UInt8[], centering="global")
+    centering ∈ ("global", "structure", "reference") ||
+        error("centering = $centering in the Ewald block: unknown, use global, structure or reference.")
+    centering == "reference" && (slab_axis > 0 || cluster) &&
+        error("centering = reference is not available for slabs and clusters (slab_axis, cluster): the level of their " *
+              "potential depends on the configuration of the whole structure, use centering = structure.")
     if cluster
         slab_axis == 0 || error("cluster and slab_axis = $slab_axis exclude each other: a cluster has vacuum in all directions, a slab along one.")
         method == "ewald" || error("cluster = true needs method = ewald (the full Ewald sum with the dipole correction); " *
@@ -299,15 +325,23 @@ function ewald_coupling_labels(sites, coupling, comm; rank=0)
 end
 
 """
-    center_potentials!(potentials, dipole_potentials, types_per_strc, species, polarizabilities, centering, comm)
+    center_potentials!(potentials, dipole_potentials, types_per_strc, species, polarizabilities, centering, comm;
+                       fixed_means=nothing, systems=fill("", length(potentials)))
 
 Subtract the species means from the charge potentials and from every column of the dipole potentials: the means over
-all structures and ranks (`centering = global`) or of each structure (`structure`). Returns the species means of the
-total potential `φ + Φ p` over all structures and the per-structure species means `(species, mean)` of the total potential
-before centering (for the model summary).
+all structures and ranks (`centering = global`), of each structure (`structure`) or the fixed means `fixed_means`
+(`reference`; species × columns as `EwaldOnsites.means`, see `reference_means`; without them, e.g. in a fit, the means
+over all structures and ranks as for `global`). Returns
+
+- the species means of the total potential `φ + Φ p` that were subtracted (over all structures for `structure`),
+- the per-structure species means `(species, mean, system)` of the total potential before centering (`systems`: the
+  system of each structure), for the model summary,
+- the subtracted means per species and column (`EwaldOnsites.means`; empty for `structure`).
 """
-function center_potentials!(potentials, dipole_potentials, types_per_strc, species, polarizabilities, centering, comm)
-    centering ∈ ("global", "structure") || error("centering = $centering: unknown, use global or structure.")
+function center_potentials!(potentials, dipole_potentials, types_per_strc, species, polarizabilities, centering, comm;
+                            fixed_means=nothing, systems=fill("", length(potentials)))
+    centering ∈ ("global", "structure", "reference") ||
+        error("centering = $centering: unknown, use global, structure or reference.")
     index = Dict(t => i for (i, t) in enumerate(species))
     ncol = isempty(dipole_potentials) ? 0 : size(dipole_potentials[1], 2)
     columns = [potentials, [[Φ[:, t] for Φ in dipole_potentials] for t in 1:ncol]...]
@@ -318,18 +352,150 @@ function center_potentials!(potentials, dipole_potentials, types_per_strc, speci
         end
         MPI.Allreduce(sums, +, comm) ./ max.(MPI.Allreduce(counts, +, comm), 1)
     end
+    if centering == "reference" && !isnothing(fixed_means)
+        size(fixed_means) == (length(species), 1 + ncol) || error("Reference means of size $(size(fixed_means)) for " *
+                                                                 "$(length(species)) species and $ncol dipole columns.")
+        column_means = [fixed_means[:, k] for k in 1:1+ncol]
+    end
     species_mean = column_means[1] .+ sum((column_means[1+t] .* p for (t, p) in enumerate(polarizabilities[1:ncol])), init=zeros(length(species)))
-    structure_means = Tuple{UInt8, Float64}[]
+    structure_means = Tuple{UInt8, Float64, String}[]
     for n in eachindex(potentials)
         types = types_per_strc[n]
         total = potentials[n] .+ dipole_potentials[n] * polarizabilities[1:ncol]
-        append!(structure_means, [(type, mean(total[types .== type])) for type in unique(types)])
+        append!(structure_means, [(type, mean(total[types .== type]), systems[n]) for type in unique(types)])
         for (k, v) in enumerate([potentials[n], eachcol(dipole_potentials[n])...])
             means = Dict(type => mean(v[types .== type]) for type in unique(types))
             v .-= [centering == "structure" ? means[t] : column_means[k][index[t]] for t in types]
         end
     end
-    return species_mean, structure_means
+    means = centering == "structure" ? zeros(0, 0) : reduce(hcat, column_means)
+    return species_mean, structure_means, means
+end
+
+"""
+    mean_labels(species, pol_labels)
+
+Labels of the entries of `EwaldOnsites.means` (species × columns): `<element>` for the charge potentials and
+`<element>_<polarizable element>` for the dipole potentials of a polarizable species, as in the `ewald_mean_<label>`
+header lines of the parameter file and in the model file.
+"""
+function mean_labels(species, pol_labels)
+    ncol = 1 + length(pol_labels)
+    return [k == 1 ? number_to_element(t) : "$(number_to_element(t))_$(number_to_element(pol_labels[k-1]))"
+            for t in species, k in 1:ncol]
+end
+
+"""
+    mean_entries(ewald::EwaldOnsites) -> Vector{Tuple{String, Float64}}
+
+The subtracted species means of `ewald` (`EwaldOnsites.means`) as `(label, value)` pairs (`mean_labels`), the charge
+potentials first; empty with `centering = structure` and with `induced_dipoles = self_consistent` only the charge
+potentials (which include the dipoles).
+"""
+function mean_entries(ewald::EwaldOnsites)
+    isempty(ewald.means) && return Tuple{String, Float64}[]
+    labels = mean_labels(ewald.species, ewald.induced_dipoles == "first_order" ? ewald.pol_labels : UInt8[])
+    return [(labels[i], ewald.means[i]) for i in eachindex(labels)]
+end
+
+"""
+    reference_means(conf, species, pol_labels, polarizabilities; training=false, reference=nothing,
+                    induced_dipoles="first_order", rank=0) -> (means, source) or nothing
+
+The fixed means of `centering = reference` (species × columns as `EwaldOnsites.means`) and where they come from, in this
+order:
+
+1. `reference`: means as `(label, value)` pairs (`mean_entries`), e.g. those of the training set for the validation set;
+2. the parameter file `mean_params` of the `Ewald` block (`ewald_mean_<label>` header lines);
+3. in a fit (`training`): `nothing`, i.e. the means over the training structures (`center_potentials!`);
+4. the model file (`load_model`);
+5. the header of the parameter file of the model (`init_params` of the `Ewald` block, else `init_params`).
+
+Stops if none of them has the means, if a species or dipole column of the run is missing, or (for `mean_params`) if the
+Ewald settings of the file differ from the config (`check_reference_settings`; a warning with `check_params = false`).
+"""
+function reference_means(conf, species, pol_labels, polarizabilities; training=false, reference=nothing,
+                         induced_dipoles="first_order", rank=0)
+    mean_params = get_ewald_mean_params(conf)
+    init_file = get_ewald_init_params(conf) ≠ "default" ? get_ewald_init_params(conf) : string(get_init_params(conf))
+    entries, source = if !isnothing(reference)
+        Dict(reference), "training set"
+    elseif mean_params ≠ "default"
+        isfile(mean_params) || error("mean_params = $mean_params (Ewald block): file not found.")
+        header = read_params(mean_params)[5]
+        check_reference_settings(header, conf, mean_params, pol_labels, polarizabilities, induced_dipoles, rank=rank)
+        header_means(header), mean_params
+    elseif training
+        return nothing
+    elseif get_load_model(conf)
+        model_reference_means(conf), get_model_file(conf)
+    elseif isfile(init_file)
+        header_means(read_params(init_file)[5]), init_file
+    else
+        Dict{String, Float64}(), ""
+    end
+    isempty(entries) && error("centering = reference needs the reference means of a fit (ewald_mean_<element> lines in the " *
+                              "header of its params.dat, or the model file): none in " *
+                              (isempty(source) ? "the config (no init_params, mean_params or model_file)" : source) *
+                              ". Set mean_params or init_params in the Ewald block to the params.dat of a fit with " *
+                              "centering = global or reference.")
+    labels = mean_labels(species, induced_dipoles == "first_order" ? pol_labels : UInt8[])
+    missing = filter(l -> !haskey(entries, l), vec(labels))
+    isempty(missing) || error("centering = reference: no reference means for $(join(missing, ", ")) in $source.")
+    return (means=map(l -> entries[l], labels), source=source)
+end
+
+"""
+    header_means(header) -> Dict{String, Float64}
+
+The reference means `ewald_mean_<label>` (see `mean_labels`) of the header of a parameter file.
+"""
+header_means(header) = Dict{String, Float64}(key[12:end] => parse(Float64, value) for (key, value) in header
+                                             if startswith(key, "ewald_mean_"))
+
+"""
+    check_reference_settings(header, conf, filename, pol_labels, polarizabilities, induced_dipoles; rank=0)
+
+Stop if the Ewald settings in the header of the parameter file `filename` (`mean_params`) differ from those of the
+config, since its means are then not those of the current potentials: method, rcut and α (Wolf and Zahn; α also with
+`epsilon_inf ≠ 1`), `epsilon_inf`, `induced_dipoles`, the charges `qeff`, and with `induced_dipoles = self_consistent`
+the polarizabilities (their dipoles are part of the means). With `check_params = false` in the `Ewald` block, warn
+instead.
+"""
+function check_reference_settings(header, conf, filename, pol_labels, polarizabilities, induced_dipoles; rank=0)
+    settings = ewald_settings(conf)
+    expected = Dict("ewald_method" => settings.method, "ewald_epsilon_inf" => settings.epsilon_inf,
+                    "ewald_induced_dipoles" => settings.induced_dipoles)
+    if settings.method ∈ ("wolf", "zahn") || settings.epsilon_inf ≠ 1
+        expected["ewald_alpha"] = settings.alpha
+    end
+    settings.method ∈ ("wolf", "zahn") && (expected["ewald_rcut"] = settings.rcut)
+    for (type, q) in settings.qeff
+        expected["ewald_qeff_$type"] = q
+    end
+    # settings that the parameter file only writes if they differ from the default
+    defaults = Dict("ewald_epsilon_inf" => "1.0", "ewald_induced_dipoles" => "first_order")
+    found = Dict(key => get(header, key, get(defaults, key, "")) for key in keys(expected))
+    if induced_dipoles == "self_consistent"
+        _, _, _, _, _, _, _, pol_types, pol_parameters = read_params(filename)
+        file_p = Dict(zip(pol_types, pol_parameters))
+        for (type, p) in zip(pol_labels, polarizabilities)
+            key = "polarizability_$(number_to_element(type))"
+            expected[key] = p; found[key] = string(get(file_p, number_to_element(type), ""))
+        end
+    end
+    for (key, value) in header      # charges of the file that the config does not have
+        startswith(key, "ewald_qeff_") && !haskey(expected, key) && (expected[key] = "none"; found[key] = value)
+    end
+    same(a, b) = (x = tryparse(Float64, string(a)); y = tryparse(Float64, string(b));
+                  isnothing(x) || isnothing(y) ? lowercase(string(a)) == lowercase(string(b)) : isapprox(x, y, rtol=1e-10))
+    differences = ["$key: $(expected[key]) in the config, $(isempty(found[key]) ? "none" : found[key]) in $filename"
+                   for key in sort(collect(keys(expected))) if !same(expected[key], found[key])]
+    isempty(differences) && return nothing
+    message = "The Ewald settings of the config differ from the parameter file $filename (mean_params), so its reference " *
+              "means do not belong to the current potentials:\n  " * join(differences, "\n  ")
+    get_ewald_check_params(conf) || (rank == 0 && @warn message * "\nUsing them anyway (check_params = false)."; return nothing)
+    error(message * "\nUse the params.dat of the fit, or set check_params = false in the Ewald block.")
 end
 
 """
@@ -432,7 +598,7 @@ end
     ewald_settings(conf)
 
 Settings that define the Ewald potentials: method, rcut, the damping α actually used, the dielectric constant
-`epsilon_inf` of the long range, how the induced dipoles interact (`induced_dipoles`) and the charges `qeff`, written
+`epsilon_inf` of the long range, how the induced dipoles interact (`induced_dipoles`), the `centering` and the charges `qeff`, written
 to the header of the parameter file of a fit (see `apply_ewald_settings!`). Site-dependent charges `qeff_<element>` of
 the species `type` are listed as `<type>_<element>`.
 """
@@ -444,7 +610,8 @@ function ewald_settings(conf)
     end
     sort!(qeff)
     return (method=method, rcut=rcut, alpha=ewald_alpha(method, rcut, get_ewald_alpha(conf)),
-            epsilon_inf=get_ewald_epsilon_inf(conf), induced_dipoles=lowercase(string(get_ewald_induced_dipoles(conf))), qeff=qeff)
+            epsilon_inf=get_ewald_epsilon_inf(conf), induced_dipoles=lowercase(string(get_ewald_induced_dipoles(conf))),
+            centering=get_ewald_centering(conf), qeff=qeff)
 end
 
 """
@@ -498,7 +665,8 @@ end
 """
     adopt_ewald_settings!(conf; rank=0, verbosity=get_verbosity(conf))
 
-Take the Ewald settings (method, and rcut and α for Wolf and Zahn, charges `qeff`) from the header of the parameter file
+Take the Ewald settings (method, and rcut and α for Wolf and Zahn, `epsilon_inf`, `induced_dipoles`,
+`centering = reference`, charges `qeff`) from the header of the parameter file
 of the model (`init_params` of the `Ewald` block, else `init_params`) where they are not set in `conf`, and stop if a
 setting in `conf` differs from the file (unless `check_params = false`). See `apply_ewald_settings!`.
 """
@@ -519,6 +687,9 @@ function adopt_ewald_settings!(conf; rank=0, verbosity=get_verbosity(conf))
     end
     if haskey(header, "ewald_induced_dipoles")
         push!(settings, ("induced_dipoles", "Ewald", header["ewald_induced_dipoles"]))
+    end
+    if haskey(header, "ewald_centering")        # only written for centering = reference
+        push!(settings, ("centering", "Ewald", header["ewald_centering"]))
     end
     for (key, value) in header
         startswith(key, "ewald_qeff_") || continue
@@ -778,7 +949,10 @@ Add the Ewald couplings and the polarizabilities to the parameter file `filename
 before), where they are read with `init_params = params.dat` in the `Ewald` block, and the Ewald settings
 (`ewald_settings`) to its header. The coupling of a species is written as one `ewald_<element>` line if it is the same
 for all its orbital types, else as `ewald_<element>_<l>` lines (`<l>` = s, p or d); polarizabilities as
-`polarizability_<element>` lines.
+`polarizability_<element>` lines. The subtracted species means (`mean_entries`, with `centering = global` or
+`reference`) are written as `ewald_mean_<label>` header lines, read with `centering = reference` (`reference_means`),
+and with `centering = reference` the header line `ewald_centering = reference`, which later runs adopt
+(`adopt_ewald_settings!`).
 """
 function write_params(ewald::EwaldOnsites, conf=get_empty_config(); filename="params.dat")
     isfile(filename) || return nothing
@@ -797,6 +971,7 @@ function write_params(ewald::EwaldOnsites, conf=get_empty_config(); filename="pa
         end
     end
     write_params(parameters, parameter_values, ion_types, soc_parameters, conf, filename=replace(filename, r"\.dat$" => ""),
-                 ewald_types=ewald_types, ewald_parameters=ewald_parameters, ewald_settings=ewald_settings(conf),
+                 ewald_types=ewald_types, ewald_parameters=ewald_parameters,
+                 ewald_settings=merge(ewald_settings(conf), (mean=mean_entries(ewald),)),
                  pol_types=number_to_element.(ewald.pol_labels), pol_parameters=collect(polarizabilities(ewald)))
 end
