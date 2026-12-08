@@ -47,6 +47,7 @@ Performs a standard calculation for an effective Hamiltonian model, computing ei
 - `Es.dat` — Plain text file containing computed eigenvalues for each structure (written unless `skip_diag = true`). With several systems (`train_mode = universal`), one file `Es_<system>.dat` per system.
 - `eval_eigenval.h5` — With more than one structure or named systems: the eigenvalues (and eigenvectors with `save_vecs`) and
   the configuration indices of each system in the group `<system>` (`eigenvalues[..., i]` belongs to `config_inds[i]`).
+- `unfold.h5` — Unfolded band structures, generated if an `Unfold` block is present.
 - `dos.h5` — DOS, PDOS and COHP of every structure, generated if the `dos` tag is set (see [DOS, PDOS and COHP](@ref dos-post-processing)).
 """
 function run_calculation(::Val{:standard}, comm, conf::Config; rank=0, nranks=1, verbosity=get_verbosity(conf), write_output=true)
@@ -72,6 +73,11 @@ function run_calculation(::Val{:standard}, comm, conf::Config; rank=0, nranks=1,
 
         get_eigenvalues(ham, prof, local_inds, comm_active, conf, rank=active_rank, nranks=active_size, write_output=write_output,
                         strcs=strcs, bases=bases)
+
+        if haskey(conf, "Unfold")
+            if rank == 0 && verbosity > 0; println("Unfolding bands..."); end
+            run_unfold(ham, strcs, bases, local_inds, systems, comm_active, conf, rank=active_rank, nranks=active_size)
+        end
 
         if rank == 0 && verbosity > 1; println("Post processing..."); end
         begin_time = MPI.Wtime()

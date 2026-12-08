@@ -20,6 +20,8 @@ const CONFIG_BLOCKS = [
      ["model", "electrostatics"]),
     ("DOS", "DOS, PDOS, COHP and JDOS post-processing of a standard run (switched on by the dos tag in Options).",
      ["quantities", "method", "energy grid and broadening", "electrons", "JDOS", "output"]),
+    ("Unfold", "Band unfolding of the supercells of a standard run onto a primitive cell (switched on by the block).",
+     ["structure", "method", "energy grid", "output"]),
     ("atom", "Settings per atom species, in blocks `begin atom <element>` (e.g. `begin atom Pb`).",
      ["basis", "electrostatics"]),
 ]
@@ -275,7 +277,7 @@ block_file(block) = "tags_$(lowercase(block)).md"
 md_escape(s) = replace(s, "|" => "\\|")
 
 const BLOCK_IDS = Dict("Options" => "options-block", "Optimizer" => "optim-tags", "HyperOpt" => "hyperopt-tags",
-                       "DOS" => "dos-tags")
+                       "DOS" => "dos-tags", "Unfold" => "unfold-tags")
 
 """
     write_tag_docs(dir)
