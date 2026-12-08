@@ -79,7 +79,7 @@ end
     set_value!(conf, "init_params", "ML", "ml_params.dat")
     params_5, data_points_5 = Hamster.init_ml_params!(data_points_dummy, conf)
     @test params_5 == params
-    @test data_points_5 == data_points
+    @test data_points_5 ≈ data_points   # written unscaled and scaled again
 
     # Test expand mode
     set_value!(conf, "mode", "ML", "expand")
@@ -89,7 +89,7 @@ end
     @test length(data_points_6) == 21
     @test params_6[1:10] == params
     @test params_6[11:21] == zeros(11)
-    @test data_points_6[1:10] == data_points
+    @test data_points_6[1:10] ≈ data_points
     @test data_points_6[11:21] == data_points_dummy
 
     rm("ml_params.dat")
@@ -230,7 +230,8 @@ end
     params, points = Hamster.read_ml_params(conf, filename=main_file)
     @test params == first.(rows)
     @test points == [SVector{ND}([0.0; row[2:end]]) for row in rows]
-    @test all(p -> 0 ≤ p[4] ≤ 1 && all(0 .≤ p[5:7] .≤ 0.5), points)   # distance / rcut, angles / 2π
+    # distance / rcut (the distorted distance can exceed rcut, the pairs are selected by the undistorted one), angles / 2π
+    @test all(p -> 0 ≤ p[4] < 1.5 && all(0 .≤ p[5:7] .≤ 0.5), points) && any(p -> p[4] > 1, points)
 
     data_rows(file) = [parse.(Float64, split(line))[2:end] for line in eachline(file) if length(split(line)) == ND + 1]
     mktempdir() do dir
@@ -240,7 +241,7 @@ end
         @test Hamster.read_ml_header(file)["scaled_data_points"] == "false"
         written = data_rows(file * ".dat")
         @test written ≈ [collect(p) ./ scales for p in points]
-        @test any(w -> w[5] ≈ π / 2, written) && all(w -> w[4] ≤ 5.5, written) && any(w -> w[4] > 1, written)
+        @test any(w -> w[5] ≈ π / 2, written) && all(w -> 0 ≤ w[4] < 1.5 * 5.5, written) && any(w -> w[4] > 5.5, written)
         @test [w[2:3] for w in written] == [row[2:3] for row in rows]   # atomic numbers unchanged
         # ... and read scaled again: the same model as the file of main
         params_u, points_u = Hamster.read_ml_params(conf, filename=file)
