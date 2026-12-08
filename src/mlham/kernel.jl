@@ -368,6 +368,7 @@ function write_ml_header(io, conf)
         text = value isa AbstractVector ? (isempty(value) ? "0" : join(value, " ")) : string(value)
         println(io, "  $key = ", text)
     end
+    println(io, "  scaled_data_points = ", written_scaled(conf))
     println(io, "  rcut_pair_selection = ", get_rcut_pair_selection(conf))
     for ((a, b), value) in sort(collect(get_pair_rcuts(conf)))
         println(io, "  rcut_$(a)_$(b) = ", value)
@@ -415,17 +416,52 @@ const ML_HEADER_TAGS = ["rcut", "sim_params", "env_scale", "Z_scale", "overlap_s
 ml_setting(conf, key) = getfield(@__MODULE__, Symbol("get_ml_", key))(conf)
 
 """
+    descriptor_scales(conf) -> Vector{Float64}
+
+The factors by which the descriptor of `conf` (see `get_tb_descriptor`) scales its entries: with
+`apply_distortion_scaling` and `apply_distortion` or `apply_distance_distortion`, `strc_scale / rcut` for the distance
+and `strc_scale / 2π` for the three angles, with `apply_distortion_scaling` `env_scale` for the two environment entries;
+1 otherwise. The overlap type (scaled by `overlap_scale`) and the atomic numbers are not changed.
+"""
+function descriptor_scales(conf)
+    scaling = get_ml_apply_distortion_scaling(conf)
+    scale_strc = scaling && (get_ml_apply_distortion(conf) || get_ml_apply_distance_distortion(conf))
+    strc_scale = get_ml_strc_scale(conf)
+    r = scale_strc ? strc_scale / get_ml_rcut(conf) : 1.0
+    a = scale_strc ? strc_scale / 2π : 1.0
+    e = scaling ? get_ml_env_scale(conf) : 1.0
+    return [1.0, 1.0, 1.0, r, a, a, a, e, e]
+end
+
+"""
+    written_scaled(conf) -> Bool
+
+Whether the data points of an ML parameter file are written scaled as the descriptor (`scaled_data_points`). Unscaled
+data points need nonzero scaling factors (`descriptor_scales`); otherwise they are written scaled.
+"""
+function written_scaled(conf)
+    get_ml_scaled_data_points(conf) && return true
+    all(!iszero, descriptor_scales(conf)) && return false
+    @warn "The data points of the ML parameter file are written scaled (scaled_data_points = true): strc_scale or env_scale is 0, so they cannot be unscaled." maxlog=1
+    return true
+end
+
+"""
     write_ml_params_file(filename, params, data_points, conf)
 
-Write the ML parameter file `filename`: a header with the settings `ML_HEADER_TAGS` of `conf` (`begin <system>` ...
-`end`), followed by one line per data point with its parameter and the descriptor entries.
+Write the ML parameter file `filename`: a header with the settings `ML_HEADER_TAGS` of `conf` and
+`scaled_data_points` (`begin <system>` ... `end`), followed by one line per data point with its parameter and the
+descriptor entries. The data points (scaled as the descriptor) are written unscaled, i.e. divided by
+`descriptor_scales`, unless `scaled_data_points = true` (see `written_scaled`).
 """
 function write_ml_params_file(filename, params, data_points, conf)
+    scales = written_scaled(conf) ? nothing : descriptor_scales(conf)
     open(filename, "w") do file
         write_ml_header(file, conf)
         for n in eachindex(params)
             print(file, params[n])
-            for data_point in data_points[n]
+            for (d, data_point) in enumerate(data_points[n])
+                isnothing(scales) || d > length(scales) || (data_point /= scales[d])
                 print(file, " "); print(file, data_point)
             end
             print(file, "\n")
@@ -548,7 +584,9 @@ end
 Reads the parameters for a HamiltonianKernel model from a file (in `target_dir`) and returns the parameters and
 associated data points. The settings in the header of the file are checked against `conf` (`check_ml_settings`).
 The data points follow the header (`begin` ... `end`), so files with any number of header lines can be read. With
-`zero_params`, the parameters are set to zero.
+`zero_params`, the parameters are set to zero. Data points written unscaled (`scaled_data_points = false` in the
+header) are scaled as the descriptor (`descriptor_scales` of `conf`, whose settings agree with the header); files
+without `scaled_data_points` in the header (main and earlier versions) have scaled data points.
 """
 function read_ml_params(conf=get_empty_config(); filename=get_ml_filename(conf), zero_params=get_ml_zero_params(conf))
     endswith(filename, ".dat") || (filename *= ".dat")
@@ -579,6 +617,11 @@ function read_ml_params(conf=get_empty_config(); filename=get_ml_filename(conf),
     if N > 0 && iszero(overlap_scale) && any(row -> !iszero(row[1]), rows)
         error("The data points in $filename have overlap types (first dimension), but overlap_scale = 0: set the overlap_scale " *
               "of the fit (e.g. overlap_scale = 1) in the ML block.")
+    end
+    scaled = parse(Bool, get(read_ml_header(filename), "scaled_data_points", "true"))
+    if N > 0 && !scaled
+        scales = descriptor_scales(conf)
+        rows = [row .* scales for row in rows]
     end
     data_points = [SVector{N, Float64}(row) for row in rows]
     return zero_params ? zeros(length(params)) : params, data_points

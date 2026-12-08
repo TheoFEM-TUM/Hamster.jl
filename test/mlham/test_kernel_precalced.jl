@@ -50,7 +50,7 @@ end
     write_params(kernel, conf)
     params_1, data_points_1 = Hamster.read_ml_params(conf)
     @test params_1 == kernel.params
-    @test data_points_1 == kernel.kp.datapoints
+    @test data_points_1 ≈ kernel.kp.datapoints   # written unscaled (environment / env_scale) and scaled again
     rm("ml_params.dat")
 end
 

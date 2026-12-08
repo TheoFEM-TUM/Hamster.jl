@@ -5,6 +5,7 @@
 @configtag update Bool decide_ml_update(conf) "optimization of ML parameters" "ML" category="model" default_doc="true in a fit (Optimizer and ML blocks), else false"
 @configtag init_params String "zeros" "initialization of ML parameters." "ML" category="parameters"
 @configtag filename String "ml_params" "name of ML parameter file." "ML" category="parameters"
+@configtag scaled_data_points Bool false "write the data points of the ML parameter file scaled as the descriptor (apply_distortion_scaling: distance / rcut · strc_scale, angles / 2π · strc_scale, environment · env_scale; as main) instead of unscaled (Å, radians, environment). The header of the file records it (scaled_data_points); files without it (main, earlier versions) are read as scaled." "ML" category="parameters" see_also=["apply_distortion_scaling", "filename"]
 @configtag mode String ifelse(get_ml_update(conf),"refit","eval") "ml training mode (eval=evaluation, refit=retrain from scratch, expand=expand on existing)" "ML" category="model" default_doc="refit if update = true, else eval" values=["eval", "refit", "expand"]
 @configtag rcut Float64 get_rcut(conf) "ml cutoff radius. Defaults to same as TB." "ML" category="descriptor" default_doc="same as rcut of the Options block"
 @configtag npoints Int64 1 "number of kernel support points." "ML" category="data points" see_also=["ncluster", "sampling"]
