@@ -121,7 +121,9 @@ header, so the model is used with the settings it was fitted with. Settings that
 Files of earlier versions, whose header has only some of these settings, use the defaults for the others; files of the
 `ML_features_GPU` branch (with `overlap_scale` but without `apply_distortion_scaling` in the header) are read with
 `apply_distortion_scaling = false`, the unscaled descriptor they were fitted with, and, if their header has no
-`key_dims`, with `key_dims = 1 2 3`.
+`key_dims`, with `key_dims = 1 2 3`. Headers without `overlap_scale` (main and earlier versions) count `key_dims` in the
+8-dimensional descriptor without the overlap type; they are shifted by one when read (main's `key_dims = 1 2`, the
+atomic numbers, become `2 3`).
 
 The data points are written unscaled by default: distances in Å, angles in radians and the environment entries without
 `env_scale`, i.e. the descriptor entries divided by the factors of `apply_distortion_scaling` (`Δr / rcut · strc_scale`,

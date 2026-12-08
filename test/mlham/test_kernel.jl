@@ -202,6 +202,22 @@ end
         write(file * "_ids_old.dat", "begin unknown\nend\n\n1.0 3.0 " * join(fill("0.1", ND - 1), " ") * "\n")
         @test_throws r"have overlap types .* but overlap_scale = 0" Hamster.read_ml_params(get_empty_config(), filename=file * "_ids_old")
 
+        # Headers of main (no overlap_scale): key_dims of the 8-dimensional descriptor, shifted past the overlap type
+        write(file * "_main_keys.dat", "begin unknown\n  rcut = 5.5\n  sim_params = 0.2\n  apply_distortion = false\n" *
+                                       "  key_dims = 1 2\n  rcut_pair_selection = reference\nend\n\n1.0 " *
+                                       join(fill("0.1", ND - 1), " ") * "\n")
+        @test Hamster.read_ml_header(file * "_main_keys")["key_dims"] == "2 3"
+        main_keys = get_empty_config()
+        set_value!(main_keys, "init_params", "ML", file * "_main_keys.dat")
+        Hamster.apply_ml_settings!(main_keys)
+        @test Hamster.get_ml_key_dims(main_keys) == [2, 3]   # the atomic numbers, as in main
+        @test Hamster.read_ml_params(main_keys, filename=file * "_main_keys") == ([1.0], [SVector{ND}([0.0; fill(0.1, ND - 1)])])
+        set_value!(main_keys, "key_dims", "ML", "1 2")   # the numbering of main in the ML block
+        @test_throws r"fitted with key_dims = 2 3, but key_dims = 1 2" Hamster.read_ml_params(main_keys, filename=file * "_main_keys")
+        # ... headers with overlap_scale (this version) are not shifted
+        @test Hamster.read_ml_header(file)["key_dims"] == "1 3"
+        @test !haskey(Hamster.read_ml_header(file * "_old"), "key_dims")   # main without keys: none
+
         # Data points of the 8-dimensional descriptor (without the overlap type): overlap type 0 with overlap_scale = 0
         write(file * "_8d.dat", "begin unknown\nend\n\n1.5 " * join(fill("0.2", 8), " ") * "\n")
         @test Hamster.read_ml_params(get_empty_config(), filename=file * "_8d") == ([1.5], [SVector{ND}([0.0; fill(0.2, ND - 1)])])
