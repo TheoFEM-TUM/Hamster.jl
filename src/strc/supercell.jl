@@ -547,7 +547,8 @@ end
     separate_val_config_inds(conf, comm; rank=0, write_output=false) -> Dict{String, Vector{Int64}}
 
 Validation configurations of every system of the validation trajectory `val_xdatcar` (one system unless
-`val_mode = universal`; primitive-cell systems `<system>_PC` only with `pc_weight_val > 0`): `val_config_inds` if given
+`val_mode = universal`; primitive-cell systems `<system>_PC` only with `pc_weight_val > 0`, and with `pc_only_val` only
+them, without the supercell systems): `val_config_inds` if given
 (for a universal HDF5 index file, those in the group of the system), else all configurations of the trajectory (also
 for a system without indices in the index file). They are independent of the training configurations. Read and
 checked on rank 0 (written to `hamster_out.h5` with `write_output`) and broadcast to all ranks.
@@ -560,7 +561,10 @@ function separate_val_config_inds(conf, comm; rank=0, write_output=false)
     if rank == 0
         message = try
             isfile(xdatcar) || error("val_xdatcar = $xdatcar: file not found.")
-            for system in get_systems(conf, xdatcar=xdatcar, mode=mode, pc_weight=get_pc_weight_val(conf), pc_only=get_pc_only_val(conf))
+            pc_only = get_pc_only_val(conf)
+            for system in get_systems(conf, xdatcar=xdatcar, mode=mode, pc_weight=get_pc_weight_val(conf), pc_only=pc_only)
+                # pc_only_val: the supercell systems are left out of the validation set (as in get_config_index_sample)
+                pc_only && system != "" && !is_pc_system(system) && continue
                 Nframes = number_of_trajectory_frames(xdatcar, system)
                 inds = read_config_inds(get_val_config_inds(conf), "val_config_inds", "val_config_inds", system=system,
                                         missing_ok=system != "")

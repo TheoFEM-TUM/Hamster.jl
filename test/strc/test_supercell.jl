@@ -403,6 +403,9 @@ end
     @test val_inds["CsBaCl_3"] == collect(1:10)
     set_value!(conf, "pc_weight_val", "Supercell", 1)
     @test Hamster.separate_val_config_inds(conf, MPI.COMM_WORLD)["CsBaBr_3_PC"] == [1]
+    # pc_only_val: only the PC systems, the supercell systems are left out
+    set_value!(conf, "pc_only_val", "Supercell", true)
+    @test Hamster.separate_val_config_inds(conf, MPI.COMM_WORLD) == Dict("CsBaBr_3_PC" => [1])
 
     # The old name of the tag (xdatcar_val) still works
     config_file = joinpath(mktempdir(), "hconf")
