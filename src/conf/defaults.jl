@@ -9,7 +9,7 @@
 @configtag write_hk      Bool false "Whether to write k-space Hamiltonians." category="input/output" see_also=["ham_file"]
 @configtag ham_file      String "ham.h5" "File where Hamiltonians are stored." category="input/output"
 @configtag write_hr      Bool get_write_current(conf) "Whether to write real-space Hamiltonians. Defaults to true if write_current=true." category="input/output" default_doc="true if write_current = true, else false" see_also=["ham_file"]
-@configtag kpoints String "gamma" "file/method for defining k-points (gamma, EIGENVAL, filename.h5)." category="diagonalization"
+@configtag kpoints String "gamma" "file/method for defining k-points: gamma, EIGENVAL, a VASP KPOINTS file (any file name containing KPOINTS: explicit list, line mode or Gamma/Monkhorst-Pack grid; with several systems, all systems use these k-points) or filename.h5 (dataset kpoints, <system>/kpoints with several systems)." category="diagonalization"
 @configtag save_vecs Bool false "Whether eigenvectors are stored." category="input/output"
 @configtag model_file String "model.h5" "Path to HDF5 file for saving/loading complete model state (parameters + hyperparameters)." category="input/output"
 @configtag load_model Bool false "Load model from model_file at startup, overwriting config tags with stored values." category="input/output" see_also=["model_file", "save_model"]
@@ -20,6 +20,7 @@
 # Model setup
 # ====================
 @configtag system String "unknown" "name of the system" category="structure"
+@configtag systems Vector{String} String[] "systems (groups of the HDF5 structure file in universal mode) that are used, e.g. `systems = CsPbBr3 CsPbI3`; default: all systems of the file." getter=:custom value=(conf -> get_systems_conf(conf)) default_doc="all systems of the structure file" category="structure" see_also=["system"]
 @configtag init_params String "ones" "TB parameter initialization (file, ones, zeros, rand)." category="model"
 
 
@@ -72,6 +73,13 @@ end
 The `nhamster` tag sets the number of `Hamster` processes to be spawned for parallel tasks.
 """
 get_nhamster(conf::Config)::Int64 = conf("nhamster") == "default" ? 1 : conf("nhamster")
+
+"""
+    get_systems_conf(conf) -> Vector{String}
+
+The systems of the `systems` tag (empty: all systems of the structure file).
+"""
+get_systems_conf(conf::Config)::Vector{String} = get(conf, "systems", String[])
 
 """
     seed=none

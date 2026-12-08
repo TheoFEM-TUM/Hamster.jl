@@ -226,3 +226,45 @@ end
         end
     end
 end
+
+@testset "Rank split by the estimated size of the systems (balance_ranks)" begin
+    # Simple cubic lattice (a = 3 Å), one atom: within rcut only the atom itself, then also its 6 nearest neighbors;
+    # every pair counts norb(i) × norb(j) matrix elements
+    conf = get_empty_config()
+    set_value!(conf, "orbitals", "Na", "s")
+    lattice = Matrix(3.0I, 3, 3)
+    na = [Hamster.element_to_number("Na")]
+    @test Hamster.estimate_structure_cost(zeros(3, 1), na, lattice, conf, rcut=1.0) == 1
+    @test Hamster.estimate_structure_cost(zeros(3, 1), na, lattice, conf, rcut=3.5) == 7
+    set_value!(conf, "orbitals", "Na", "s px py pz")
+    @test Hamster.estimate_structure_cost(zeros(3, 1), na, lattice, conf, rcut=3.5) == 7 * 16
+
+    mktempdir() do dir
+        cd(dir) do
+            strc_file = joinpath(dir, "strc_file.h5")
+            write_universal_strc_file(strc_file)
+            conf = universal_standard_config(strc_file)
+            # Costs of the reference structures in universal mode only (otherwise all configurations cost the same)
+            costs = Hamster.get_system_costs(["cspbbr3", "gaas"], conf, mode="universal")
+            @test all(>(1), values(costs)) && costs["gaas"] ≠ costs["cspbbr3"]
+            @test isempty(Hamster.get_system_costs(["cspbbr3", "gaas"], conf, mode="md"))
+            larger, smaller = sort(collect(keys(costs)), by=system -> -costs[system])
+
+            # Two ranks: the larger system onto rank 0; with verbosity 2 the numbers of structures are printed
+            set_value!(conf, "balance_ranks", "Supercell", true)
+            set_value!(conf, "verbosity", 2)
+            split_ranks(rank) = Hamster.local_structure_indices(conf, comm, optimize=false, rank=rank, nranks=2, write_output=false)
+            local_inds = Ref{Any}()
+            out = @capture_out local_inds[] = split_ranks(0)
+            @test collect(keys(local_inds[][1])) == [larger] && isempty(local_inds[][2])
+            @test occursin("Number of systems: 2, number of ranks: 2", out)
+            @test occursin("Total : 2 train_inds | 0 val_inds", out)
+            @test occursin("Rank 0 : 1 train_inds | 0 val_inds", out)
+            set_value!(conf, "verbosity", 0)
+            # Rank 1 gets the smaller system. The costs are computed on rank 0 and broadcast, which a single process
+            # cannot imitate for rank 1, so its share is taken from the split with the costs directly
+            train_inds = Dict(system => [1] for system in keys(costs))
+            @test collect(keys(Hamster.split_indices_into_chunks(train_inds, 2, costs, rank=1))) == [smaller]
+        end
+    end
+end
