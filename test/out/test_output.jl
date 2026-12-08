@@ -81,8 +81,8 @@ end
             @capture_out Hamster.print_final_status(prof, verbosity=1, write_output=true)
             lines = readlines("hamster.out")
             @test lines[1] == "header"
-            @test lines[2] == "Iteration: 1 / 1 | Loss: 0.3000 | Time: 6.0 s | ETA: 0.0 s"
-            @test lines[3] == "   Iteration: 1 / 1 | Val Loss: 0.0000 | Time: 0.0 s"
+            @test lines[2] == "Iteration: 1 / 1 | Loss: 0.3000 | MAE: 0.0000 | BG: 0.0000 | Time: 6.0 s | ETA: 0.0 s"
+            @test lines[3] == "   Iteration: 1 / 1 | Val Loss: 0.0000 | Val MAE: 0.0000 | Val BG: 0.0000 | Val Time: 0.0 s"
             @test "Run Finished!" in lines
             @test any(l -> occursin("Final Train Loss: 0.300000", l), lines)
             @test any(l -> occursin("Total Time: 6.0 s", l), lines)

@@ -26,6 +26,14 @@ struct HamsterProfiler
     L_train_system :: Dict{String, Matrix{Float64}}
     L_val :: Vector{Float64}
     L_val_system :: Dict{String, Vector{Float64}}
+    L_train_MAE :: Matrix{Float64}
+    L_train_system_MAE :: Dict{String, Matrix{Float64}}
+    L_val_MAE :: Vector{Float64}
+    L_val_system_MAE :: Dict{String, Vector{Float64}}
+    L_train_BG :: Matrix{Float64}
+    L_train_system_BG :: Dict{String, Matrix{Float64}}
+    L_val_BG :: Vector{Float64}
+    L_val_system_BG :: Dict{String, Vector{Float64}}
     printeachbatch :: Bool
     printeachiter :: Int64
     timings :: Array{Float64, 3}
@@ -54,6 +62,14 @@ function HamsterProfiler(Ntimes, conf=get_empty_config(); Nbatch=get_nbatch(conf
     printeachbatch=get_printeachbatch(conf), printeachiter=get_printeachiter(conf), Nparams=1)
     
     return HamsterProfiler( zeros(Nbatch, Niter),
+                            Dict{String, Matrix{Float64}}(),
+                            zeros(Niter),
+                            Dict{String, Vector{Float64}}(),
+                            zeros(Nbatch, Niter),
+                            Dict{String, Matrix{Float64}}(),
+                            zeros(Niter),
+                            Dict{String, Vector{Float64}}(),
+                            zeros(Nbatch, Niter),
                             Dict{String, Matrix{Float64}}(),
                             zeros(Niter),
                             Dict{String, Vector{Float64}}(),
@@ -96,9 +112,9 @@ function print_train_status(prof, iter, batch_id; verbosity=1, write_output=fals
     end
 
     if printit && prof.printeachbatch
-        print_iteration_status(iter, Niter, batch_id, Nbatch, prof.L_train[batch_id, iter], time_iter, time_left; write_output=write_output)
+        print_iteration_status(iter, Niter, batch_id, Nbatch, prof.L_train[batch_id, iter], prof.L_train_MAE[batch_id, iter], prof.L_train_BG[batch_id, iter], time_iter, time_left; write_output=write_output)
     elseif printit && !prof.printeachbatch
-        print_iteration_status(iter, Niter, 0, 0, mean(prof.L_train[:, iter]), time_iter, time_left; write_output=write_output)
+        print_iteration_status(iter, Niter, 0, 0, mean(prof.L_train[:, iter]), mean(prof.L_train_MAE[:, iter]), mean(prof.L_train_BG[:, iter]), time_iter, time_left; write_output=write_output)
     end
 end
 
@@ -135,7 +151,7 @@ function print_val_status(prof, iter; verbosity=1, write_output=false)
     _, Niter = size(prof.L_train)
     printit = decide_printit(1, 1, iter, prof.printeachbatch, prof.printeachiter; verbosity=verbosity)
     if printit
-        line = @sprintf("   Iteration: %d / %d | Val Loss: %.4f | Time: %s", iter, Niter, prof.L_val[iter], format_duration(prof.val_times[iter]))
+        line = @sprintf("   Iteration: %d / %d | Val Loss: %.4f | Val MAE: %.4f | Val BG: %.4f | Val Time: %s", iter, Niter, prof.L_val[iter], prof.L_val_MAE[iter], prof.L_val_BG[iter], format_duration(prof.val_times[iter]))
         println(line)
         flush(stdout)       # stdout redirected to a file (jobs) is buffered otherwise
         write_output && log_to_hamster_out(line)
@@ -143,7 +159,7 @@ function print_val_status(prof, iter; verbosity=1, write_output=false)
 end
 
 """
-    print_iteration_status(iter, Niter, batch_id, Nbatch, L_train, time_iter, time_left)
+    print_iteration_status(iter, Niter, batch_id, Nbatch, L_train, L_train_MAE, L_train_BG, time_iter, time_left; write_output=false)
 
 Prints the current status of an iterative process, including iteration number, batch details, loss, and timing information.
 
@@ -153,6 +169,7 @@ Prints the current status of an iterative process, including iteration number, b
 - `batch_id::Int`: The current batch identifier (use `0` if not using batches).
 - `Nbatch::Int`: The total number of batches (use `0` if not using batches).
 - `L_train::Union{Float64, Int}`: The current training loss value. Use `0` if loss is not being reported.
+- `L_train_MAE`, `L_train_BG`: The mean absolute error and the band gap error of the current iteration or batch.
 - `time_iter::Float64`: Time elapsed for the current iteration, in seconds.
 - `time_left::Float64`: Estimated time remaining to complete the process, in seconds.
 - `write_output::Bool` (optional): Also append the printed line to `hamster.out`. Default is `false`.
@@ -168,13 +185,13 @@ The function adapts its printed output based on the values of `batch_id` and `L_
 4. **With batches, no loss reported**:
    - Prints batch number, total batches, iteration number, total iterations, iteration time, and estimated time left.
 """
-function print_iteration_status(iter, Niter, batch_id, Nbatch, L_train, time_iter, time_left; write_output=false)
+function print_iteration_status(iter, Niter, batch_id, Nbatch, L_train, L_train_MAE, L_train_BG, time_iter, time_left; write_output=false)
     line = if L_train ≠ 0 && batch_id == 0
-        @sprintf("Iteration: %d / %d | Loss: %.4f | Time: %s | ETA: %s", iter, Niter, L_train, format_duration(time_iter), format_eta(time_left))
+        @sprintf("Iteration: %d / %d | Loss: %.4f | MAE: %.4f | BG: %.4f | Time: %s | ETA: %s", iter, Niter, L_train, L_train_MAE, L_train_BG, format_duration(time_iter), format_eta(time_left))
     elseif batch_id == 0 && L_train == 0
         @sprintf("Iteration: %d / %d | Time: %s | ETA: %s", iter, Niter, format_duration(time_iter), format_eta(time_left))
     elseif L_train ≠ 0 && batch_id ≠ 0
-        @sprintf("Batch %d / %d | Iteration: %d / %d | Loss: %.4f | Time: %s | ETA: %s", batch_id, Nbatch, iter, Niter, L_train, format_duration(time_iter), format_eta(time_left))
+        @sprintf("Batch %d / %d | Iteration: %d / %d | Loss: %.4f | MAE: %.4f | BG: %.4f | Time: %s | ETA: %s", batch_id, Nbatch, iter, Niter, L_train, L_train_MAE, L_train_BG, format_duration(time_iter), format_eta(time_left))
     else
         @sprintf("Batch %d / %d | Iteration: %d / %d | Time: %s | ETA: %s", batch_id, Nbatch, iter, Niter, format_duration(time_iter), format_eta(time_left))
     end
@@ -219,19 +236,29 @@ Prints the final loss, the total time elapsed, and a message indicating that the
 - `verbosity` (optional): If `verbosity > 0`, the summary is printed. Default is `1`.
 - `write_output` (optional): Also append the printed block to `hamster.out`. Default is `false`.
 """
-function print_final_status(prof; verbosity=1, write_output=false)
+function print_final_status(prof; verbosity=1, iter=size(prof.L_train, 2), write_output=false)
     total_time = sum(prof.timings) + sum(prof.val_times)
     forward_time = sum(prof.timings[:, :, 1])
     backward_time = sum(prof.timings[:, :, 2])
     update_time = sum(prof.timings[:, :, 3])
     val_time = sum(prof.val_times)
 
-    final_train_loss = mean(prof.L_train[:, end])
-    final_val_loss = prof.L_val[end]
+    # Losses of iteration `iter` (the last one, or the restored one with early stopping)
+    final_train_loss = mean(prof.L_train[:, iter])
+    final_val_loss = prof.L_val[iter]
+    final_train_loss_MAE = mean(prof.L_train_MAE[:, iter])
+    final_val_loss_MAE = prof.L_val_MAE[iter]
+    final_train_loss_BG = mean(prof.L_train_BG[:, iter])
+    final_val_loss_BG = prof.L_val_BG[iter]
     if verbosity > 0
         lines = String["", "========================================", "Run Finished!",
-                       @sprintf("Final Train Loss: %.6f", final_train_loss)]
-        if final_val_loss ≠ 0; push!(lines, @sprintf("Final Val Loss: %.6f", final_val_loss)); end
+                       @sprintf("Final Train Loss: %.6f", final_train_loss),
+                       @sprintf("Final Train MAE: %.6f", final_train_loss_MAE),
+                       @sprintf("Final Train BG: %.6f", final_train_loss_BG)]
+        if final_val_loss ≠ 0
+            push!(lines, @sprintf("Final Val Loss: %.6f", final_val_loss), @sprintf("Final Val MAE: %.6f", final_val_loss_MAE),
+                  @sprintf("Final Val BG: %.6f", final_val_loss_BG))
+        end
         push!(lines, "Total Time: " * format_duration(total_time))
         if verbosity > 1
             push!(lines, "Forward Time: " * format_duration(forward_time))
@@ -295,22 +322,22 @@ function save(prof::HamsterProfiler, rank=0; filename="hamster_out.h5")
         h5open(filename, "cw") do file
             replace_dataset!(file, "L_train", prof.L_train)
             replace_dataset!(file, "L_val", prof.L_val)
+            replace_dataset!(file, "L_train_MAE", prof.L_train_MAE)
+            replace_dataset!(file, "L_val_MAE", prof.L_val_MAE)
+            replace_dataset!(file, "L_train_BG", prof.L_train_BG)
+            replace_dataset!(file, "L_val_BG", prof.L_val_BG)
             replace_dataset!(file, "timings", prof.timings)
             replace_dataset!(file, "val_times", prof.val_times)
             replace_dataset!(file, "param_values", prof.param_values)
 
             if length(prof.L_train_system) > 1
-                for (system, L_train_system) in prof.L_train_system
+                # Losses per system, in the group of the system
+                per_system = (("L_train", prof.L_train_system), ("L_val", prof.L_val_system),
+                              ("L_train_MAE", prof.L_train_system_MAE), ("L_val_MAE", prof.L_val_system_MAE),
+                              ("L_train_BG", prof.L_train_system_BG), ("L_val_BG", prof.L_val_system_BG))
+                for (name, losses) in per_system, (system, L_system) in losses
                     g = haskey(file, system) ? file[system] : create_group(file, system)
-                    if haskey(file, system)
-                        replace_dataset!(g, "L_train", L_train_system)
-                    end
-                end
-                for (system, L_val_system) in prof.L_val_system
-                    g = haskey(file, system) ? file[system] : create_group(file, system)
-                    if haskey(file, system)
-                        replace_dataset!(g, "L_val", L_val_system)
-                    end
+                    replace_dataset!(g, name, L_system)
                 end
             end
 

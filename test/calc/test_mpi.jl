@@ -28,7 +28,7 @@ end
     end
 end
 
-include("fit_helpers.jl")
+@isdefined(validated_md_fit_config) || include("fit_helpers.jl")
 @testset "MPI: validated fit with fewer validation structures than ranks" begin
     mktempdir() do dir
         finished, exitcode, output = run_with_two_ranks("valsplit", dir, timeout=900)

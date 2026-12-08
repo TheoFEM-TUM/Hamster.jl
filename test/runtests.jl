@@ -141,6 +141,7 @@ if test_all || test_only == "calc"
         include("calc/test_localization.jl")
         include("calc/test_hyperopt.jl")
         include("calc/test_universal.jl")
+        include("calc/test_fit_options.jl")
         include("calc/test_mpi.jl")
     end
 end

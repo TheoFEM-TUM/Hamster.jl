@@ -34,6 +34,16 @@ The routine iteratively adjusts model parameters to minimize the loss over a tra
    - Execute `optimize_model!`, iterating over training and validation data to update model parameters.  
    - On rank 0, optionally write optimized parameters to output files.
 
+# Several systems (universal mode)
+
+- The structures of all systems are distributed over the ranks such that every rank gets about the same number of
+  Hamiltonian matrix elements (`get_system_costs`).
+- With `val_xdatcar`, the validation structures are all configurations of that file (or `val_config_inds`), else
+  round(`Nconf` × `val_ratio`) configurations of `xdatcar` that are not in the training set.
+- Every structure has its own loss (see `Losses`): band weights from the valence band maximum `<system>/N_VBM` of the
+  eigenvalue data (if present), energy offsets per system, and the weight `pc_weight` of primitive-cell systems.
+- With `target_directory`, systems with a directory `DATA/<system>/LOPTICS` use the fixed TB parameters of its `params.dat`.
+
 # Required Inputs
 
 - **Structural configurations**:  
@@ -67,19 +77,27 @@ function run_calculation(::Val{:optimization}, comm, conf::Config; rank=0, nrank
       active_rank = MPI.Comm_rank(comm_active)
       active_size = MPI.Comm_size(comm_active)
       Rs = get_translation_vectors_for_hr_fit(conf)
+      # Systems with fixed parameters of their own (target_directory): one directory per training structure
+      target_dir = get_target_directory(conf)
+      local_subdirs = if target_dir ≠ "missing"
+         subdirs_dict = get_subdirs(target_dir, collect(keys(local_train_inds)))
+         [get(subdirs_dict, system, "missing") for (system, inds) in local_train_inds for _ in inds]
+      else
+         nothing
+      end
       ham_train, train_strcs, train_bases = build_hamiltonian(conf, comm_active, local_train_inds, mode=get_train_mode(conf), Rs=Rs,
-                                                    rank=active_rank, nranks=active_size, label="training set",
-                                                    write_summary=write_output, training=true)
+                                                    reindex=true, rank=active_rank, nranks=active_size, label="training set",
+                                                    write_summary=write_output, training=true, subdirs=local_subdirs)
       # Only the ranks with validation structures build the validation model (its constructors use collective calls)
       has_val = !isempty(local_val_inds)
       comm_val = MPI.Comm_split(comm_active, has_val ? 1 : nothing, active_rank)
       val_rank, val_size = has_val ? (MPI.Comm_rank(comm_val), MPI.Comm_size(comm_val)) : (active_rank, active_size)
       ham_val, val_strcs, val_bases = build_hamiltonian(conf, comm_val, local_val_inds, mode=get_val_mode(conf), Rs=Rs,
-                                                rank=val_rank, nranks=val_size, label="validation set",
+                                                reindex=true, rank=val_rank, nranks=val_size, label="validation set",
                                                 xdatcar=get_val_xdatcar(conf), sc_poscar=get_val_poscar(conf),
                                                 write_summary=write_output, ml_data_points=get_ml_data_points(ham_train, conf),
                                                 keep_rllm=true)    # the radial tables of the training set stay
-      
+
       Nε_train = get_number_of_bands_per_structure(train_bases, local_train_inds, soc=get_soc(conf))
       Nε_val = get_number_of_bands_per_structure(val_bases, local_val_inds, soc=get_soc(conf))
 
@@ -99,7 +117,9 @@ function run_calculation(::Val{:optimization}, comm, conf::Config; rank=0, nrank
             log_to_hamster_out(@sprintf("Training data: %d eigenvalues and %d k-points per structure", Nε, Nk))
          end
       end
-      optim = GDOptimizer(Nε, Nk, conf, val_weights=val_weights)
+      # The weights of the config only if all training structures have the same number of bands and k-points (as main)
+      optim = per_structure_optimizer(dl, local_train_inds, local_val_inds, comm_active, conf, val_weights=val_weights,
+                                      weights=(Nε, Nk) ≠ (0, 0))
       Nbatch = get_number_of_batches(get_nbatch(conf), ham_train.Nstrc, comm_active, rank=active_rank)
       prof = HamsterProfiler(3, conf, Nbatch=Nbatch)
 
@@ -117,4 +137,43 @@ function run_calculation(::Val{:optimization}, comm, conf::Config; rank=0, nrank
    MPI.Barrier(comm)
 
    return prof
+end
+
+"""
+    per_structure_optimizer(dl, local_train_inds, local_val_inds, comm, conf=get_empty_config(); val_weights=get_val_weights(conf), weights=true) -> GDOptimizer
+
+`GDOptimizer` with one loss per training and validation structure of the data loader `dl` (see `Losses`): the number of
+bands and k-points of the data, the valence band maximum (`N_VBM`) and the core bands (`N_core_min`) of the eigenvalue
+files of the training and validation data, the weight (`pc_weight`, `pc_weight_val`) and the system of every structure.
+"""
+function per_structure_optimizer(dl, local_train_inds, local_val_inds, comm, conf=get_empty_config(); val_weights=get_val_weights(conf), weights=true)
+   per_structure(values, inds) = mapreduce(vcat, inds, init=Any[]) do (system, config_inds)
+      fill(values isa AbstractDict ? values[system] : system, length(config_inds))
+   end
+   Nε_train, Nk_train = get_neig_and_nk_per_structure(dl.train_data)
+   Nε_val, Nk_val = get_neig_and_nk_per_structure(dl.val_data)
+   N_VBM_train = per_structure(get_VBM_per_structure(local_train_inds, path=get_train_data(conf)), local_train_inds)
+   N_VBM_val = per_structure(get_VBM_per_structure(local_val_inds, path=get_val_data(conf)), local_val_inds)
+   N_core_train = per_structure(get_core_band_min_per_structure(local_train_inds, path=get_train_data(conf)), local_train_inds)
+   N_core_val = per_structure(get_core_band_min_per_structure(local_val_inds, path=get_val_data(conf)), local_val_inds)
+   N_weight_train = per_structure(get_weight_per_structure(local_train_inds, pc_weight=get_pc_weight(conf)), local_train_inds)
+   N_weight_val = per_structure(get_weight_per_structure(local_val_inds, pc_weight=get_pc_weight_val(conf)), local_val_inds)
+   systems_train = per_structure(nothing, local_train_inds)
+   systems_val = per_structure(nothing, local_val_inds)
+
+   return GDOptimizer(Nε_train, Nk_train, Nε_val, Nk_val, N_VBM_train, N_VBM_val,
+                      N_core_train, N_core_val, N_weight_train, N_weight_val, systems_train, systems_val, conf, val_weights=val_weights,
+                      weights=weights)
+end
+
+"""
+    get_subdirs(target_dir, systems) -> Dict{String, String}
+
+The directory `target_dir/DATA/<system>/LOPTICS` of every system that has a directory in `target_dir/DATA` (except
+`plots` and `tmp`), with the fixed TB parameters (`params.dat`) of the system (see `target_directory`).
+"""
+function get_subdirs(target_dir::String, systems)
+   data_dir = joinpath(target_dir, "DATA")
+   matnames = [d for d in readdir(data_dir) if isdir(joinpath(data_dir, d)) && d ∉ ("plots", "tmp")]
+   return Dict(name => joinpath(data_dir, name, "LOPTICS") for name in matnames if name in systems)
 end
