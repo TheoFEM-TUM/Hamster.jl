@@ -20,9 +20,12 @@ k-space Hamiltonians stay sparse and a sparse eigensolver computes the `neig` ei
 (returned in ascending order). Place `eig_target` in the band gap to obtain the states at the band edges. The solver is
 chosen with `eigsolver` (formerly `diag_method`, which is still accepted):
 
-- `shift-invert` (default): Krylov-Schur on (H - σ)⁻¹, with a sparse LU factorization (UMFPACK via Arpack on the CPU,
+- `shift-invert` (default): Krylov-Schur on (H - σ)⁻¹ (KrylovKit), with a sparse LU factorization (UMFPACK on the CPU,
   cuDSS on the GPU). Robust and fast for small and medium systems; the memory of the factorization grows faster than
-  linearly with the system size.
+  linearly with the system size. The eigenvectors are orthonormal, also within degenerate subspaces.
+- `shift-invert-arpack`: ARPACK on (H - σ)⁻¹, the CPU default of earlier versions (on the GPU the same as
+  `shift-invert`). Same eigenvalues, but the eigenvectors of degenerate states are not orthogonal, which matters for
+  quantities built from eigenvectors (e.g. the spectral weights of the [band unfolding](@ref unfold-post-processing)).
 - `chebyshev`: Chebyshev-filtered subspace iteration on (H - σ)². Only products of H with blocks of vectors are needed,
   so the memory grows linearly with the system size and the solver is threaded on the CPU and runs on GPUs
   (`device = gpu`). Recommended for large supercells, in particular for few eigenvalues.
@@ -53,7 +56,7 @@ The results are written to `localization.h5` after every structure (one group pe
 [`Hamster.write_localization`](@ref)), and a summary (mean gap, mean PR of the VBM and CBM) is appended to
 `hamster.out`. The stored `species_counts` normalize the PR per sublattice, e.g. PR / N_Br of the VBM. Each state is
 reduced to its atom weights right after the diagonalization, so the memory stays linear in the number of atoms;
-eigenvectors are written to `vs.dat` only with `save_vecs = true`. The PR of a degenerate state depends on the basis
+eigenvectors are written to `vs.h5` only with `save_vecs = true`. The PR of a degenerate state depends on the basis
 chosen within the degenerate subspace (with SOC, Kramers pairs have the same atom weights).
 
 For large cells (thousands of atoms), use the sparse diagonalization (`sp_diag = true`) with the `shift-invert` or
