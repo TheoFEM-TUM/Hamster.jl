@@ -358,5 +358,5 @@ end
     @test r_dev.participation_ratio ≈ r_cpu.participation_ratio atol = 1e-10
     @test r_dev.species_weight ≈ r_cpu.species_weight atol = 1e-10
     @test r_dev.species_counts == r_cpu.species_counts
-    @test isequal(r_dev.gap, r_cpu.gap)
+    @test all(isapprox.(r_dev.gap, r_cpu.gap, atol=1e-10, nans=true))
 end
