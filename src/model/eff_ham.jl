@@ -209,14 +209,14 @@ function write_params(eff_ham::EffectiveHamiltonian, conf=get_empty_config())
 end
 
 """
-    get_ewald_reference(eff_ham) -> Vector{Tuple{String, Float64}} or nothing
+    get_ewald_reference(eff_ham)
 
-The species means subtracted from the Ewald potentials of `eff_ham` (`mean_entries`), e.g. of the training set, which
-the validation set uses as its reference with `centering = reference`; `nothing` without Ewald model.
+The species means subtracted from the Ewald potentials of `eff_ham` (`EwaldOnsites.means`), e.g. of the training set,
+which the validation set uses with `centering = reference`; `nothing` without Ewald model.
 """
 function get_ewald_reference(eff_ham)
     n = findfirst(m -> m isa EwaldOnsites, eff_ham.models)
-    return isnothing(n) ? nothing : mean_entries(eff_ham.models[n])
+    return isnothing(n) ? nothing : eff_ham.models[n].means
 end
 
 function get_ml_data_points(eff_ham, conf=get_empty_config(); tb_model=get_tb_model(conf), ml_model=get_ml_model(conf))

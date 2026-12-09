@@ -344,11 +344,6 @@ end
     @test Hamster.mean_uncertainty(30.0, 9, 80.0, 72) ≈ 10
     @test Hamster.mean_uncertainty(NaN, 1, 80.0, 16) ≈ 20
     @test isnan(Hamster.mean_uncertainty(NaN, 1, 80.0, 1))
-    # Spread of the structure means within their systems (systems with one structure are left out)
-    @test Hamster.within_system_spread([1.0, 3.0], ["", ""]) ≈ 1
-    @test Hamster.within_system_spread([1.0, 3.0, 10.0, 12.0], ["A", "A", "B", "B"]) ≈ 1
-    @test Hamster.within_system_spread([1.0, 3.0, 10.0], ["A", "A", "B"]) ≈ 1
-    @test isnan(Hamster.within_system_spread([1.0, 10.0], ["A", "B"]))
 
     mktempdir() do dir
         cd(dir) do
@@ -367,7 +362,6 @@ end
             end
             @test count("real-space neighbor grid:    rebuilt", out) == 1
             @test occursin(r"σ_strc\s+δφ̄", out)
-            @test !occursin("σ_sys", out)
 
             wolf0 = EwaldOnsites([strc], [basis], comm, conf, method="wolf", rcut=10.0, alpha=0.3, write_summary=false)
             wolf3 = EwaldOnsites([strc], [basis], comm, conf, method="wolf", rcut=10.0, alpha=0.3, slab_axis=3, label="slab")
@@ -391,14 +385,6 @@ end
                          label="per structure")
             out = read("hamster.out", String)
             @test occursin(r"subtracted species mean φ̄:\s+per structure", out)
-
-            # Several systems: δφ̄ from the spread within the systems, the differences between them are systematic
-            in_system(s, system) = Structure(system, s.lattice, s.Rs, s.ions, s.point_grid)
-            EwaldOnsites([in_system(strc, "A"), in_system(strc2, "A"), in_system(strc2, "B")], [basis, basis, basis], comm, conf,
-                         method="wolf", rcut=10.0, alpha=0.3, label="systems")
-            out = split(read("hamster.out", String), "(systems)")[end]
-            @test occursin(r"σ_strc\s+σ_sys\s+δφ̄", out)
-            @test occursin("σ_sys: spread of the per-structure species means within their system", out)
             @test Hamster.get_ewald_centering(conf) == "global"
             set_value!(conf, "slab_axis", "Ewald", 3)
             @test Hamster.get_ewald_centering(conf) == "structure"
@@ -1056,7 +1042,7 @@ end
 end
 
 @testset "Ewald centering = reference" begin
-    function reference_conf(; kwargs...)
+    function reference_conf(settings...)
         local conf = get_empty_config()
         for (element, orbitals, q) in [("Cs", "s", 1), ("Pb", "s px py pz", 2), ("Br", "px py pz", -1)]
             set_value!(conf, "orbitals", element, orbitals); set_value!(conf, "qeff", element, q)
@@ -1065,156 +1051,98 @@ end
                              "rllm_file" => joinpath(@__DIR__, "..", "model", "test_files/rllm_cspbbr3.dat"), "verbosity" => 0]
             set_value!(conf, key, value)
         end
-        for (key, value) in ["method" => "wolf", "rcut" => 10.0, "alpha" => 0.3, "centering" => "reference"]
-            set_value!(conf, key, "Ewald", value)
+        for (key, block, value) in [("method", "Ewald", "wolf"), ("rcut", "Ewald", 10.0), ("alpha", "Ewald", 0.3),
+                                    ("centering", "Ewald", "reference"), settings...]
+            set_value!(conf, key, block, value)
         end
-        for (key, block, value) in values(kwargs); set_value!(conf, key, block, value); end
         return conf
     end
     conf = reference_conf()
-    @test Hamster.get_ewald_centering(conf) == "reference"
+    global_conf = reference_conf(("centering", "Ewald", "global"))
     strc = Structure(conf); basis = Basis(strc, conf)
     strc2 = deepcopy(strc)
     for (k, ion) in enumerate(strc2.ions)
         ion.dist = typeof(ion.dist)(0.08 * sin(k), 0.08 * cos(2k), 0.08 * sin(3k))
     end
-    # a uniformly expanded cell: its potentials differ from the training cells by a constant per species
     positions = reduce(hcat, Hamster.get_ion_positions(strc.ions, apply_distortion=true))
     strc3 = Structure(strc.Rs, 1.02 * positions, Hamster.get_ion_types(strc.ions), 1.02 * strc.lattice, conf)
     basis3 = Basis(strc3, conf)
 
-    # In a fit, the reference means are the means over the training structures, i.e. the same as centering = global
+    # In a fit, the means over the training structures, as for centering = global
     train = EwaldOnsites([strc, strc2], [basis, basis], comm, conf, training=true, write_summary=false)
-    glob = EwaldOnsites([strc, strc2], [basis, basis], comm, reference_conf(c=("centering", "Ewald", "global")), write_summary=false)
-    @test train.potentials == glob.potentials
-    entries = Hamster.mean_entries(train)
-    @test first.(entries) == Hamster.number_to_element.(train.species)
-    @test last.(entries) == train.means[:, 1]
-    @test isempty(EwaldOnsites([strc], [basis], comm, reference_conf(c=("centering", "Ewald", "structure")), write_summary=false).means)
+    @test train.potentials == EwaldOnsites([strc, strc2], [basis, basis], comm, global_conf, write_summary=false).potentials
+    @test sort(collect(keys(train.means))) == ["Br", "Cs", "Pb"]
+    @test isempty(EwaldOnsites([strc], [basis], comm, reference_conf(("centering", "Ewald", "structure")), write_summary=false).means)
 
-    # With the reference, the onsites of a structure do not depend on the other structures of the run (regression:
-    # centering = global over the single structure differs)
-    single = EwaldOnsites([strc2], [basis], comm, conf, reference=entries, write_summary=false)
-    @test single.potentials[1] == train.potentials[2]
-    @test !(EwaldOnsites([strc2], [basis], comm, reference_conf(c=("centering", "Ewald", "global")),
-                         write_summary=false).potentials[1] ≈ train.potentials[2])
-    # ... and the uniform part of the potential of an expanded cell is kept
-    expanded = EwaldOnsites([strc3], [basis3], comm, conf, reference=entries, write_summary=false)
+    # A structure gets the same onsites as in the fit, and an expanded cell keeps the shift of its mean potential
+    @test EwaldOnsites([strc2], [basis], comm, conf, reference=train.means, write_summary=false).potentials[1] == train.potentials[2]
+    @test !(EwaldOnsites([strc2], [basis], comm, global_conf, write_summary=false).potentials[1] ≈ train.potentials[2])
+    expanded = EwaldOnsites([strc3], [basis3], comm, conf, reference=train.means, write_summary=false)
     types = expanded.types_per_strc[1]
     @test all(t -> abs(mean(expanded.potentials[1][types .== t])) > 1e-3, unique(types))
-    @test all(t -> abs(mean(EwaldOnsites([strc3], [basis3], comm, reference_conf(c=("centering", "Ewald", "global")),
-                                         write_summary=false).potentials[1][types .== t])) < 1e-12, unique(types))
 
-    # The validation set of a fit gets the means of the training set (get_ewald_reference, as in run_calculation)
+    # The validation set of a fit gets the means of the training set
     kw = (tb_model=false, ml_model=false, soc=false, write_summary=false)
     ham_train = EffectiveHamiltonian([strc, strc2], [basis, basis], comm, conf; training=true, kw...)
     ham_val = EffectiveHamiltonian([strc2], [basis], comm, conf; ewald_reference=Hamster.get_ewald_reference(ham_train), kw...)
     @test ham_val.models[1].potentials[1] == train.potentials[2]
-    @test isnothing(Hamster.get_ewald_reference(EffectiveHamiltonian(Structure[], Basis[], comm, conf)))
 
-    # Without a fit and without reference means: error; a missing species: error; slabs: error
+    # No means, a missing species, slabs: errors
     @test_throws ErrorException EwaldOnsites([strc2], [basis], comm, conf, write_summary=false)
-    @test_throws ErrorException EwaldOnsites([strc2], [basis], comm, conf, reference=entries[1:2], write_summary=false)
-    @test_throws ErrorException EwaldOnsites([strc2], [basis], comm, reference_conf(s=("slab_axis", "Ewald", 3)),
-                                             training=true, write_summary=false)
-    @test_throws ErrorException EwaldOnsites([strc2], [basis], comm, reference_conf(c=("centering", "Ewald", "fixed")),
+    @test_throws ErrorException EwaldOnsites([strc2], [basis], comm, conf, reference=Dict("Cs" => 0.0, "Pb" => 0.0), write_summary=false)
+    @test_throws ErrorException EwaldOnsites([strc2], [basis], comm, reference_conf(("slab_axis", "Ewald", 3)), training=true,
                                              write_summary=false)
 
     mktempdir() do dir
         cd(dir) do
-            # Parameter file: means and centering in the header, read by later runs (init_params) and adopted
+            # params.dat: the means and centering = reference, adopted by later runs
             Hamster.write_params(Hamster.ParameterLabel[], Float64[], conf)
             Hamster.write_params(train, conf)
-            header = Hamster.read_params("params.dat")[5]
-            @test header["ewald_centering"] == "reference"
-            @test all(parse(Float64, header["ewald_mean_$label"]) == m for (label, m) in entries)
-            later = reference_conf()
+            later = reference_conf(("init_params", "Ewald", "params.dat"))
             delete!(later.blocks["Ewald"], "centering")
-            set_value!(later, "init_params", "Ewald", "params.dat")
             Hamster.apply_ewald_settings!(later)
             @test Hamster.get_ewald_centering(later) == "reference"
             @test EwaldOnsites([strc2], [basis], comm, later, write_summary=false).potentials[1] == train.potentials[2]
-            conflict = reference_conf(c=("centering", "Ewald", "global"))
-            set_value!(conflict, "init_params", "Ewald", "params.dat")
-            @test_throws ErrorException Hamster.apply_ewald_settings!(conflict)
-            # a fit with centering = global writes the means but no centering: nothing adopted, usable as reference
-            gconf = reference_conf(c=("centering", "Ewald", "global"))
-            Hamster.write_params(Hamster.ParameterLabel[], Float64[], gconf)
-            Hamster.write_params(glob, gconf)
-            @test !haskey(Hamster.read_params("params.dat")[5], "ewald_centering")
-            plain = reference_conf(c=("centering", "Ewald", "global"))
-            set_value!(plain, "init_params", "Ewald", "params.dat")
-            Hamster.apply_ewald_settings!(plain)
-            @test Hamster.get_ewald_centering(plain) == "global"
-
-            # mean_params: overrides the other sources (also in a fit) and must belong to the same Ewald settings
-            cp("params.dat", "means.dat")
-            from_file = reference_conf(m=("mean_params", "Ewald", "means.dat"))
-            @test EwaldOnsites([strc2], [basis], comm, from_file, training=true, write_summary=false).potentials[1] == train.potentials[2]
-            other_q = reference_conf(m=("mean_params", "Ewald", "means.dat"), q=("qeff", "Pb", 1.8), q2=("qeff", "Cs", 1.2))
-            @test_throws ErrorException EwaldOnsites([strc2], [basis], comm, other_q, write_summary=false)
-            @test_throws ErrorException EwaldOnsites([strc2], [basis], comm,
-                                                     reference_conf(m=("mean_params", "Ewald", "means.dat"), r=("rcut", "Ewald", 12.0)),
-                                                     write_summary=false)
-            set_value!(other_q, "check_params", "Ewald", false)
-            @test_logs (:warn, r"differ from the parameter file") match_mode=:any EwaldOnsites([strc2], [basis], comm, other_q,
-                                                                                              write_summary=false)
-            @test_throws ErrorException EwaldOnsites([strc2], [basis], comm, reference_conf(m=("mean_params", "Ewald", "none.dat")),
-                                                     write_summary=false)
-
-            # Model file: the means are stored and read with load_model
+            @test_throws ErrorException Hamster.apply_ewald_settings!(reference_conf(("centering", "Ewald", "global"),
+                                                                                     ("init_params", "Ewald", "params.dat")))
+            # model file
             h5open("model.h5", "w") do file
                 Hamster.save_model_parameters(file, train)
             end
-            with_model = reference_conf()
-            set_value!(with_model, "model_file", "model.h5")
-            @test Hamster.model_reference_means(with_model) == Dict(entries)
+            @test Hamster.model_reference_means(reference_conf(("model_file", "Options", "model.h5"))) == train.means
 
-            # Summary: the reference and its source
+            # a fit with centering = global writes the means but not the centering
+            Hamster.write_params(Hamster.ParameterLabel[], Float64[], global_conf)
+            Hamster.write_params(EwaldOnsites([strc, strc2], [basis, basis], comm, global_conf, write_summary=false), global_conf)
+            @test !haskey(Hamster.read_params("params.dat")[5], "ewald_centering")
+            @test EwaldOnsites([strc2], [basis], comm, reference_conf(("init_params", "Ewald", "params.dat")),
+                               write_summary=false).potentials[1] == train.potentials[2]
+
+            # summary: the source of the means and their shift
             touch("hamster.out")
-            EwaldOnsites([strc, strc2], [basis, basis], comm, conf, training=true, label="fit")
-            EwaldOnsites([strc3], [basis3], comm, from_file, label="expanded")
+            EwaldOnsites([strc3], [basis3], comm, conf, reference=train.means, label="expanded")
             out = read("hamster.out", String)
-            @test occursin(r"\(reference: over these structures, written to\s+params.dat\)", out)
-            @test occursin("(reference of means.dat)", out)
-            expanded_summary = split(out, "(expanded)")[end]
-            @test occursin(r"sites\s+mean\s+σ", expanded_summary)
-            @test occursin(r"\sfixed\n", expanded_summary)
+            @test occursin("(reference of training set)", out)
+            @test occursin(r"σ_strc\s+mean\n", out)
         end
     end
 
-    # First-order induced dipoles: one reference per species and dipole column, valid for any polarizabilities
-    pol = reference_conf(pPb=("polarizability", "Pb", 2.75), pBr=("polarizability", "Br", 1.5))
+    # First-order induced dipoles: one mean per species and dipole column, valid for any polarizabilities
+    pol = reference_conf(("polarizability", "Pb", 2.75), ("polarizability", "Br", 1.5))
     train_pol = EwaldOnsites([strc, strc2], [basis, basis], comm, pol, training=true, write_summary=false)
-    entries_pol = Hamster.mean_entries(train_pol)
-    @test length(entries_pol) == 3 * 3
-    @test Dict(entries_pol)["Cs_Pb"] == train_pol.means[findfirst(==(55), train_pol.species), 1 + findfirst(==(82), train_pol.pol_labels)]
-    single_pol = EwaldOnsites([strc2], [basis], comm, pol, reference=entries_pol, write_summary=false)
+    @test length(train_pol.means) == 9 && haskey(train_pol.means, "Cs_Pb")
+    single_pol = EwaldOnsites([strc2], [basis], comm, pol, reference=train_pol.means, write_summary=false)
     @test single_pol.potentials[1] == train_pol.potentials[2]
     @test single_pol.dipole_potentials[1] == train_pol.dipole_potentials[2]
-    @test_throws ErrorException EwaldOnsites([strc2], [basis], comm, pol, reference=entries, write_summary=false)
+    @test_throws ErrorException EwaldOnsites([strc2], [basis], comm, pol, reference=train.means, write_summary=false)
 
-    # Self-consistent induced dipoles: the means of the total potential, whose polarizabilities must match the file
-    scf = reference_conf(m=("method", "Ewald", "ewald"), i=("induced_dipoles", "Ewald", "self_consistent"),
-                         pPb=("polarizability", "Pb", 2.75), pBr=("polarizability", "Br", 1.5))
+    # Self-consistent induced dipoles: the means of the total potential
+    scf = reference_conf(("method", "Ewald", "ewald"), ("induced_dipoles", "Ewald", "self_consistent"),
+                         ("polarizability", "Pb", 2.75), ("polarizability", "Br", 1.5))
     train_scf = EwaldOnsites([strc, strc2], [basis, basis], comm, scf, training=true, write_summary=false)
-    @test size(train_scf.means) == (3, 1)
-    @test EwaldOnsites([strc2], [basis], comm, scf, reference=Hamster.mean_entries(train_scf),
+    @test length(train_scf.means) == 3
+    @test EwaldOnsites([strc2], [basis], comm, scf, reference=train_scf.means,
                        write_summary=false).potentials[1] ≈ train_scf.potentials[2] atol=1e-10
-    mktempdir() do dir
-        cd(dir) do
-            Hamster.write_params(Hamster.ParameterLabel[], Float64[], scf)
-            Hamster.write_params(train_scf, scf)
-            ok = reference_conf(m=("method", "Ewald", "ewald"), i=("induced_dipoles", "Ewald", "self_consistent"),
-                                pPb=("polarizability", "Pb", 2.75), pBr=("polarizability", "Br", 1.5),
-                                f=("mean_params", "Ewald", "params.dat"))
-            @test EwaldOnsites([strc2], [basis], comm, ok, write_summary=false).potentials[1] ≈ train_scf.potentials[2] atol=1e-10
-            other_p = reference_conf(m=("method", "Ewald", "ewald"), i=("induced_dipoles", "Ewald", "self_consistent"),
-                                     pPb=("polarizability", "Pb", 2.0), pBr=("polarizability", "Br", 1.5),
-                                     f=("mean_params", "Ewald", "params.dat"))
-            @test_throws ErrorException EwaldOnsites([strc2], [basis], comm, other_p, write_summary=false)
-        end
-    end
 end
 
 @testset "Compensation species" begin

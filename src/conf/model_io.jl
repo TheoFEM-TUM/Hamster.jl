@@ -119,7 +119,6 @@ function save_model_config(file, ham, conf)
             group = create_group(file, "config/blocks/$block")
             for (key, value) in values
                 block == "ML" && key in ML_RUN_SETTINGS && continue
-                block == "Ewald" && key == "mean_params" && continue    # the reference means are stored in the model
                 group[key] = value
             end
         end
@@ -144,11 +143,10 @@ end
 function save_model_parameters(file, model::EwaldOnsites)
     file["model/ewald/labels"] = vcat(["$t,$l" for (t,l) in model.coupling_labels], ["pol,$t" for t in model.pol_labels])
     file["model/ewald/params"] = model.params
-    entries = mean_entries(model)       # reference means of centering = reference (also stored for centering = global)
-    if !isempty(entries)
-        file["model/ewald/mean_labels"] = first.(entries)
-        file["model/ewald/means"] = last.(entries)
-    end
+    labels = sort(collect(keys(model.means)))
+    isempty(labels) && return nothing
+    file["model/ewald/mean_labels"] = labels
+    file["model/ewald/means"] = [model.means[l] for l in labels]
 end
 function save_model_parameters(file, model::Union{HamiltonianKernel,HamiltonianKernelPrecalced})
     points = model isa HamiltonianKernel ? model.data_points : model.kp.datapoints
@@ -296,9 +294,8 @@ end
 """
     model_reference_means(conf) -> Dict{String, Float64}
 
-The species means subtracted from the Ewald potentials in the fit (`mean_entries`), stored in the model file
-`model_file` and read with `centering = reference` (`reference_means`); empty for model files without them (written
-before, or fitted with `centering = structure`).
+The species means subtracted from the Ewald potentials in the fit (`EwaldOnsites.means`), stored in the model file
+`model_file` and read with `centering = reference` (`reference_means`); empty for model files without them.
 """
 function model_reference_means(conf)
     h5open(get_model_file(conf), "r") do file

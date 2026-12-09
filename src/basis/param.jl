@@ -210,9 +210,8 @@ Writes the tight-binding (TB) parameters, system configuration, and optional spi
 - `ewald_types`, `ewald_parameters`: Ewald coupling per ion type or per ion type and orbital angular momentum (optional),
   written as `ewald_<type>` or `ewald_<type>_<l>` lines with `<l>` = s, p or d (e.g. `ewald_Pb_s`).
 - `pol_types`, `pol_parameters`: polarizability per ion type (optional), written as `polarizability_<type>` lines.
-- `ewald_settings`: Ewald method, rcut, α, `epsilon_inf`, `induced_dipoles`, `centering` (written only if `reference`),
-  charges and the subtracted species means (`mean`, `(label, value)` pairs, see `mean_entries`) (optional, see
-  `ewald_settings`), written to the header.
+- `ewald_settings`: Ewald method, rcut, α, `epsilon_inf`, `induced_dipoles`, `centering` (only `reference`), charges
+  and the subtracted species means `means` (optional, see `ewald_settings`), written to the header.
 
 # File Format
 The file written contains the following:
@@ -256,7 +255,7 @@ function write_params(parameters::Vector, parameter_values::Vector, ion_types::V
         for (type, q) in ewald_settings.qeff
             println(file, "  ewald_qeff_$type = ", q)
         end
-        for (label, value) in get(ewald_settings, :mean, ())
+        for (label, value) in sort(collect(get(ewald_settings, :means, Dict())))
             println(file, "  ewald_mean_$label = ", value)
         end
     end

@@ -345,12 +345,6 @@ block. For `method = ewald`, `rcut` and `alpha` only affect the numerics and are
 `qeff` are. With `epsilon_inf ≠ 1`, `ewald_epsilon_inf` is written to the header, and `epsilon_inf` and `alpha` are
 taken from it as well.
 
-The species means subtracted from the potentials (see [Mean Centering](#Mean-Centering)) are written as
-`ewald_mean_<element>` lines (with first-order induced dipoles also `ewald_mean_<element>_<polarizable element>` for
-the dipole potential of each polarizable species), for `centering = global` and `reference`. With
-`centering = reference`, the header also has `ewald_centering = reference`, which later runs take over like the other
-settings.
-
 ## Mean Centering
 
 The electrostatic potential is only defined up to a constant.
@@ -376,35 +370,14 @@ This ensures:
   couplings ``\gamma_s``, such an offset would shift the onsite energies of the species against each other; for slabs,
   the level of the plane-averaged potential depends on the configuration of the whole slab. In return, a change of the
   mean potential of one species relative to another between structures is removed as well.
-- `reference`: fixed means. In a fit, they are the means over the training structures (the same as `global` for the
-  training set); they are written to `params.dat` and the model file and used for the validation set and all later
-  runs with this model. The onsite corrections of a structure then neither depend on the other structures of the run
-  nor on its size, and the uniform part of the potential is kept: a strained, heated or otherwise different cell
-  keeps the shift of its mean potential relative to the training structures (the column `mean` of the model summary),
-  which `global` and `structure` remove. Use it to compute deformation potentials, temperature-dependent band edges or
-  single large cells with a model fitted on many small ones. It is not available for slabs and clusters, whose
-  potential level depends on the configuration of the whole structure.
-
-With `centering = reference`, the means come from (in this order) the parameter file `mean_params` of the `Ewald` block,
-in a fit from the training structures, from the model file (`load_model`), or from the header of the parameter file of
-the model (`init_params` of the `Ewald` block, otherwise `init_params`). Without any of them Hamster stops. A model
-fitted with `centering = global` can also be used with `centering = reference`: its `params.dat` has the means of its
-training set. Since the means belong to the potentials of the fit, Hamster stops if the Ewald settings of
-`mean_params` (method, `rcut` and `alpha` for Wolf and Zahn, `epsilon_inf`, `induced_dipoles`, charges and, for
-self-consistent dipoles, whose potential is part of the means, the polarizabilities) differ from the config, unless
-`check_params = false`. With first-order induced dipoles, the means of the dipole potentials are stored per polarizable
-species, so they stay valid when the polarizabilities are fitted.
-
-```
-Ewald
-    centering = reference
-    init_params = params.dat        # couplings, settings and reference means of the fit
-end
-```
-
-A model fitted with `global` (the default for bulk) gives the same results as before; switching an existing model to
-`reference` shifts the onsite corrections of a run by the difference between the means of the run and of the training
-set (`mean` in the model summary).
+- `reference`: the means of the fit. A fit subtracts the means over its training structures (as `global`) and writes
+  them to `params.dat` (`ewald_mean_<element>` lines, with first-order induced dipoles also
+  `ewald_mean_<element>_<polarizable element>`) and to the model file; the validation set and later runs subtract
+  these means. The onsite corrections of a structure then do not depend on the other structures of the run, and a
+  uniform shift of the potential, e.g. of a strained or heated cell, is kept (column `mean` of the model summary).
+  The means are read from the model file (`load_model`) or the header of the parameter file of the model
+  (`init_params`), which also sets `centering = reference`. Fits with `global` write the means as well and can be used
+  with `reference` later. Not available for slabs and clusters, whose potential level depends on the whole structure.
 
 ---
 ## Model Summary
@@ -441,10 +414,9 @@ training and the validation set). Settings from the config file are not repeated
 - `couplings γ` lists the couplings (`all`, per species or per species and orbital type, see `coupling`; marked
   `fitted` with `update = true`), and the table has one row per coupling. With induced dipoles, a line
   `polarizabilities (Å³)` follows, and φ in the table includes the dipole potential.
-- `φ̄` is the species mean that is subtracted (see [Mean Centering](#Mean-Centering)). With `centering = global`, it
-  is taken over the structures of the current run, so it can differ between training, validation and later runs. With
-  `reference`, the line names where the means come from, the table has a column `mean` (the mean of Δε, i.e. the shift
-  of the onsite energies relative to the training structures), and `δφ̄` reads `fixed` outside the fit.
+- `φ̄` is the species mean that is subtracted (see [Mean Centering](#Mean-Centering)). It is taken over the structures
+  of the current run, so it can differ between training, validation and later runs; with `centering = reference`
+  outside the fit, the line names the source of the means, and the last column `mean` (the mean of Δε) replaces `δφ̄`.
 - `σ`, `min`, `max` and the 1% / 99% percentiles describe the distribution of the corrections. `max/σ` and `>3σ %`
   show how pronounced the tails are, which is useful to compare large cells with the training cells.
 - `σ_strc` is the spread of the per-structure species means. This part of the correction is lost if the model is built
@@ -454,10 +426,6 @@ training and the validation set). Settings from the config file are not repeated
   It decreases with the number of structures in the run and with the cell size: e.g., for 2x2x2 CsPbBr3 cells (Wolf)
   10 meV with 10 structures, 3 meV with 100 (the band gaps of the two runs differ by about 3 meV) and 30-50 meV for a
   single structure, while the estimate for a single 16x16x16 cell is 1-2 meV.
-- With structures of several systems, the table has a column `σ_sys`: the spread of the per-structure species means
-  within their system (systems with one structure do not count). The differences between systems are systematic, and
-  the onsite parameters of the systems absorb them, so `δφ̄` is estimated from the spread within the systems,
-  `σ_sys / √(number of structures)`.
 
 ## Slabs
 
