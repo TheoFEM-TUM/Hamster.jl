@@ -87,11 +87,11 @@ end
 
     # Test target
     VBM = maximum(Es_dense[4, :]); CBM = minimum(Es_dense[5, :])
-    VBM_sp, _ = diagonalize(Hk_sp, target=VBM, Neig=1)
+    VBM_sp, _ = diagonalize(Hk_sp, target=VBM + 0.01, Neig=1)
     @test size(VBM_sp) == (1, 80)
     @test VBM_sp[1, 20] ≈ VBM
 
-    CBM_sp, _ = diagonalize(Hk_sp, target=CBM, Neig=1)
+    CBM_sp, _ = diagonalize(Hk_sp, target=CBM - 0.01, Neig=1)
     @test size(CBM_sp) == (1, 80)
     @test CBM_sp[1, 20] ≈ CBM
 
