@@ -144,48 +144,51 @@ cells: its amplitude follows from ε∞ and the effective charges, not from the 
 have the right long-range polarization fluctuations: snapshots of a molecular dynamics without long-range electrostatics
 can have unphysically large long-wavelength polarization, which this term turns into large potential fluctuations.
 
-### Non-Adiabatic Cut-Off (`kappa`)
+### Long-Range Filter (`screening_length`)
 
 The onsite energies of a frozen snapshot respond to the instantaneous potential of all ionic displacements, which is
 the adiabatic limit. For long wavelengths this limit fails in polar materials: a charge carrier of effective mass m*
-cannot follow lattice polarization that varies on length scales longer than about 1/q_F, where its kinetic energy
-ħ²q²/2m* drops below the energy ħω_LO of the longitudinal optical phonons. In perturbation theory, the adiabatic
-renormalization of the band edges by the Fröhlich coupling diverges with the density of the phonon wave-vector sampling
-and only the non-adiabatic theory keeps it finite (Poncé et al., J. Chem. Phys. 143, 102813 (2015); Miglio et al.,
-npj Comput. Mater. 6, 167 (2020)). In snapshots of large cells, the static long-wavelength potential fluctuations
-therefore deepen the potential wells, and the band gap of the snapshots keeps decreasing with the cell size. With
-`method = ewald`, the tag `kappa` suppresses these wavelengths in the reciprocal-space part of the Ewald sum,
+cannot follow lattice polarization that varies on length scales where its kinetic energy ħ²q²/2m* drops below the
+energy ħω_LO of the longitudinal optical phonons. In perturbation theory, the adiabatic renormalization of the band
+edges by the Fröhlich coupling diverges with the density of the phonon wave-vector sampling, and only the non-adiabatic
+theory keeps it finite (Poncé et al., J. Chem. Phys. 143, 102813 (2015); Miglio et al., npj Comput. Mater. 6, 167
+(2020)). In snapshots of large cells, the static long-wavelength potential fluctuations therefore deepen the potential
+wells, and the band gap of the snapshots keeps decreasing with the cell size. With `method = ewald`, the tag
+`screening_length` = ℓ filters these wavelengths out of the reciprocal-space part of the Ewald sum,
 
 ```math
-\frac{4\pi}{G^2} \rightarrow \frac{4\pi}{G^2 + \kappa^2},
+\frac{4\pi}{G^2} \rightarrow \frac{4\pi}{G^2 + 1/\ell^2},
 ```
 
 for the potential of the charges and for the field and potential of the induced dipoles (the self-interaction
-corrections follow the same kernel). Components with G ≫ κ, i.e. the local environment and the Bragg components of the
-lattice, are unchanged; components with G ≲ κ are reduced by G²/(G² + κ²). The cut-off acts on top of `epsilon_inf`.
+corrections follow the same kernel). This is the Yukawa form of a screened Coulomb potential, hence the name, but it
+does not describe screening by carriers or electrons (that is `epsilon_inf`): it is a filter that multiplies each
+Fourier component of the long-range potential by G²/(G² + 1/ℓ²). Wavelengths much shorter than 2πℓ, i.e. the local
+environment and the Bragg components of the lattice, are unchanged, the component of wavelength 2πℓ is halved, and
+longer wavelengths are suppressed. The filter acts on top of `epsilon_inf`; 0 (the default) switches it off.
 
 ```bash
 begin Ewald
     method = ewald
     alpha = 0.3
     rcut = 10.0
-    kappa = 0.032
+    screening_length = 30.0
 end
 ```
 
-**Choice of κ.** We recommend the wave vector at which the kinetic energy of the band-edge carriers equals the LO
-phonon energy, ħ²κ²/2m* = ħω_LO:
+**Choice of ℓ.** We recommend the length at which the kinetic energy of the band-edge carriers equals the LO phonon
+energy, ħ²/(2m*ℓ²) = ħω_LO:
 
 ```math
-\kappa = \frac{\sqrt{2 m^* \omega_\mathrm{LO}}}{\hbar} = 0.5123\ \text{Å}^{-1} \sqrt{\frac{m^*}{m_e}\, \frac{\hbar\omega_\mathrm{LO}}{\text{eV}}}.
+\ell = \sqrt{\frac{\hbar}{2 m^* \omega_\mathrm{LO}}} = \frac{1.952\ \text{Å}}{\sqrt{\dfrac{m^*}{m_e}\, \dfrac{\hbar\omega_\mathrm{LO}}{\text{eV}}}}.
 ```
 
-For example, m* = 0.2 mₑ and ħω_LO = 20 meV give κ = 0.032 1/Å, so that wavelengths beyond 2π/κ ≈ 200 Å are suppressed.
+For example, m* = 0.2 mₑ and ħω_LO = 20 meV give ℓ = 31 Å, so that wavelengths beyond 2πℓ ≈ 200 Å are suppressed.
 Both quantities can be taken from the data the model is built on:
 
 - m*: the band-edge effective mass from the band structure of the ideal (or time-averaged) cell, from DFT or from the
   TB part of the model, e.g. from a parabolic fit within a few k_BT of the band edge. For anisotropic bands, use the
-  harmonic mean of the principal masses, 3 / (1/m₁ + 1/m₂ + 1/m₃). One κ acts on both band edges: use the mass of the
+  harmonic mean of the principal masses, 3 / (1/m₁ + 1/m₂ + 1/m₃). One ℓ acts on both band edges: use the mass of the
   carrier of interest, or the mean of the electron and hole masses for the band gap.
 - ħω_LO: the frequency of the LO phonon that couples to the carriers, from a DFPT phonon calculation at Γ including the
   LO–TO splitting (Born effective charges and ε∞, e.g. VASP `LEPSILON` with Phonopy), from infrared or Raman
@@ -193,12 +196,12 @@ Both quantities can be taken from the data the model is built on:
   dynamics run. With several polar modes, use the mode with the largest contribution to 1/ε∞ − 1/ε₀ or an effective
   frequency weighted by these contributions.
 
-κ ∝ √(m* ω_LO), so an uncertainty of 20 % in m* changes κ by 10 %. κ should be small compared with α; it only affects
-cells larger than about 2π/κ and can usually be set without changing the fit to small training cells. It is written to
-the parameter file (see below), so a model fitted with κ is used with the same κ; to add a cut-off to a model fitted
-without it, set `check_params = false`. The cut-off adds a constant per species (from the self-interaction correction),
-which the mean centering removes. It is not available for slabs and clusters, whose dipole corrections are the
-long-wavelength limit of the Coulomb kernel.
+ℓ ∝ 1/√(m* ω_LO), so an uncertainty of 20 % in m* changes ℓ by 10 %. ℓ should be large compared with 1/α; the filter
+only affects cells larger than about 2πℓ and can usually be set without changing the fit to small training cells. It
+is written to the parameter file (see below), so a model fitted with the filter is used with the same ℓ; to add the
+filter to a model fitted without it, set `check_params = false`. The filter adds a constant per species (from the
+self-interaction correction), which the mean centering removes. It is not available for slabs and clusters, whose
+dipole corrections are the long-wavelength limit of the Coulomb kernel.
 
 ---
 
@@ -399,8 +402,9 @@ config and differs from the header, Hamster stops with an error, since the fitte
 the file. To change them deliberately (e.g., to refit with a different α), set `check_params = false` in the `Ewald`
 block. For `method = ewald`, `rcut` and `alpha` only affect the numerics and are not taken from the file; `method` and
 `qeff` are. With `epsilon_inf ≠ 1`, `ewald_epsilon_inf` is written to the header, and `epsilon_inf` and `alpha` are
-taken from it as well; the same holds for `kappa > 0` (`ewald_kappa`). A `kappa` set in the config for a model whose
-file has no `ewald_kappa` (fitted without the cut-off) also stops with an error.
+taken from it as well; the same holds for `screening_length > 0` (`ewald_screening_length`). A `screening_length` set
+in the config for a model whose file has no `ewald_screening_length` (fitted without the filter) also stops with an
+error.
 
 ## Mean Centering
 

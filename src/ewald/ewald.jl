@@ -26,8 +26,9 @@ energy components.
 - `subtract_self`: Subtract Ewald self-interaction (disabled for Wolf/Zahn)
 - `long_range_scale`: Factor of the reciprocal-space contribution and the self-interaction correction, i.e. of the
   potential of the Gaussian charge clouds of width 1/α (e.g. 1/ε∞ for a long range screened by the electrons)
-- `kappa`: non-adiabatic cut-off wave vector κ (1/Å) of the reciprocal-space contribution, 4π/G² → 4π/(G² + κ²)
-  (`pme_green`); the self-interaction correction follows (`ewald_self_potential`); 0: the full Coulomb long range
+- `kappa`: wave vector κ (1/Å) of the long-range filter of the reciprocal-space contribution, 4π/G² → 4π/(G² + κ²)
+  (`pme_green`; Ewald tag `screening_length` = 1/κ); the self-interaction correction follows (`ewald_self_potential`);
+  0: the full Coulomb long range
 
 # Returns
 Named tuple with:
@@ -240,8 +241,8 @@ Reciprocal-space factors of the particle mesh Ewald sum on the FFT grid `mesh` (
 Green's function divided by the squared spline factors of spreading and interpolation, `4π exp(-G²/4α²) / (G² + κ²) / b²`
 (0 for G = 0: tin-foil boundary conditions), and the three Cartesian components of the reciprocal lattice vectors G of
 the grid points, set to 0 at the Nyquist frequencies so that derivatives of real grids stay real. `kappa` = κ (1/Å) is
-the non-adiabatic cut-off of the long range (Ewald tag `kappa`): wavelengths longer than 2π/κ are suppressed; 0 gives
-the Coulomb kernel 4π/G².
+the wave vector of the long-range filter (Ewald tag `screening_length` = 1/κ): each component is multiplied by
+G²/(G² + κ²), so wavelengths longer than about 2π/κ are suppressed; 0 gives the Coulomb kernel 4π/G².
 """
 function pme_green(box_inv, alpha, mesh; kappa=0.0)
     Nx, Ny, Nz = mesh
@@ -308,7 +309,7 @@ Poisson’s equation on a regular grid in reciprocal space.
 - `box_inv`: Inverse of the lattice matrix
 - `alpha`: Ewald screening parameter
 - `mesh_spacing`: Target real-space grid spacing
-- `kappa`: non-adiabatic cut-off wave vector κ (1/Å, see `pme_green`); 0: Coulomb
+- `kappa`: wave vector κ (1/Å) of the long-range filter (see `pme_green`); 0: Coulomb
 
 # Returns
 - Reciprocal-space electrostatic energy

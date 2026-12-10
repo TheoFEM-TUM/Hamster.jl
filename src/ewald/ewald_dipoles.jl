@@ -27,7 +27,7 @@ neighbor grid (linear in the number of atoms). For `method = ewald`, the recipro
 (`ewald_recip_field`) and of the dipole potential (`ewald_recip_dipole_potentials`, mesh `mesh_spacing`) are added, both
 multiplied by `long_range_scale` (as the potential of the charges in `ewald_sum`): with `long_range_scale = 1` this is
 the full Ewald sum of field and dipole potential (tin-foil boundary conditions), with 0 the real-space part only.
-`kappa` is the non-adiabatic cut-off of the reciprocal-space parts (`pme_green`).
+`kappa` is the wave vector of the long-range filter of the reciprocal-space parts (`pme_green`).
 """
 function induced_dipole_potentials(pos, q, lattice, groups, ngroups; rcut, alpha, method, mesh_spacing=0.5, long_range_scale=1.0,
                                    kappa=0.0)
@@ -154,7 +154,7 @@ the real-space part on the neighbour grid (`pairs` from `dipole_pair_list`, buil
 reciprocal-space part (`ewald_recip_dipole_field` on the PME mesh `mesh_spacing`) and the self term: the reciprocal sum
 contains the field `-ke (4α³ / 3√π) μ_i` of each Gaussian dipole at its own center, which is subtracted here. Both
 reciprocal-space parts and the self term are multiplied by `long_range_scale` (as in `ewald_sum`); `kappa` is the
-non-adiabatic cut-off of the reciprocal-space part (`pme_green`, self term `ewald_self_dipole_field`). Linear in the
+wave vector of the long-range filter of the reciprocal-space part (`pme_green`, self term `ewald_self_dipole_field`). Linear in the
 number of atoms.
 """
 function ewald_dipole_field(pos, μ, lattice; rcut, alpha, mesh_spacing=0.5, long_range_scale=1.0, kappa=0.0,
@@ -189,8 +189,8 @@ the first-order solution, until the relative residual `‖r‖ / ‖E⁰‖` is 
 `dipole_maxiter` iterations, usually a polarization catastrophe). Atoms with `groups[i] == 0` carry no dipole but feel
 the field of the dipoles. The reciprocal-space parts of the dipole tensor and of the returned dipole potential `Φ`
 (V, at all atoms) are multiplied by `long_range_scale`, those of the charge field `E⁰` by
-`charge_long_range_scale` (default: the same); all reciprocal-space parts use the non-adiabatic cut-off `kappa`
-(`pme_green`). Returns the dipoles `μ` (e Å, zero on non-polarizable atoms), `Φ`,
+`charge_long_range_scale` (default: the same); all reciprocal-space parts use the long-range filter of wave
+vector `kappa` (`pme_green`). Returns the dipoles `μ` (e Å, zero on non-polarizable atoms), `Φ`,
 and the number of iterations.
 """
 function self_consistent_dipoles(pos, q, lattice, groups, p; rcut, alpha, mesh_spacing=0.5, long_range_scale=1.0,

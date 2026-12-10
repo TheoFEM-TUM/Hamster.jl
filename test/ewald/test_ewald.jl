@@ -859,7 +859,7 @@ end
     end
 end
 
-@testset "Non-adiabatic cut-off (kappa)" begin
+@testset "Long-range filter (screening_length)" begin
     conf = get_empty_config()
     for (element, orbitals, q) in [("Cs", "s", 1), ("Pb", "s px py pz", 2), ("Br", "px py pz", -1)]
         set_value!(conf, "orbitals", element, orbitals); set_value!(conf, "qeff", element, q)
@@ -868,8 +868,8 @@ end
                          "rllm_file" => joinpath(@__DIR__, "..", "model", "test_files/rllm_cspbbr3.dat"), "verbosity" => 0]
         set_value!(conf, key, value)
     end
-    α, κ = 0.3, 0.1
-    for (key, value) in ["method" => "ewald", "rcut" => 10.0, "alpha" => α, "kappa" => κ]; set_value!(conf, key, "Ewald", value); end
+    α, ℓ = 0.3, 10.0; κ = 1 / ℓ
+    for (key, value) in ["method" => "ewald", "rcut" => 10.0, "alpha" => α, "screening_length" => ℓ]; set_value!(conf, key, "Ewald", value); end
     strc = Structure(conf); basis = Basis(strc, conf)
     pos = Hamster.get_ion_positions(strc.ions, apply_distortion=true)
     q, _ = Hamster.get_site_charges(strc, conf, positions=pos)
@@ -920,35 +920,35 @@ end
     @test Hamster.self_consistent_dipoles(pos, q, lat, groups, [2.0]; rcut=10.0, alpha=α, kappa=0.0)[2] == Φs0
     @test !(Φsκ ≈ Φs0)
 
-    # model: the centred potentials with the cut-off; invalid settings
+    # model: the centred potentials with the filter; invalid settings
     model = EwaldOnsites([strc], [basis], comm, conf, write_summary=false)
     φ = copy(cut.potentials)
     for t in unique(types); φ[types .== t] .-= sum(φ[types .== t]) / count(==(t), types); end
     @test model.potentials[1] ≈ φ
-    @test_throws ErrorException EwaldOnsites([strc], [basis], comm, conf, kappa=-0.1, write_summary=false)
+    @test_throws ErrorException EwaldOnsites([strc], [basis], comm, conf, screening_length=-1.0, write_summary=false)
     @test_throws ErrorException EwaldOnsites([strc], [basis], comm, conf, method="wolf", write_summary=false)
 
-    # parameter file: κ and α written to the header and taken over; a different κ stops
+    # parameter file: screening_length and α written to the header and taken over; a different length stops
     mktempdir() do dir
         cd(dir) do
             Hamster.write_params(Hamster.ParameterLabel[], Float64[], conf)
             Hamster.write_params(model, conf)
             header = Hamster.read_params("params.dat")[5]
-            @test parse(Float64, header["ewald_kappa"]) == κ && parse(Float64, header["ewald_alpha"]) == α
+            @test parse(Float64, header["ewald_screening_length"]) == ℓ && parse(Float64, header["ewald_alpha"]) == α
             new = get_empty_config()
             set_value!(new, "init_params", "Ewald", "params.dat")
             Hamster.apply_ewald_settings!(new)
-            @test Hamster.get_ewald_kappa(new) == κ && Hamster.get_ewald_alpha(new) == α
+            @test Hamster.get_ewald_screening_length(new) == ℓ && Hamster.get_ewald_alpha(new) == α
             different = get_empty_config()
-            set_value!(different, "init_params", "Ewald", "params.dat"); set_value!(different, "kappa", "Ewald", 0.2)
+            set_value!(different, "init_params", "Ewald", "params.dat"); set_value!(different, "screening_length", "Ewald", 20.0)
             @test_throws ErrorException Hamster.apply_ewald_settings!(different)
 
-            plain = deepcopy(conf); set_value!(plain, "kappa", "Ewald", 0.0)
+            plain = deepcopy(conf); set_value!(plain, "screening_length", "Ewald", 0.0)
             Hamster.write_params(Hamster.ParameterLabel[], Float64[], plain)
             Hamster.write_params(EwaldOnsites([strc], [basis], comm, plain, write_summary=false), plain)
-            @test !haskey(Hamster.read_params("params.dat")[5], "ewald_kappa")
-            added = get_empty_config()                 # a model fitted without the cut-off, used with it
-            set_value!(added, "init_params", "Ewald", "params.dat"); set_value!(added, "kappa", "Ewald", κ)
+            @test !haskey(Hamster.read_params("params.dat")[5], "ewald_screening_length")
+            added = get_empty_config()                 # a model fitted without the filter, used with it
+            set_value!(added, "init_params", "Ewald", "params.dat"); set_value!(added, "screening_length", "Ewald", ℓ)
             @test_throws ErrorException Hamster.apply_ewald_settings!(added)
         end
     end
