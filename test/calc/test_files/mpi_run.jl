@@ -22,6 +22,13 @@ elseif case == "valsplit"
             Hamster.main(comm, conf, rank=rank, nranks=nranks)
         end
     end
+elseif case in ("envsk", "envsk_kernel")
+    cd(dir) do
+        conf = envsk_fit_config(path, kernel=case == "envsk_kernel")
+        Hamster.abort_on_error(comm) do
+            Hamster.main(comm, conf, rank=rank, nranks=nranks)
+        end
+    end
 elseif case == "nbatch"
     cd(dir) do
         conf = get_config(filename = joinpath(path, "hconf_md"))

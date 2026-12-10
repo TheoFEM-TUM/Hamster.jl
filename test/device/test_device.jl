@@ -43,7 +43,7 @@ end
 # Dense real-space Hamiltonian from the device entries
 function get_dense_device_hr(ham, index)
     ctx = ham.device_ctx; lmap = ctx.maps[index]
-    hr = Array(Hamster.get_device_hr(lmap, Hamster.device_params(ham, ctx)))
+    hr = Array(Hamster.get_device_hr(lmap, Hamster.device_params(ham, ctx, index)))
     I, J, Ridx = Array(lmap.I), Array(lmap.J), Array(lmap.Ridx)
     Hr = [zeros(ComplexF64, lmap.Nε, lmap.Nε) for _ in 1:lmap.NR]
     for e in eachindex(hr)
@@ -359,4 +359,41 @@ end
     @test r_dev.species_weight ≈ r_cpu.species_weight atol = 1e-10
     @test r_dev.species_counts == r_cpu.species_counts
     @test all(isapprox.(r_dev.gap, r_cpu.gap, atol=1e-10, nans=true))
+end
+
+@testset "Device EnvSK model matches CPU" begin
+    # Distorted CsPbBr3 cell, TB + EnvSK with all feature blocks and the crystal field
+    path = joinpath(@__DIR__, "..", "model", "test_files")
+    for soc in (false, true)
+        conf = get_empty_config()
+        for (key, value) in ["poscar" => joinpath(path, "POSCAR_cspbbr3_distorted"), "load_rllm" => true, "rcut" => 5.5,
+                             "rllm_file" => joinpath(path, "rllm_cspbbr3.dat"), "sp_mode" => true, "verbosity" => 0, "soc" => soc]
+            set_value!(conf, key, value)
+        end
+        for (element, orbitals) in [("Cs", "s"), ("Pb", "s px py pz"), ("Br", "px py pz")]
+            set_value!(conf, "orbitals", element, orbitals)
+        end
+        for (key, value) in ["method" => "envsk", "update" => true, "envsk_radial" => 4, "envsk_angular" => 2,
+                             "envsk_kernel" => 2, "envsk_cf" => true, "envsk_cf_monopole" => true]
+            set_value!(conf, key, "ML", value)
+        end
+        ham_cpu, ham_dev = get_device_test_hams(conf, ArrayDevice(JLArray))
+        i = findfirst(m -> m isa EnvSKModel, ham_cpu.models)
+        for ham in (ham_cpu, ham_dev)
+            set_params!(ham.models[i], 0.01 .* sin.(1:length(ham.models[i].params)))
+        end
+        @test maxdiff(Matrix.(get_hr(ham_cpu, 1)), get_dense_device_hr(ham_dev, 1)) < 1e-10
+        loss = Loss(2); reg = Regularization(conf)
+        Es, _ = diagonalize(get_hamiltonian(ham_cpu, 1, ks_device_test))
+        data = Hamster.EigData(ks_device_test, Es .+ 0.1 .* reshape(cos.(1:length(Es)), size(Es)))
+        L_cpu, cache_cpu = Hamster.forward(ham_cpu, 1, loss, data)
+        L_dev, cache_dev = Hamster.forward(ham_dev, 1, loss, data)
+        @test L_cpu ≈ L_dev
+        dL_dHr = Hamster.backward(ham_cpu, 1, loss, data, cache_cpu, conf)
+        g_dev = Hamster.backward(ham_dev, 1, loss, data, cache_dev, conf)
+        grad_cpu = Hamster.get_model_gradient(ham_cpu.models[i], [1], reg, [dL_dHr]; soc=ham_cpu.soc)
+        grad_dev = Hamster.get_model_gradient(ham_dev.models[i], [1], reg, Hamster.model_gradient_input([g_dev], i); soc=ham_dev.soc)
+        @test maximum(abs, grad_cpu) > 1e-6
+        @test grad_cpu ≈ grad_dev atol=1e-8
+    end
 end

@@ -34,6 +34,7 @@ makedocs(
             "models/tb.md",
             "models/soc.md",
             "models/kernel.md",
+            "models/envsk.md",
             "models/ewald.md"
         ],
         "Examples" => [

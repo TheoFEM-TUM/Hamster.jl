@@ -19,6 +19,15 @@
 @configtag sim_mat Bool false "precalc similarity matrix of ML descriptors." "ML" category="precomputed similarities" see_also=["sim_tol"]
 @configtag sim_tol Float64 0.01 "cutoff tolerance for similarity matrix." "ML" category="precomputed similarities"
 @configtag key_dims Vector{Int64} Int64[] "Which descriptor dimensions to be used as descriptor keys. Only use discrete dimensions!" "ML" category="descriptor"
+@configtag method String "kernel" "ML model: kernel (kernel model of the matrix elements) or envsk (environment-dependent Slater-Koster model: covariant corrections of the TB parameters of every bond, linear in features of the environment, and an onsite crystal field)." "ML" category="model" values=["kernel", "envsk"] see_also=["envsk_coordination", "envsk_radial", "envsk_angular", "envsk_kernel", "envsk_cf"]
+@configtag envsk_coordination Bool true "envsk: features of the smooth coordination numbers of both atoms of a bond (per species, relative to the reference structure)." "ML" category="environment-dependent SK"
+@configtag envsk_radial Int64 0 "envsk: number of cubic B-splines of the bond length as features (corrections of the distance dependence of every TB parameter; 0: none, else at least 4)." "ML" category="environment-dependent SK"
+@configtag envsk_angular Int64 0 "envsk: maximum degree lmax of the bond-centred angular features Σ_k g(r_ik) P_l(cos θ_jik), l = 1 … lmax, per species of the neighbors k, at both atoms of a bond (bond angles such as octahedral tilts; 0: none)." "ML" category="environment-dependent SK"
+@configtag envsk_kernel Int64 0 "envsk: number of kernel points per species pair: Gaussian kernel features of the bond descriptor (coordination numbers, angular sums and length), chosen by farthest-point sampling from the training bonds (0: none)." "ML" category="environment-dependent SK" see_also=["envsk_kernel_sigma"]
+@configtag envsk_kernel_sigma Float64 0.5 "envsk: width of the kernel features, exp(-|ψ - ψ_m|² / (2 σ² dim ψ)), with the descriptor ψ in units of its standard deviation over the training bonds." "ML" category="environment-dependent SK"
+@configtag envsk_cf Bool false "envsk: onsite crystal field of the s and p orbitals from the arrangement of the neighbors: s-p mixing (dipole) and p-p splitting (quadrupole)." "ML" category="environment-dependent SK" see_also=["envsk_cf_nradial", "envsk_cf_monopole"]
+@configtag envsk_cf_nradial Int64 2 "envsk: number of radial functions (1 - r/rcut)^(2+m) of the crystal field." "ML" category="environment-dependent SK"
+@configtag envsk_cf_monopole Bool false "envsk: add to the crystal field shifts of the s and of the p levels of an atom by Σ_j M(r_ij) over its neighbors (environment-dependent onsite energies)." "ML" category="environment-dependent SK"
 
 function decide_ml_update(conf::Config)::Bool
     if haskey(conf, "Optimizer") && haskey(conf, "ML")

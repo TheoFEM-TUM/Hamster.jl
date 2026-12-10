@@ -13,8 +13,9 @@ const CONFIG_BLOCKS = [
     ("Optimizer", "Parameter fits; the presence of the block switches to an optimization run.",
      ["data", "parameters", "bands and weights", "loss and learning rate", "validation", "output"]),
     ("HyperOpt", "Hyperparameter optimization (together with an Optimizer block).", ["search"]),
-    ("ML", "Machine-learned corrections (kernel model); the presence of the block adds the model.",
-     ["model", "parameters", "descriptor", "data points", "precomputed similarities"]),
+    ("ML", "Machine-learned corrections (kernel model or environment-dependent Slater-Koster model, see `method`); the " *
+           "presence of the block adds the model.",
+     ["model", "parameters", "descriptor", "data points", "precomputed similarities", "environment-dependent SK"]),
     ("SOC", "Spin-orbit coupling; the presence of the block (or soc = true) adds the model.", ["model"]),
     ("Ewald", "Electrostatic on-site corrections; the presence of the block (or ewald = true) adds the model.",
      ["model", "electrostatics"]),

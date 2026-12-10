@@ -126,7 +126,7 @@ function save_model_config(file, ham, conf)
     file["model/tb_enabled"] = any(m -> m isa TBModel, ham.models)
     file["model/soc_enabled"] = any(m -> m isa SOCModel, ham.models)
     file["model/ewald_enabled"] = any(m -> m isa EwaldOnsites, ham.models)
-    file["model/ml_enabled"] = any(m -> m isa Union{HamiltonianKernel,HamiltonianKernelPrecalced}, ham.models)
+    file["model/ml_enabled"] = any(m -> m isa Union{HamiltonianKernel,HamiltonianKernelPrecalced,EnvSKModel}, ham.models)
 end
 
 string_value(value::AbstractVector) = join(value, " ")
@@ -154,6 +154,7 @@ function save_model_parameters(file, model::Union{HamiltonianKernel,HamiltonianK
     file["model/ml/points"] = reshape(collect(Iterators.flatten(points)), 8, length(points))
     file["model/ml/sim_params"] = model.sim_params
 end
+save_model_parameters(file, model::EnvSKModel) = write_envsk_params(create_group(file, "model/envsk"), model)
 
 """
     load_model!(conf, comm=nothing; filename=get_model_file(conf), rank=0)
@@ -254,6 +255,9 @@ function check_model_contents(file, flags, options, filename)
                     "soc" => ["model/soc/labels", "model/soc/params"],
                     "ewald" => ["model/ewald/labels", "model/ewald/params"],
                     "ml" => ["model/ml/params", "model/ml/points"])
+    if haskey(file, "config/blocks/ML/method") && lowercase(read(file["config/blocks/ML/method"])) == "envsk"
+        required["ml"] = ["model/envsk/u", "model/envsk/layout", "model/envsk/cf", "model/envsk/species"]
+    end
     missing = [path for (name, paths) in required if flags[name] for path in paths if !haskey(file, path)]
     isempty(missing) || error("Incomplete model file $filename: missing $(join(sort(missing), ", "))")
     absent = [lowercase(tag.name) for tag in CONFIG_TAGS if model_config_option(tag) && !haskey(options, lowercase(tag.name))]

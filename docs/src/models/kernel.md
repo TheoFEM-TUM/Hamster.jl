@@ -1,5 +1,8 @@
 # Kernel-based ML corrections
 
+The kernel model is the default ML model of the `ML` block (`method = kernel`). The other ML model, a covariant
+correction of the Slater-Koster parameters, is described in [Environment-dependent Slater-Koster model (EnvSK)](@ref).
+
 ## Model Summary
 
 When the model is built in a Hamster run, a summary is appended to `hamster.out`, with the number of descriptor

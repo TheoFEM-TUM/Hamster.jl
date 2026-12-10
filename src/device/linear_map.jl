@@ -122,6 +122,33 @@ function linear_terms(ewald::EwaldOnsites, index; soc=false)
     return terms
 end
 
+function linear_terms(model::EnvSKModel, index; soc=false)
+    hs = model.tb.hs[index]; data = model.strcs[index]
+    nv = size(hs, 1); nlocal = nv * data.nbonds
+    terms = SparseTerms(Float64, nlocal + length(envsk_cf_params(model)))
+    for R in axes(hs, 2), v in axes(hs, 1)
+        h = hs[v, R]; bonds = data.bonds[v, R]
+        rows = rowvals(h); vals = nonzeros(h)
+        for col in axes(h, 2), k in nzrange(h, col)
+            bonds[k] == 0 || push_term!(terms, R, rows[k], col, v + nv * (bonds[k] - 1), vals[k], soc=soc)
+        end
+    end
+    for t in eachindex(data.cf_c)
+        push_term!(terms, data.R0, data.cf_i[t], data.cf_j[t], nlocal + data.cf_c[t], data.cf_val[t], soc=soc)
+    end
+    return terms
+end
+
+"""
+    uses_structure_params(model)
+
+Whether the linear terms of `model` ([`linear_terms`](@ref Hamster.linear_terms)) act on parameters of each structure,
+computed from the model parameters with `structure_param_values` (the bond corrections of [`EnvSKModel`](@ref)),
+instead of on the model parameters themselves.
+"""
+uses_structure_params(model) = false
+uses_structure_params(::EnvSKModel) = true
+
 """
     device_param_values(model)
 

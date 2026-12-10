@@ -381,3 +381,74 @@ function write_model_summary(kernel::HamiltonianKernel, strcs, bases, comm, conf
     end
     return nothing
 end
+
+"""
+    write_model_summary(model::EnvSKModel, strcs, comm, conf; kwargs...)
+
+Append a summary of the EnvSK model to `hamster.out`: bonds, features, parameters, radial range and the coverage of the
+bonds by the kernel points.
+"""
+function write_model_summary(model::EnvSKModel, strcs, comm, conf=get_empty_config(); rank=0, label="", filename="hamster.out")
+    o = sum(model.layout[1:3]); nk = model.layout[4]
+    b = model.basis
+    classes = [(b.ktypes[1, m], b.ktypes[2, m]) for m in 1:nk]
+    histograms = Dict{String, Vector{Int64}}()
+    minima = Dict{String, Float64}()
+    if nk > 0
+        for data in model.strcs, p in 1:data.nbonds
+            m = argmax(view(data.Φ, o+1:o+nk, p))
+            s = data.Φ[o+m, p]
+            s == 0 && continue
+            g = join(number_to_element.(classes[m]), "+")
+            histogram = get!(() -> zeros(Int64, NBINS_COVERAGE), histograms, g)
+            histogram[clamp(ceil(Int64, s * NBINS_COVERAGE), 1, NBINS_COVERAGE)] += 1
+            minima[g] = min(get(minima, g, 1.0), s)
+        end
+    end
+    nbonds = MPI.Reduce(sum(data -> data.nbonds, model.strcs, init=0), +, comm, root=0)
+    nstrc = MPI.Reduce(length(model.strcs), +, comm, root=0)
+    all_histograms = MPI.gather(histograms, comm, root=0)
+    all_minima = MPI.gather(minima, comm, root=0)
+    (rank ≠ 0 || !isfile(filename)) && return nothing
+
+    st = model.settings
+    blocks = ["coordination $(model.layout[1])", "radial $(model.layout[2])", "angular $(model.layout[3])", "kernel $nk"]
+    open(filename, "a") do io
+        println(io)
+        write_separator(io)
+        println(io, summary_title("EnvSK", label))
+        write_separator(io, char='-')
+        write_summary_line(io, "structures", nstrc)
+        write_summary_line(io, "bonds", nbonds)
+        write_summary_line(io, "species", join(number_to_element.(b.species), ", "))
+        write_summary_line(io, "environment cutoff (Å)", st.rc)
+        write_summary_line(io, "features", "$(sum(model.layout)): " * join(blocks, ", "))
+        st.nrad > 0 && write_summary_line(io, "radial range (Å)", @sprintf("%.2f - %.2f", b.rlo, b.rhi))
+        write_summary_line(io, "weights", envsk_nweights(model))
+        write_summary_line(io, "crystal-field coefficients", length(envsk_cf_params(model)))
+        if nk > 0
+            counts = Dict{Tuple{UInt8, UInt8}, Int64}()
+            foreach(c -> counts[c] = get(counts, c, 0) + 1, classes)
+            write_summary_line(io, "kernel points", join(["$(join(number_to_element.(c), "+")) $n" for (c, n) in sort(collect(counts))], ", "))
+            histograms = mergewith(+, all_histograms...)
+            minima = mergewith(min, all_minima...)
+            println(io)
+            println(io, "  Coverage: largest kernel feature of every bond")
+            widths = [12, 11, 6, 6, 6, 6, 7]
+            write_table_row(io, ["species", "bonds", "min", "p1", "p5", "median", "<0.5 %"], widths)
+            for g in sort(collect(keys(histograms)))
+                h = histograms[g]
+                write_table_row(io, [g, string(sum(h)), @sprintf("%.3f", minima[g]), @sprintf("%.3f", histogram_quantile(h, 0.01)),
+                                     @sprintf("%.3f", histogram_quantile(h, 0.05)), @sprintf("%.3f", histogram_quantile(h, 0.5)),
+                                     @sprintf("%.2f", 100 * sum(h[1:NBINS_COVERAGE ÷ 2]) / sum(h))], widths)
+            end
+            println(io)
+            write_legend(io, "Kernel feature exp(-|ψ - ψ_m|² / (2σ² dim ψ)) of the bond descriptor ψ and its most similar " *
+                             "kernel point ψ_m (σ = envsk_kernel_sigma): 1 at a kernel point, close to 0 far from all of them.")
+            write_legend(io, "Bonds with small kernel features are outside the training bonds; there, the kernel part of " *
+                             "the correction is close to zero.")
+        end
+        write_separator(io)
+    end
+    return nothing
+end

@@ -37,14 +37,14 @@ end
         @test get_model_file(get_empty_config()) == "model.h5"
         @test !get_load_model(get_empty_config())
         @test !get_save_model(get_empty_config())
-        for components in (:tb, :soc, :ewald, :ml, :ml_precalced, :combined)
+        for components in (:tb, :soc, :ewald, :ml, :ml_precalced, :combined, :envsk)
             @testset "$components portable round trip" begin
                 conf = model_io_config()
                 if components in (:soc, :combined)
                     set_value!(conf, "soc", true)
                     set_value!(conf, "init_params", "SOC", "ones")
                 end
-                if components in (:ewald, :combined)
+                if components in (:ewald, :combined, :envsk)
                     # Distorted conventional cell gives nonzero centered electrostatics.
                     poscar = joinpath(dir, "$components-POSCAR")
                     if rank == 0
@@ -69,6 +69,8 @@ end
                     end
                     MPI.Barrier(comm)
                     set_value!(conf, "poscar", poscar)
+                end
+                if components in (:ewald, :combined)
                     set_value!(conf, "method", "Ewald", "wolf")
                     set_value!(conf, "rcut", "Ewald", 8.0)
                     set_value!(conf, "centering", "Ewald", "structure")
@@ -77,6 +79,12 @@ end
                     set_value!(conf, "polarizability", "As", 0.2)
                     set_value!(conf, "charge_scale", "Ga", 0.7)
                     set_value!(conf, "charge_scale", "As", 0.9)
+                end
+                if components == :envsk
+                    for (key, value) in ["method" => "envsk", "rcut" => 4.5, "envsk_radial" => 4, "envsk_angular" => 2,
+                                         "envsk_kernel" => 2]
+                        set_value!(conf, key, "ML", value)
+                    end
                 end
                 if components in (:ml, :ml_precalced, :combined)
                     set_value!(conf, "model", "ML", true)
@@ -104,6 +112,9 @@ end
                 for model in ham.models
                     if model isa Union{Hamster.HamiltonianKernel,Hamster.HamiltonianKernelPrecalced}
                         model.params .= 0.03
+                    elseif model isa EnvSKModel
+                        model.params .= 0.003 .* sin.(1:length(model.params))
+                        @test any(norm(h) > 1e-8 for h in Hamster.get_hr(model, ham.sp_mode, 1; apply_soc=ham.soc))
                     elseif model isa SOCModel
                         model.params .= 0.2
                     elseif model isa Hamster.EwaldOnsites

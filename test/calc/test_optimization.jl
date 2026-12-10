@@ -252,3 +252,37 @@ rm("hamster_out.h5")
     set_value!(conf, "sp_diag", true)
     @test_throws ErrorException Hamster.run_calculation(Val{:optimization}(), comm, conf, write_output=false)
 end
+
+@testset "Optimization workflow for EnvSK" begin
+    path = joinpath(@__DIR__, "test_files")
+    mktempdir() do dir
+        cd(dir) do
+            conf = envsk_fit_config(path)
+            set_value!(conf, "save_model", true)
+            prof = Hamster.main(comm, conf, rank=rank)
+            @test prof.L_train[1, end] < prof.L_train[1, 1]
+            @test prof.L_val[end] < prof.L_val[1]
+            out = read("hamster.out", String)
+            @test occursin("EnvSK Model Summary (training set)", out)
+            @test occursin("EnvSK Model Summary (validation set)", out)
+            @test isfile("ml_params.h5") && isfile("model.h5")
+
+            # The parameter file and the model file give the fitted model
+            strc = Structure(conf)
+            conf_file = envsk_fit_config(path)
+            for tag in ("rcut", "envsk_radial", "envsk_angular", "envsk_kernel")
+                delete!(conf_file.blocks["ML"], tag)
+            end
+            set_value!(conf_file, "init_params", "ML", "ml_params.h5")
+            ham_file = EffectiveHamiltonian([strc], [Basis(strc, conf_file)], comm, conf_file, write_summary=false)
+            conf_model = get_empty_config()
+            set_value!(conf_model, "poscar", conf("poscar"))
+            set_value!(conf_model, "verbosity", 0)
+            load_model!(conf_model, comm, filename="model.h5", rank=rank)
+            ham_model = EffectiveHamiltonian([strc], [Basis(strc, conf_model)], comm, conf_model, write_summary=false)
+            @test ham_file.models[2].params == ham_model.models[2].params
+            @test any(!iszero, ham_model.models[2].params)
+            @test get_hamiltonian(ham_file, 1, zeros(3, 1)) ≈ get_hamiltonian(ham_model, 1, zeros(3, 1))
+        end
+    end
+end

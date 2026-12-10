@@ -94,12 +94,18 @@ function get_device_hamiltonian(lmap::DeviceLinearMap, hr, phase, sp_diag)
 end
 
 """
-    device_params(ham, ctx)
+    device_params(ham, ctx, index=nothing)
 
-Device copies of the parameters of all models. They are only uploaded again if the parameters changed.
+Device copies of the parameters of all models for structure `index`. They are only uploaded again if the parameters
+changed; the parameters of each structure of models with [`uses_structure_params`](@ref Hamster.uses_structure_params)
+are uploaded every time.
 """
-function device_params(ham, ctx)
+function device_params(ham, ctx, index=nothing)
     return map(enumerate(ham.models)) do (m, model)
+        if uses_structure_params(model)
+            isnothing(index) && error("The parameters of $(nameof(typeof(model))) depend on the structure: pass its index.")
+            return to_device(ctx.device, ComplexF64.(structure_param_values(model, index)))
+        end
         params = device_param_values(model)
         cached = get(ctx.param_cache, m, nothing)
         if isnothing(cached) || cached[1] ≠ params
@@ -124,7 +130,7 @@ end
 function get_device_hamiltonian(ham, index, ks)
     ctx = ham.device_ctx
     lmap = ctx.maps[index]
-    hr = get_device_hr(lmap, device_params(ham, ctx))
+    hr = get_device_hr(lmap, device_params(ham, ctx, index))
     phase = device_phase(ctx, index, ham.Rs[index], ks)
     Hk = get_device_hamiltonian(lmap, hr, phase, ham.sp_diag)
     device_synchronize(Hk.nzval)
@@ -218,7 +224,9 @@ function get_device_param_gradient(ham, index, vs, dL_dE, phase)
 
     grads = [zeros(length(device_param_values(model))) for model in ham.models]
     for block in lmap.blocks
-        grads[block.model_index] .+= Array(parameter_gradient(block, G))
+        g = Array(parameter_gradient(block, G))
+        model = ham.models[block.model_index]
+        grads[block.model_index] .+= uses_structure_params(model) ? structure_param_gradient(model, index, g) : g
     end
     return DeviceParamGradient(grads)
 end
@@ -272,6 +280,11 @@ end
 function get_model_gradient(kernel::HamiltonianKernelPrecalced, indices, reg, g::RawModelGradient; soc=false)
     kernel.update || return zeros(length(kernel.params))
     return kernel.kp.weights .* g.grad .+ backward(reg, kernel.params)
+end
+
+function get_model_gradient(model::EnvSKModel, indices, reg, g::RawModelGradient; soc=false)
+    model.update || return zeros(length(model.params))
+    return g.grad .+ backward(reg, model.params)
 end
 
 function get_model_gradient(soc_model::SOCModel, indices, reg, g::RawModelGradient; soc=true)

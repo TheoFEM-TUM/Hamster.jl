@@ -31,7 +31,7 @@ include("soc/soc_utils.jl"); include("soc/soc_matrix.jl"); include("soc/soc_mode
 include("optim/adam.jl"); include("optim/data.jl"); include("optim/loss.jl"); include("optim/gd_optimizer.jl"); include("optim/profiler.jl")
 include("optim/optimize.jl")
 
-include("mlham/descriptor.jl"); include("mlham/simmat.jl"); include("mlham/kernel.jl") ; include("mlham/kernel_precalced.jl")
+include("mlham/descriptor.jl"); include("mlham/simmat.jl"); include("mlham/kernel.jl") ; include("mlham/kernel_precalced.jl"); include("mlham/envsk.jl")
 
 include("device/device.jl"); include("device/kernels.jl"); include("device/linear_map.jl"); include("device/device_ham.jl")
 include("out/model_summary.jl")
@@ -60,7 +60,7 @@ export SOCModel
 
 export Loss, Regularization, update!, DataLoader, GDOptimizer, optimize_model!, HamsterProfiler
 
-export HamiltonianKernel, EwaldOnsites
+export HamiltonianKernel, EnvSKModel, EwaldOnsites
 
 export run_calculation
 
