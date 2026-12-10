@@ -75,6 +75,7 @@ function write_model_summary(ewald::EwaldOnsites, comm, conf=get_empty_config();
         charge_compensation="global",
         compensation_species=UInt8[],
         centering="global",
+        reference_source="",
         induced_dipoles="first_order",
         site_counts=nothing,
         filename="hamster.out")
@@ -101,10 +102,10 @@ function write_model_summary(ewald::EwaldOnsites, comm, conf=get_empty_config();
         write_ewald_settings(io, ewald, nstrc; species=species, species_mean=species_mean, method=method, rcut=rcut, alpha=alpha,
                              alpha_auto=alpha_auto, epsilon_inf=epsilon_inf, grid_rebuilt=grid_rebuilt, slab_axis=slab_axis, slab_scale=slab_scale, cluster=cluster,
                              charge_compensation=charge_compensation, compensation_species=compensation_species,
-                             centering=centering, induced_dipoles=induced_dipoles,
+                             centering=centering, reference_source=reference_source, induced_dipoles=induced_dipoles,
                              site_counts=isnothing(all_site_counts) ? nothing : mergewith(+, all_site_counts...))
         println(io)
-        write_ewald_corrections(io, ewald, Δε, reduce(vcat, all_structure_means), centering)
+        write_ewald_corrections(io, ewald, Δε, reduce(vcat, all_structure_means), centering, fixed=!isempty(reference_source))
         write_separator(io)
     end
     return nothing
@@ -126,7 +127,7 @@ species means and site charges (`site_counts`, summed over the ranks).
 """
 function write_ewald_settings(io, ewald, nstrc; species, species_mean, method, rcut, alpha, alpha_auto, epsilon_inf=1.0,
                               grid_rebuilt, slab_axis, slab_scale, cluster, charge_compensation, compensation_species=UInt8[], centering,
-                              induced_dipoles="first_order", site_counts)
+                              reference_source="", induced_dipoles="first_order", site_counts)
     write_summary_line(io, "structures", nstrc)
     write_summary_line(io, "method, rcut", @sprintf("%s, %.2f Å", method, rcut))
     write_summary_line(io, "alpha", @sprintf("%.4f 1/Å", alpha) * (alpha_auto ? " ($(lowercase(method) ∈ ("wolf", "zahn") ? 3 : 4) / rcut)" : ""))
@@ -146,32 +147,34 @@ function write_ewald_settings(io, ewald, nstrc; species, species_mean, method, r
         join(["$(number_to_element(t)) $(@sprintf("%.4g", p))" for (t, p) in zip(ewald.pol_labels, polarizabilities(ewald))], ", ") *
         (induced_dipoles == "self_consistent" ? " (self-consistent induced dipoles)" : " (first-order induced dipoles)"))
     means = join(["$(number_to_element(e)) $(@sprintf("%.4f", m)) V" for (e, m) in zip(species, species_mean)], ", ")
-    write_summary_line(io, "subtracted species mean φ̄", centering == "structure" ? "per structure (mean over all: $means)" : means)
+    write_summary_line(io, "subtracted species mean φ̄", centering == "structure" ? "per structure (mean over all: $means)" :
+                       isempty(reference_source) ? means : "$means (reference of $reference_source)")
     isnothing(site_counts) || write_summary_line(io, "site charges (sites)", join(["$site $q ($n)" for ((site, q), n) in sort(collect(site_counts))], ", "))
     return nothing
 end
 
 """
-    write_ewald_corrections(io, ewald, Δε, structure_means, centering)
+    write_ewald_corrections(io, ewald, Δε, structure_means, centering; fixed=false)
 
 Table of the onsite corrections `Δε` (meV, per coupling) of the Ewald model summary with their legend, and a warning if
-the subtracted species means are uncertain by more than `EWALD_MEAN_TOL` meV.
+the subtracted species means are uncertain by more than `EWALD_MEAN_TOL` meV. With the means of a fit (`fixed`,
+`centering = reference`), the last column is the mean of Δε instead of the uncertainty δφ̄.
 """
-function write_ewald_corrections(io, ewald, Δε, structure_means, centering)
+function write_ewald_corrections(io, ewald, Δε, structure_means, centering; fixed=false)
     species_rows = any(label -> label[2] < 0, ewald.coupling_labels)
     println(io, "  Onsite corrections Δε = -γ (φ - φ̄) per " * (species_rows ? "species" : "species and orbital type") * " (meV)" *
                 (isempty(ewald.pol_labels) ? ":" : ", φ including the induced dipoles:"))
     widths = [7, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6]
-    write_table_row(io, [species_rows ? "species" : "orbital", "sites", "σ", "min", "p1", "p99", "max", "max/σ", ">3σ %", "σ_strc", "δφ̄"], widths)
+    write_table_row(io, [species_rows ? "species" : "orbital", "sites", "σ", "min", "p1", "p99", "max", "max/σ", ">3σ %", "σ_strc", fixed ? "mean" : "δφ̄"], widths)
     γ = couplings(ewald)
     δφ̄ = map(enumerate(ewald.coupling_labels)) do (c, label)
         s = correction_statistics(Δε[c])
         means = [m for (t, m) in structure_means if t == label[1] || label[1] == 0]
         σ_strc = length(means) > 1 ? 1000 * abs(γ[c]) * std(means, corrected=false) : NaN
-        δ = centering == "structure" ? NaN : mean_uncertainty(σ_strc, length(means), s.σ, s.n)
+        δ = centering == "structure" || fixed ? NaN : mean_uncertainty(σ_strc, length(means), s.σ, s.n)
         write_table_row(io, [coupling_name(label), string(s.n), format_number(s.σ, 1), format_number(s.min, 1), format_number(s.p1, 1),
                              format_number(s.p99, 1), format_number(s.max, 1), format_number(s.tail, 2),
-                             format_number(100 * s.frac3σ, 2), format_number(σ_strc, 1), format_number(δ, 1)], widths)
+                             format_number(100 * s.frac3σ, 2), format_number(σ_strc, 1), format_number(fixed ? mean(Δε[c]) : δ, 1)], widths)
         δ
     end
     println(io)
@@ -184,9 +187,11 @@ function write_ewald_corrections(io, ewald, Δε, structure_means, centering)
     write_legend(io, ">3σ %: percentage of sites with |Δε| > 3σ (0.27% for a Gaussian distribution).")
     write_legend(io, "σ_strc: spread of the per-structure species means, i.e. the part of Δε that is lost if the " *
                      "model is built for a single structure" * (centering == "structure" ? " (removed here)." : "."))
-    write_legend(io, "δφ̄: uncertainty of φ̄ in meV of Δε, σ_strc / √(number of structures) (single structure: " *
-                     "σ / √sites). The onsite corrections shift by about δφ̄ if other structures are computed " *
-                     "together" * (centering == "structure" ? " (none with centering = structure)." : "."))
+    fixed && write_legend(io, "mean: mean of Δε, the shift of the onsite energies relative to the training structures " *
+                              "(e.g. by strain or temperature). φ̄ is the mean of the fit (centering = reference).")
+    fixed || write_legend(io, "δφ̄: uncertainty of φ̄ in meV of Δε, σ_strc / √(number of structures) (single structure: " *
+                              "σ / √sites). The onsite corrections shift by about δφ̄ if other structures are computed " *
+                              "together" * (centering == "structure" ? " (none with centering = structure)." : "."))
     worst = maximum(x -> isnan(x) ? 0.0 : x, δφ̄, init=0.0)
     if worst > EWALD_MEAN_TOL
         warning = "The species means φ̄ subtracted from the Ewald potentials are uncertain by up to " *

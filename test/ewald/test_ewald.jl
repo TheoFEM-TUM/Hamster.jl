@@ -1041,6 +1041,110 @@ end
     end
 end
 
+@testset "Ewald centering = reference" begin
+    function reference_conf(settings...)
+        local conf = get_empty_config()
+        for (element, orbitals, q) in [("Cs", "s", 1), ("Pb", "s px py pz", 2), ("Br", "px py pz", -1)]
+            set_value!(conf, "orbitals", element, orbitals); set_value!(conf, "qeff", element, q)
+        end
+        for (key, value) in ["poscar" => joinpath(@__DIR__, "..", "model", "test_files/POSCAR_cspbbr3_distorted"), "load_rllm" => true, "rcut" => 5.5,
+                             "rllm_file" => joinpath(@__DIR__, "..", "model", "test_files/rllm_cspbbr3.dat"), "verbosity" => 0]
+            set_value!(conf, key, value)
+        end
+        for (key, block, value) in [("method", "Ewald", "wolf"), ("rcut", "Ewald", 10.0), ("alpha", "Ewald", 0.3),
+                                    ("centering", "Ewald", "reference"), settings...]
+            set_value!(conf, key, block, value)
+        end
+        return conf
+    end
+    conf = reference_conf()
+    global_conf = reference_conf(("centering", "Ewald", "global"))
+    strc = Structure(conf); basis = Basis(strc, conf)
+    strc2 = deepcopy(strc)
+    for (k, ion) in enumerate(strc2.ions)
+        ion.dist = typeof(ion.dist)(0.08 * sin(k), 0.08 * cos(2k), 0.08 * sin(3k))
+    end
+    positions = reduce(hcat, Hamster.get_ion_positions(strc.ions, apply_distortion=true))
+    strc3 = Structure(strc.Rs, 1.02 * positions, Hamster.get_ion_types(strc.ions), 1.02 * strc.lattice, conf)
+    basis3 = Basis(strc3, conf)
+
+    # In a fit, the means over the training structures, as for centering = global
+    train = EwaldOnsites([strc, strc2], [basis, basis], comm, conf, training=true, write_summary=false)
+    @test train.potentials == EwaldOnsites([strc, strc2], [basis, basis], comm, global_conf, write_summary=false).potentials
+    @test sort(collect(keys(train.means))) == ["Br", "Cs", "Pb"]
+    @test isempty(EwaldOnsites([strc], [basis], comm, reference_conf(("centering", "Ewald", "structure")), write_summary=false).means)
+
+    # A structure gets the same onsites as in the fit, and an expanded cell keeps the shift of its mean potential
+    @test EwaldOnsites([strc2], [basis], comm, conf, reference=train.means, write_summary=false).potentials[1] == train.potentials[2]
+    @test !(EwaldOnsites([strc2], [basis], comm, global_conf, write_summary=false).potentials[1] ≈ train.potentials[2])
+    expanded = EwaldOnsites([strc3], [basis3], comm, conf, reference=train.means, write_summary=false)
+    types = expanded.types_per_strc[1]
+    @test all(t -> abs(mean(expanded.potentials[1][types .== t])) > 1e-3, unique(types))
+
+    # The validation set of a fit gets the means of the training set
+    kw = (tb_model=false, ml_model=false, soc=false, write_summary=false)
+    ham_train = EffectiveHamiltonian([strc, strc2], [basis, basis], comm, conf; training=true, kw...)
+    ham_val = EffectiveHamiltonian([strc2], [basis], comm, conf; ewald_reference=Hamster.get_ewald_reference(ham_train), kw...)
+    @test ham_val.models[1].potentials[1] == train.potentials[2]
+
+    # No means, a missing species, slabs: errors
+    @test_throws ErrorException EwaldOnsites([strc2], [basis], comm, conf, write_summary=false)
+    @test_throws ErrorException EwaldOnsites([strc2], [basis], comm, conf, reference=Dict("Cs" => 0.0, "Pb" => 0.0), write_summary=false)
+    @test_throws ErrorException EwaldOnsites([strc2], [basis], comm, reference_conf(("slab_axis", "Ewald", 3)), training=true,
+                                             write_summary=false)
+
+    mktempdir() do dir
+        cd(dir) do
+            # params.dat: the means and centering = reference, adopted by later runs
+            Hamster.write_params(Hamster.ParameterLabel[], Float64[], conf)
+            Hamster.write_params(train, conf)
+            later = reference_conf(("init_params", "Ewald", "params.dat"))
+            delete!(later.blocks["Ewald"], "centering")
+            Hamster.apply_ewald_settings!(later)
+            @test Hamster.get_ewald_centering(later) == "reference"
+            @test EwaldOnsites([strc2], [basis], comm, later, write_summary=false).potentials[1] == train.potentials[2]
+            @test_throws ErrorException Hamster.apply_ewald_settings!(reference_conf(("centering", "Ewald", "global"),
+                                                                                     ("init_params", "Ewald", "params.dat")))
+            # model file
+            h5open("model.h5", "w") do file
+                Hamster.save_model_parameters(file, train)
+            end
+            @test Hamster.model_reference_means(reference_conf(("model_file", "Options", "model.h5"))) == train.means
+
+            # a fit with centering = global writes the means but not the centering
+            Hamster.write_params(Hamster.ParameterLabel[], Float64[], global_conf)
+            Hamster.write_params(EwaldOnsites([strc, strc2], [basis, basis], comm, global_conf, write_summary=false), global_conf)
+            @test !haskey(Hamster.read_params("params.dat")[5], "ewald_centering")
+            @test EwaldOnsites([strc2], [basis], comm, reference_conf(("init_params", "Ewald", "params.dat")),
+                               write_summary=false).potentials[1] == train.potentials[2]
+
+            # summary: the source of the means and their shift
+            touch("hamster.out")
+            EwaldOnsites([strc3], [basis3], comm, conf, reference=train.means, label="expanded")
+            out = read("hamster.out", String)
+            @test occursin("(reference of training set)", out)
+            @test occursin(r"σ_strc\s+mean\n", out)
+        end
+    end
+
+    # First-order induced dipoles: one mean per species and dipole column, valid for any polarizabilities
+    pol = reference_conf(("polarizability", "Pb", 2.75), ("polarizability", "Br", 1.5))
+    train_pol = EwaldOnsites([strc, strc2], [basis, basis], comm, pol, training=true, write_summary=false)
+    @test length(train_pol.means) == 9 && haskey(train_pol.means, "Cs_Pb")
+    single_pol = EwaldOnsites([strc2], [basis], comm, pol, reference=train_pol.means, write_summary=false)
+    @test single_pol.potentials[1] == train_pol.potentials[2]
+    @test single_pol.dipole_potentials[1] == train_pol.dipole_potentials[2]
+    @test_throws ErrorException EwaldOnsites([strc2], [basis], comm, pol, reference=train.means, write_summary=false)
+
+    # Self-consistent induced dipoles: the means of the total potential
+    scf = reference_conf(("method", "Ewald", "ewald"), ("induced_dipoles", "Ewald", "self_consistent"),
+                         ("polarizability", "Pb", 2.75), ("polarizability", "Br", 1.5))
+    train_scf = EwaldOnsites([strc, strc2], [basis, basis], comm, scf, training=true, write_summary=false)
+    @test length(train_scf.means) == 3
+    @test EwaldOnsites([strc2], [basis], comm, scf, reference=train_scf.means,
+                       write_summary=false).potentials[1] ≈ train_scf.potentials[2] atol=1e-10
+end
+
 @testset "Compensation species" begin
     # cubic CsPbBr3 (n × n × n) with one Br removed, slightly distorted
     function perovskite_vacancy(n; a=5.9)
