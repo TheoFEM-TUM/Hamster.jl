@@ -34,6 +34,62 @@ chosen with `eigsolver` (formerly `diag_method`, which is still accepted):
 
 The Chebyshev solver is implemented in [`Hamster.chebyshev_eigen`](@ref).
 
+## Exporting and reloading a model
+
+Set the following Options tags in a calculation or fitting configuration.
+
+```text
+begin Options
+    save_model = true
+    model_file = model.h5
+end
+```
+
+A fit exports its final fitted weights. The HDF5 file contains TB parameters, active
+SOC and Ewald parameters, ML weights and support points, atom and model settings,
+and radial interpolation tables. Geometry tensors and ML similarity matrices are
+rebuilt for the structures requested by the receiving calculation.
+
+For evaluation in another directory, copy `model.h5` and provide the target geometry.
+
+```text
+begin Options
+    load_model = true
+    model_file = model.h5
+    poscar = POSCAR
+end
+```
+
+Stored atom and model settings take precedence over the corresponding input tags. The settings that only control the
+evaluation of the ML kernel (`sim_mat`, `sim_tol` and `key_dims`, see the kernel page) are not stored: the values of the
+config file apply, also for older model files that contain them.
+The receiving configuration supplies calculation inputs such as geometry, k-points,
+and output settings. The model file supplies the fitted parameters and radial tables.
+Every requested TB, SOC and Ewald parameter label must be present in the file.
+
+The Julia API uses the same workflow.
+
+```julia
+save_model(ham, strcs, bases, conf, comm; filename="model.h5", rank=rank)
+load_model!(conf, comm; filename="model.h5", rank=rank)
+strc = Structure(conf)
+basis = Basis(strc, conf)
+ham = EffectiveHamiltonian([strc], [basis], comm, conf; rank=rank, nranks=nranks)
+```
+
+All ranks of `comm` participate in export and loading. Rank zero writes a temporary
+file and replaces the destination after a successful write. Loading a missing,
+incomplete or unsupported-version file raises an error. The format version is stored
+in the `version` dataset.
+
+### Model file API
+
+```@docs
+Hamster.save_model
+Hamster.load_model!
+Hamster.ML_RUN_SETTINGS
+```
+
 ## Band-edge localization
 
 With `localization = true`, a standard run additionally analyzes the localization of the eigenstates near the band edges

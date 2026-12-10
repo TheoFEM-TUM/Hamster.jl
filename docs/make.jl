@@ -13,6 +13,7 @@ makedocs(
     edit_link="master",
     size_threshold=nothing,  # do not fail build if large HTML outputs
     size_threshold_warn=nothing,
+    search_size_threshold_warn=1000 * 2^10,  # the manual with tag pages and tutorials is larger than the default
     ),
     pages = [
         "Home" => "index.md",
@@ -36,11 +37,17 @@ makedocs(
             "models/kernel.md",
             "models/ewald.md"
         ],
-        "Examples" => [
-            "examples/examples.md",
-            "examples/model_eval.md",
-            "examples/gaas_tb_hyperopt.md",
-            "examples/gaas_ml_fit.md"
+        "Tutorials" => [
+            "tutorials/overview.md",
+            "tutorials/workflow.md",
+            "tutorials/01_data.md",
+            "tutorials/02_first_run.md",
+            "tutorials/03_tb_fit.md",
+            "tutorials/04_hyperopt.md",
+            "tutorials/05_soc.md",
+            "tutorials/06_ml.md",
+            "tutorials/07_electrostatics.md",
+            "tutorials/08_applications.md"
         ],
         "Library" => "library/library.md"
     ]
