@@ -113,6 +113,7 @@ function EwaldOnsites(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, co
         alpha           = get_ewald_alpha(conf),
         mesh_spacing    = get_ewald_mesh_spacing(conf),
         epsilon_inf     = get_ewald_epsilon_inf(conf),
+        kappa           = get_ewald_kappa(conf),
         slab_axis       = get_ewald_slab_axis(conf),
         slab_scale      = get_ewald_slab_scale(conf),
         cluster         = get_ewald_cluster(conf),
@@ -134,12 +135,12 @@ function EwaldOnsites(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, co
     pol_labels = polarizable_species(conf)
     comp_species = sort(unique(element_to_number.(compensation_species)))
     check_ewald_options(conf; method=method, slab_axis=slab_axis, cluster=cluster, coupling=coupling, polarizable=!isempty(pol_labels),
-                        epsilon_inf=epsilon_inf, induced_dipoles=induced_dipoles, update_polarizability=update_polarizability,
+                        epsilon_inf=epsilon_inf, kappa=kappa, induced_dipoles=induced_dipoles, update_polarizability=update_polarizability,
                         charge_compensation=charge_compensation, compensation_species=comp_species)
     # the polarizabilities are needed before the potentials: with self-consistent dipoles they enter the potentials themselves
     p = init_ewald_polarizabilities(pol_labels, conf)
     site_counts = Dict{Tuple{String, Float64}, Int64}()
-    settings = (method=method, rcut=rcut, alpha=α, mesh_spacing=mesh_spacing, epsilon_inf=epsilon_inf, slab_axis=slab_axis,
+    settings = (method=method, rcut=rcut, alpha=α, mesh_spacing=mesh_spacing, epsilon_inf=epsilon_inf, kappa=kappa, slab_axis=slab_axis,
                 slab_scale=slab_scale, cluster=cluster, charge_compensation=charge_compensation, compensation_species=comp_species)
     sites = map(enumerate(strcs)) do (n, strc)
         site_potentials_of_structure(strc, bases[n], conf, n, pol_labels, site_counts; coupling=coupling, polarizabilities=p,
@@ -161,7 +162,7 @@ function EwaldOnsites(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, co
     has_sites = any(!isempty(get_site_qeff(conf, type)) for type in keys(conf.blocks))
     write_summary && write_model_summary(model, comm, conf, rank=rank, label=label, species=species, species_mean=species_mean,
                                          structure_means=structure_means, method=method, rcut=rcut, alpha=α, alpha_auto=alpha == 0,
-                                         epsilon_inf=epsilon_inf,
+                                         epsilon_inf=epsilon_inf, kappa=kappa,
                                          grid_rebuilt=grid_rebuilt && method == "ewald", slab_axis=slab_axis, slab_scale=slab_scale,
                                          cluster=cluster, charge_compensation=charge_compensation,
                                          compensation_species=comp_species, centering=centering,
@@ -171,18 +172,19 @@ function EwaldOnsites(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, co
 end
 
 """
-    check_ewald_options(conf; method, slab_axis, cluster, coupling, polarizable, epsilon_inf=1.0,
+    check_ewald_options(conf; method, slab_axis, cluster, coupling, polarizable, epsilon_inf=1.0, kappa=0.0,
                         induced_dipoles="first_order", update_polarizability=false, charge_compensation="global",
                         compensation_species=UInt8[])
 
 Stop with an error for settings of the Ewald model that exclude each other: `cluster` with `slab_axis` or without
 `method = ewald`; an unknown `coupling`; `charge_scale` in an atom block with `coupling = global`; `charge_scale_<l>` without
 `coupling = orbital`; polarizable species (`polarizable`) with slabs and clusters; `epsilon_inf ≠ 1` without
-`method = ewald` or `epsilon_inf ≤ 0`; an unknown `induced_dipoles`; `induced_dipoles = self_consistent` without
+`method = ewald` or `epsilon_inf ≤ 0`; `kappa < 0`, or `kappa > 0` without `method = ewald` or with slabs and clusters
+(their dipole corrections are the G → 0 limit of the Coulomb kernel); an unknown `induced_dipoles`; `induced_dipoles = self_consistent` without
 `method = ewald`, with slabs or clusters, or with `update_polarizability` (the self-consistent dipole potential is not
 linear in the polarizabilities); `compensation_species` without `charge_compensation = local`.
 """
-function check_ewald_options(conf; method, slab_axis, cluster, coupling, polarizable, epsilon_inf=1.0,
+function check_ewald_options(conf; method, slab_axis, cluster, coupling, polarizable, epsilon_inf=1.0, kappa=0.0,
                              induced_dipoles="first_order", update_polarizability=false, charge_compensation="global",
                              compensation_species=UInt8[])
     if cluster
@@ -201,6 +203,12 @@ function check_ewald_options(conf; method, slab_axis, cluster, coupling, polariz
     epsilon_inf > 0 || error("epsilon_inf = $epsilon_inf in the Ewald block: the dielectric constant must be positive.")
     epsilon_inf == 1 || method == "ewald" || error("epsilon_inf = $epsilon_inf needs method = ewald: Wolf and Zahn have no " *
         "long-range (reciprocal-space) part to screen.")
+    kappa ≥ 0 || error("kappa = $kappa in the Ewald block: the cut-off wave vector must not be negative.")
+    if kappa > 0
+        method == "ewald" || error("kappa = $kappa needs method = ewald: Wolf and Zahn have no long-range (reciprocal-space) part.")
+        (slab_axis > 0 || cluster) && error("kappa > 0 is not available for slabs and clusters (slab_axis, cluster): their " *
+            "dipole corrections are the long-wavelength limit of the Coulomb kernel.")
+    end
     induced_dipoles ∈ ("first_order", "self_consistent") ||
         error("induced_dipoles = $induced_dipoles in the Ewald block: use first_order or self_consistent.")
     if induced_dipoles == "self_consistent"
@@ -218,7 +226,7 @@ end
 
 """
     site_potentials_of_structure(strc, basis, conf, n, pol_labels, site_counts; coupling, method, rcut, alpha, mesh_spacing,
-                                 epsilon_inf, slab_axis, slab_scale, cluster, charge_compensation, compensation_species=UInt8[],
+                                 epsilon_inf, kappa=0.0, slab_axis, slab_scale, cluster, charge_compensation, compensation_species=UInt8[],
                                  polarizabilities=Float64[], induced_dipoles="first_order", dipole_tol=1e-8,
                                  dipole_maxiter=100, verbosity=0)
 
@@ -226,7 +234,8 @@ Electrostatic data of structure `n` for the atoms with orbitals: species `types`
 angular momenta `l` (-1 unless `coupling = orbital`), potentials `φ` of the effective charges (with the slab or cluster
 terms; long range and cluster term divided by `epsilon_inf`) and potentials `Φ` of the induced dipoles of the species
 `pol_labels` (`induced_dipole_potentials`; for `method = ewald` with the long-range parts of field and dipole potential,
-each divided by `epsilon_inf`). With `induced_dipoles = "self_consistent"` (method = ewald), the dipoles are solved
+each divided by `epsilon_inf`); for `method = ewald` all reciprocal-space parts use the non-adiabatic cut-off `kappa`
+(`pme_green`). With `induced_dipoles = "self_consistent"` (method = ewald), the dipoles are solved
 self-consistently (`self_consistent_dipoles` with the polarizabilities `polarizabilities`, tolerances `dipole_tol`,
 `dipole_maxiter`) and their total potential is added to `φ`, so `Φ` has no columns. With `charge_compensation = local`,
 only the atoms of the species `compensation_species` (atomic numbers; all species if empty) are compensated.
@@ -234,7 +243,7 @@ only the atoms of the species `compensation_species` (atomic numbers; all specie
 `site_counts`.
 """
 function site_potentials_of_structure(strc, basis, conf, n, pol_labels, site_counts; coupling, method, rcut, alpha, mesh_spacing,
-                                      epsilon_inf=1.0, slab_axis, slab_scale, cluster, charge_compensation, compensation_species=UInt8[],
+                                      epsilon_inf=1.0, kappa=0.0, slab_axis, slab_scale, cluster, charge_compensation, compensation_species=UInt8[],
                                       polarizabilities=Float64[], induced_dipoles="first_order", dipole_tol=1e-8,
                                       dipole_maxiter=100, verbosity=0)
     pos = get_ion_positions(strc.ions, apply_distortion=true)
@@ -252,17 +261,17 @@ function site_potentials_of_structure(strc, basis, conf, n, pol_labels, site_cou
     reuse_grid = rcut ≤ min(strc.point_grid.grid_size, get_rcut(conf))
     grid = method == "ewald" && reuse_grid ? (Rs=strc.Rs, point_grid=strc.point_grid) : (Rs=nothing, point_grid=nothing)
     φ = ewald_sum(pos, charges, strc.lattice; rcut=rcut, mesh_spacing=mesh_spacing, method=method, alpha=alpha,
-                  long_range_scale=1 / epsilon_inf, grid...).potentials
+                  long_range_scale=1 / epsilon_inf, kappa=kappa, grid...).potentials
     slab_axis > 0 && (φ = φ .+ slab_scale .* slab_potentials(pos, slab_charges, strc.lattice, slab_axis; method=method, alpha=alpha))
     cluster && (φ = φ .+ cluster_potentials(pos, charges, strc.lattice; method=method) ./ epsilon_inf)
     groups = [something(findfirst(==(t), pol_labels), 0) for t in ion_types]
     if isempty(pol_labels) || induced_dipoles == "first_order"
         Φ = isempty(pol_labels) ? zeros(length(ion_types), 0) :
             induced_dipole_potentials(pos, charges, strc.lattice, groups, length(pol_labels); rcut=rcut, alpha=alpha, method=method,
-                                      mesh_spacing=mesh_spacing, long_range_scale=1 / epsilon_inf)
+                                      mesh_spacing=mesh_spacing, long_range_scale=1 / epsilon_inf, kappa=kappa)
     else
         _, Φ_scf, _ = self_consistent_dipoles(pos, charges, strc.lattice, groups, polarizabilities; rcut=rcut, alpha=alpha,
-                                              mesh_spacing=mesh_spacing, long_range_scale=1 / epsilon_inf,
+                                              mesh_spacing=mesh_spacing, long_range_scale=1 / epsilon_inf, kappa=kappa,
                                               dipole_tol=dipole_tol, dipole_maxiter=dipole_maxiter, verbosity=verbosity, grid...)
         φ = φ .+ Φ_scf
         Φ = zeros(length(ion_types), 0)
@@ -432,7 +441,7 @@ end
     ewald_settings(conf)
 
 Settings that define the Ewald potentials: method, rcut, the damping α actually used, the dielectric constant
-`epsilon_inf` of the long range, how the induced dipoles interact (`induced_dipoles`) and the charges `qeff`, written
+`epsilon_inf` and the non-adiabatic cut-off `kappa` of the long range, how the induced dipoles interact (`induced_dipoles`) and the charges `qeff`, written
 to the header of the parameter file of a fit (see `apply_ewald_settings!`). Site-dependent charges `qeff_<element>` of
 the species `type` are listed as `<type>_<element>`.
 """
@@ -444,7 +453,8 @@ function ewald_settings(conf)
     end
     sort!(qeff)
     return (method=method, rcut=rcut, alpha=ewald_alpha(method, rcut, get_ewald_alpha(conf)),
-            epsilon_inf=get_ewald_epsilon_inf(conf), induced_dipoles=lowercase(string(get_ewald_induced_dipoles(conf))), qeff=qeff)
+            epsilon_inf=get_ewald_epsilon_inf(conf), kappa=get_ewald_kappa(conf),
+            induced_dipoles=lowercase(string(get_ewald_induced_dipoles(conf))), qeff=qeff)
 end
 
 """
@@ -516,6 +526,11 @@ function adopt_ewald_settings!(conf; rank=0, verbosity=get_verbosity(conf))
     end
     if haskey(header, "ewald_epsilon_inf")
         append!(settings, [("epsilon_inf", "Ewald", header["ewald_epsilon_inf"]), ("alpha", "Ewald", header["ewald_alpha"])])
+    end
+    if haskey(header, "ewald_kappa")                # the cut-off and, as it depends weakly on α, α
+        append!(settings, [("kappa", "Ewald", header["ewald_kappa"]), ("alpha", "Ewald", header["ewald_alpha"])])
+    elseif conf("kappa", "Ewald") ≠ "default"       # fitted without the cut-off
+        push!(settings, ("kappa", "Ewald", "0.0"))
     end
     if haskey(header, "ewald_induced_dipoles")
         push!(settings, ("induced_dipoles", "Ewald", header["ewald_induced_dipoles"]))
