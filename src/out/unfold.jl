@@ -308,7 +308,7 @@ function primitive_bands(conf, pc, ks; system="", ml_data_points=nothing)
     basis = Basis(strc, conf_pc)
     # Every rank builds the model on its own (no files are written: the rllm file of the run is read as for validation)
     ham = EffectiveHamiltonian([strc], [basis], MPI.COMM_SELF, conf_pc, sp_mode=Dense(), sp_diag=Dense(), device=CPUDevice(),
-                               keep_rllm=true, ml_data_points=ml_data_points, sparse_iterators=false,
+                               keep_rllm=true, ml_data_points=ml_data_points, simmat_prefix="simmat_unfold", sparse_iterators=false,
                                verbosity=0)
     Hks = get_hamiltonian(ham, 1, ks)
     Es = zeros(size(Hks[1], 1), size(ks, 2)); Xs = zeros(ComplexF64, size(Hks[1], 1), size(Hks[1], 1), size(ks, 2))
@@ -721,6 +721,7 @@ function run_unfold(ham, strcs, bases, local_inds, systems, comm, conf=get_empty
 
     results = []
     for indices in (ham.Nstrc > 0 ? chunks(1:ham.Nstrc, n=Nbatch) : [])
+        Nbatch > 1 && load_simmats!(ham, indices)
         for index in indices
             system, config_index = get_system_and_config_index(index, local_inds)
             p = primitive_of(system)
@@ -733,6 +734,7 @@ function run_unfold(ham, strcs, bases, local_inds, systems, comm, conf=get_empty
             if rank == 0 && verbosity > 1; println(" Unfolding of structure $system $config_index ($method, $(umap.Nc) cells): $(round(time, digits=2)) s"); end
             push!(results, (system=system, config_index=config_index, data=data, umap=umap))
         end
+        Nbatch > 1 && unload_simmats!(ham, indices)
     end
 
     if rank == 0 && isfile(filename); rm(filename); end

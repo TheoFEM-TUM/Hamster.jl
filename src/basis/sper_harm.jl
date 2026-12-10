@@ -309,6 +309,40 @@ const lm_to_orbital_map = Dict(
     (2, -2) => "dxy"
     )
 
+# Orbital categories (angular momentum only, l and not m) of the ML descriptors: the overlap ID of a pair of orbitals.
+# Only s, p and d orbitals, as in ML_features_GPU: the pairs have the IDs 1-6 and the on-site pairs 8-13 (6 + 1 + ID),
+# the overlap types of its fits (keys with key_dims = 1 2 3). Hybrid orbitals (sp3, sp3dr2) have no overlap type (see
+# `overlap_type`); adding categories would shift the on-site IDs of those fits.
+const lm_to_orbital_category = Dict(
+    (0, 0) => "s",
+    (1, 0) => "p",
+    (1, 1) => "p",
+    (1, -1) => "p",
+    (2, 0) => "d",
+    (2, 1) => "d",
+    (2, -1) => "d",
+    (2, 2) => "d",
+    (2, -2) => "d"
+    )
+
+const orbital_list = unique(sort(collect(values(lm_to_orbital_category))))
+
+canonical_pair(a, b) = a <= b ? (a, b) : (b, a)
+
+const orbital_pairs = [
+    canonical_pair(orbital_list[i], orbital_list[j])
+    for j in eachindex(orbital_list)
+    for i in 1:j
+]
+
+const orbital_pairs_to_id = Dict(
+    p => i for (i, p) in enumerate(orbital_pairs)
+)
+
+const orbital_id_to_pairs = Dict(
+    i => p for (i, p) in enumerate(orbital_pairs)
+)
+
 """
     get_spherical(l, m)
 

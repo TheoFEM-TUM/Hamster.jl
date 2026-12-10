@@ -61,7 +61,7 @@ function run_calculation(::Val{:standard}, comm, conf::Config; rank=0, nranks=1,
         systems = get_systems(conf)
         mode = has_trajectory(conf) ? (systems != [""] ? "universal" : "md") : "pc"
         ham, strcs, bases = build_hamiltonian(conf, comm_active, local_inds, mode=mode, rank=active_rank, nranks=active_size,
-                                              verbosity=verbosity, sparse_iterators=false)
+                                              verbosity=verbosity, sparse_iterators=false, simmat_prefix="simmat_standard")
 
         # Save model to file if requested
         if get_save_model(conf)
@@ -160,6 +160,8 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
     end
 
     for (batch_id, indices) in enumerate(chunks(1:Nstrc_max, n=Nbatch))
+        local_indices = filter(≤(ham.Nstrc), indices)
+        if Nbatch > 1; load_simmats!(ham, local_indices); end
         for index in indices
             Es = zeros(1, 1); vs = zeros(ComplexF64, 1, 1, 1)
             system, config_index = "", 0
@@ -247,6 +249,7 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
             # The profiler of a standard run has one row (Nbatch = 1)
             index ≤ ham.Nstrc && print_train_status(prof, strc_ind, 1, verbosity=verbosity, write_output=write_output && rank == 0)
         end
+        if Nbatch > 1; unload_simmats!(ham, local_indices); end
     end
     begin_time = MPI.Wtime()
     if write_hk; combine_hams(comm, what="Hk", filename=ham_file, rank=rank, nranks=nranks); end

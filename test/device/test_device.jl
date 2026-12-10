@@ -347,6 +347,29 @@ end
     @test Hamster.host_hamiltonians(H) === H
 end
 
+@testset "Number of GPUs of the ranks" begin
+    conf = get_empty_config()
+    @test Hamster.get_num_gpus(conf, comm, "node") == 0                  # device = cpu
+    # Without the CUDA extension, gpu_count is defined here: the distinct (node, GPU) pairs of the ranks
+    if isempty(methods(Hamster.gpu_count))
+        # One stub that returns the number of GPUs stored in `ngpus_stub` (a method defined once: redefining it would
+        # warn with --warn-overwrite=yes, as in CI)
+        ngpus_stub = Ref(2)
+        try
+            @eval Hamster.gpu_count() = $ngpus_stub[]
+            # (methods defined in this testset: called in the latest world)
+            num_gpus() = Base.invokelatest(Hamster.get_num_gpus, conf, comm, "node"; device="gpu")
+            ngpus = num_gpus()
+            rank == 0 && @test ngpus == min(nranks, 2)
+            ngpus_stub[] = 0
+            @test num_gpus() == 0
+        finally
+            isempty(methods(Hamster.gpu_count)) || Base.delete_method(first(methods(Hamster.gpu_count)))
+        end
+        @test isempty(methods(Hamster.gpu_count))
+    end
+end
+
 @testset "Device SOC parameter gradient and Hr output" begin
     conf = get_soc_device_test_config()
     ham_cpu, ham_dev = get_device_test_hams(conf, ArrayDevice(JLArray))

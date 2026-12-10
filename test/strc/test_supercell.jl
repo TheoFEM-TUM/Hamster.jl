@@ -311,6 +311,16 @@ end
     conf = get_empty_config()
     set_value!(conf, "XDATCAR", "Supercell", strc_file)
     @test Hamster.get_systems(conf) == ["CsBaBr_3", "CsBaCl_3"]
+    # sim_mat: precalculated similarities by default with more than one system, on the fly with one (as main)
+    @test Hamster.get_ml_sim_mat(conf) && !Hamster.get_ml_sim_mat(get_empty_config())
+    one_system = get_empty_config()
+    set_value!(one_system, "XDATCAR", "Supercell", strc_file)
+    set_value!(one_system, "systems", "CsBaBr_3")
+    @test Hamster.get_systems(one_system) == ["CsBaBr_3"] && !Hamster.get_ml_sim_mat(one_system)
+    set_value!(one_system, "sim_mat", "ML", true)
+    @test Hamster.get_ml_sim_mat(one_system)
+    set_value!(conf, "sim_mat", "ML", false)
+    @test !Hamster.get_ml_sim_mat(conf)
     set_value!(conf, "pc_weight", "Supercell", 1)
     set_value!(conf, "Nconf", "Supercell", 1)
     @test Hamster.get_systems(conf) == ["CsBaBr_3", "CsBaBr_3_PC", "CsBaCl_3"]

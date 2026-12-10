@@ -65,6 +65,21 @@ begin atom As
 end
 """
 
+# The ML descriptor needs s and p orbitals (no hybrid orbitals)
+const PRECOMPILE_ATOMS_ML = """
+begin atom Ga
+    n = 3
+    alpha = 9
+    orbitals = s px py pz
+end
+
+begin atom As
+    n = 3
+    alpha = 13
+    orbitals = s px py pz
+end
+"""
+
 function precompile_configs(dir, data)
     options(lines...) = "begin Options\n    verbosity = 0\n    load_rllm = true\n    rcut = 7\n    rllm_file = $(joinpath(data, "rllm.dat"))\n" *
                         join("    " .* collect(lines), "\n") * "\nend\n"
@@ -74,7 +89,7 @@ function precompile_configs(dir, data)
     eigenval = joinpath(dir, "EIGENVAL"); eigenval_h5 = joinpath(dir, "eigenval.h5"); eigenval_soc_h5 = joinpath(dir, "eigenval_soc.h5")
     md(lines...) = block("Supercell", "Nconf = 2", "Nconf_min = 1", "Nconf_max = 3", "xdatcar = $(joinpath(dir, "structures.h5"))", "poscar = $(joinpath(data, "SC_POSCAR"))", lines...)
     optimizer(train, lines...) = block("Optimizer", "niter = 2", "lr = 0.01", "loss = MAE", "train_data = $train", "train_mode = universal", lines...)
-    ml(lines...) = block("ML", "ncluster = 3", "npoints = 10", lines...)
+    ml(lines...) = block("ML", "ncluster = 3", "npoints = 10", "sample_strat = split", lines...)
     # Ewald onsites as in the MD fits: Wolf summation with the effective charges Ga +3, As −3 (qeff of the atom blocks)
     ewald(lines...) = block("Ewald", "method = wolf", "rcut = 7", "alpha = 0.3", lines...)
     with_charges(atoms) = replace(atoms, "begin atom Ga\n" => "begin atom Ga\n    qeff = 3\n", "begin atom As\n" => "begin atom As\n    qeff = -3\n")
@@ -84,21 +99,22 @@ function precompile_configs(dir, data)
         options(poscar, params, "kpoints = $eigenval", "dos = all jdos") * block("DOS", "ne = 200", "nelec = 8") * PRECOMPILE_ATOMS,
         options(poscar, params, "sp_mode = true", "sp_diag = true", "neig = 2", "eig_target = 3.0", "dos = all") *
             block("DOS", "method = kpm", "ne = 200", "nelec = 8", "kpm_moments = 64", "kpm_vectors = 4") * PRECOMPILE_ATOMS,
-        options(poscar, params, "sp_mode = true", "kpoints = $eigenval_h5") * md() * ml("init_params = rand") * PRECOMPILE_ATOMS,
-        # Optimization (MD data): TB (dense, with validation), TB (sparse), ML with and without sim_mat, SOC
+        options(poscar, params, "sp_mode = true", "kpoints = $eigenval_h5") * md() * ml("init_params = rand") * PRECOMPILE_ATOMS_ML,
+        # Optimization (MD data): TB (dense, with validation), TB (sparse), ML (on the fly and with batched SimMats), SOC
         options(poscar, params) * md() * optimizer(eigenval_h5, "val_mode = universal", "val_data = $eigenval_h5", "val_ratio = 0.5") * PRECOMPILE_ATOMS,
         options(poscar, params, "sp_mode = true") * md() * optimizer(eigenval_h5) * PRECOMPILE_ATOMS,
-        options(poscar, params, "sp_mode = true") * md() * optimizer(eigenval_h5, "update_tb = false") * ml() * PRECOMPILE_ATOMS,
-        options(poscar, params, "sp_mode = true") * md() * optimizer(eigenval_h5, "update_tb = false") * ml("sim_mat = true") * PRECOMPILE_ATOMS,
+        options(poscar, params, "sp_mode = true") * md() * optimizer(eigenval_h5, "update_tb = false") * ml("sim_mat = false") * PRECOMPILE_ATOMS_ML,
+        options(poscar, params, "sp_mode = true") * md("nbatch = 2") * optimizer(eigenval_h5, "update_tb = false") *
+            ml("kernel_strat = Hamerly") * PRECOMPILE_ATOMS_ML,
         options(poscar, "init_params = $(joinpath(data, "params_soc.dat"))", "soc = true") * md() * optimizer(eigenval_soc_h5) *
             block("SOC", "update = true", "init_params = zeros") * PRECOMPILE_ATOMS,
         # Ewald: standard run with TB + ML + Ewald (MD snapshots), TB + Ewald optimization, and a sparse SOC + ML + Ewald
         # run that only builds the Hamiltonians (skip_diag)
         options(poscar, params, "sp_mode = true", "kpoints = $eigenval_h5") * md() * ml("init_params = rand") * ewald() *
-            with_charges(PRECOMPILE_ATOMS),
+            with_charges(PRECOMPILE_ATOMS_ML),
         options(poscar, params, "sp_mode = true") * md() * optimizer(eigenval_h5) * ewald("update = true") * with_charges(PRECOMPILE_ATOMS),
         options(poscar, params_soc, "soc = true", "sp_mode = true", "sp_diag = true", "skip_diag = true") * md() *
-            ml("init_params = rand") * ewald() * block("SOC", "update = false", "init_params = zeros") * with_charges(PRECOMPILE_ATOMS),
+            ml("init_params = rand") * ewald() * block("SOC", "update = false", "init_params = zeros") * with_charges(PRECOMPILE_ATOMS_ML),
     ]
 end
 
@@ -110,7 +126,7 @@ function precompile_gpu_configs(dir, data)
                         join("    " .* collect(lines), "\n") * "\nend\n"
     block(name, lines...) = "\nbegin $name\n" * join("    " .* collect(lines), "\n") * "\nend\n"
     md = block("Supercell", "Nconf = 2", "Nconf_min = 1", "Nconf_max = 2", "xdatcar = $(joinpath(dir, "structures.h5"))", "poscar = $(joinpath(data, "SC_POSCAR"))")
-    rest = md * block("ML", "ncluster = 3", "npoints = 10", "init_params = rand") * PRECOMPILE_ATOMS
+    rest = md * block("ML", "ncluster = 3", "npoints = 10", "sample_strat = split", "init_params = rand") * PRECOMPILE_ATOMS_ML
     soc = ("init_params = $(joinpath(data, "params_soc.dat"))", "soc = true")
     return [
         options(soc..., "sp_mode = true", "skip_diag = true", "write_hk = true") * rest,
