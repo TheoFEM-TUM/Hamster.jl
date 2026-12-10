@@ -16,7 +16,8 @@ begin Optimizer
     train_data = ../../data/cspbbr3/EIGENVAL_soc
     bandmin = 27
     wE_25-28 = 0.1
-    wk_1 = 5
+    wE_19-22 = 5
+    wk_20 = 5
 end
 
 begin SOC

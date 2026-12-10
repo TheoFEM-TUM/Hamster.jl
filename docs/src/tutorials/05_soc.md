@@ -14,6 +14,11 @@ CsPbBr₃ (Cs s, Pb s p, Br p: 14 orbitals) has 28 bands instead of 14.
 We start from the TB parameters of a fit without SOC (`data/cspbbr3/params_tb.dat`), keep them fixed and fit only the
 SOC parameters to a DFT band structure with SOC (`data/cspbbr3/EIGENVAL_soc`).
 
+The weights of the fit are already set in `hconf`: the band edges (`wE_19-22`, the two highest valence and the two
+lowest conduction states) at R (`wk_20`, k-point 20 of the path), where CsPbBr₃ has its band gap, count five times. With
+only three SOC parameters, the fit cannot correct the errors of the TB model; without these weights, the SOC parameters
+would partly compensate errors of the TB model elsewhere in the Brillouin zone, at the expense of the band gap.
+
 ## Exercise
 
 Fill in the `???` in `hconf`:
@@ -38,8 +43,16 @@ parameter has no effect and stays at its start value.
 
 ![Band structure of CsPbBr3 with SOC](../assets/tutorials/05_bands.png)
 
+The band edges at R are close to the DFT bands. The remaining differences, e.g. the valence band at M (k-point 80)
+and the conduction bands at Γ, are already present in the TB model without SOC: the small basis of the model (Cs s,
+Pb s p, Br p) does not describe the whole band structure. The SOC parameters cannot correct them, and neither can
+a refit of the TB parameters (see below): they need corrections beyond the TB model, such as the ML corrections
+of tutorial 6.
+
 ## Things to try
 
 - Compute the band structure without the SOC block (with `bandmin = 14` and `EIGENVAL_bands`, the DFT bands without
   SOC) and compare the band gap at R (k-point 20) with and without SOC.
-- Fit the TB and SOC parameters together (`update_tb = true`, more iterations). Does the loss improve?
+- Remove the weights `wE_19-22` and `wk_20`: how do the SOC parameters and the band gap at R change?
+- Fit the TB and SOC parameters together (`update_tb = true`, more iterations). Does the loss improve, and what happens
+  to the band edges at R?

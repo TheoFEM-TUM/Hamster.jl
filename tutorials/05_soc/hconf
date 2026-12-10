@@ -17,7 +17,8 @@ begin Optimizer
     train_data = ../data/cspbbr3/EIGENVAL_soc   # DFT band structure with SOC
     bandmin = ???                               # first DFT band described by the model (with SOC, every band appears twice)
     wE_25-28 = 0.1                              # the highest model bands (Cs s, Pb p) are less important
-    wk_1 = 5
+    wE_19-22 = 5                                # the band edges: two highest valence, two lowest conduction states
+    wk_20 = 5                                   # k-point 20 is R, where the band gap is
 end
 
 begin ???                                       # the block that switches on the SOC model
