@@ -12,18 +12,18 @@ function envsk_test_config(; features=true)
     set_value!(conf, "method", "ML", "envsk")
     set_value!(conf, "update", "ML", true)
     if features
-        for (key, value) in ["envsk_radial" => 5, "envsk_angular" => 2, "envsk_kernel" => 3, "envsk_cf" => true,
-                             "envsk_cf_monopole" => true]
+        for (key, value) in ["envsk_radial" => 5, "envsk_angular" => 2, "envsk_kernel" => 3]
             set_value!(conf, key, "ML", value)
         end
     end
     return conf
 end
 
-# Structure of the config, rotated by `rot`
+# Structure of the config (reference) with deterministic displacements, rotated by `rot`
 function envsk_test_structure(conf, rot=I(3))
     strc = Structure(conf)
-    rs = reduce(hcat, [ion.pos for ion in strc.ions]); δ = reduce(hcat, [ion.dist for ion in strc.ions])
+    rs = reduce(hcat, [ion.pos for ion in strc.ions])
+    δ = reduce(hcat, [0.1 .* [sin(1.3i), cos(2.1i), sin(0.7i + 1)] for i in eachindex(strc.ions)])
     return Structure(strc.Rs, rot * rs, rot * δ, [ion.type for ion in strc.ions], rot * strc.lattice, conf)
 end
 
@@ -56,8 +56,20 @@ envsk_maxdiff(As, Bs) = maximum(maximum(abs.(A .- B)) for (A, B) in zip(As, Bs))
     # Radial B-splines are a partition of unity on [rlo, rhi]
     o = model.layout[1]
     @test all(sum(model.strcs[1].Φ[o+1:o+5, :], dims=1) .≈ 1)
-    # Crystal field: dipole and quadrupole (2 radial functions) and monopole terms per species pair
-    @test length(Hamster.envsk_cf_params(model)) == 2 * (2 + 2) * nsp^2
+    # Crystal field: dipole, quadrupole, s and p monopole (2 radial functions) per species pair; coefficients only where
+    # they enter an onsite block (the dipole only for Pb, the only center with s and p orbitals)
+    @test model.ncf == 4 * 2 * nsp^2
+    @test model.cfidx == sort(unique(model.strcs[1].cf_c))
+    dipole_centers = unique((c - 1) ÷ (2nsp) + 1 for c in model.cfidx if c ≤ 2nsp^2)
+    @test model.basis.species[dipole_centers] == [82]
+    # Weights: no onsite TB parameters, no difference features of Br-Br bonds, kernel features only of their species pair
+    U = falses(sum(model.layout), length(model.tb.params)); U[model.uidx] .= true
+    labels = string.(model.tb.param_labels)
+    @test !any(U[:, [startswith(l, "NN0") for l in labels]])
+    BrBr = findfirst(l -> occursin("Br+Br", l) && !startswith(l, "NN0"), labels)
+    @test !any(U[nsp+1:2nsp, BrBr]) && any(U[1:nsp, BrBr])
+    o = sum(model.layout[1:3])
+    @test count(U[o+1:end, BrBr]) == count(m -> model.basis.ktypes[:, m] == [35, 35], axes(model.basis.ktypes, 2))
 end
 
 @testset "EnvSK Hamiltonian" begin
@@ -95,6 +107,8 @@ end
         loss(θ) = (set_params!(model, θ); sum(real(sum(G[R] .* get_hr(model, Hamster.Dense(), 1, apply_soc=soc)[R])) for R in eachindex(G)))
         θ = envsk_test_params(model)
         grad = Hamster.get_model_gradient(model, [1], Regularization(0.0, 0.0, 2), [G], soc=soc)
+        # Only parameters that enter the Hamiltonian
+        @test all(!iszero, grad)
         # The loss is linear in the parameters
         idx = round.(Int, range(1, length(θ), length=12))
         @test grad[idx] ≈ [loss(θ + Float64.(1:length(θ) .== i)) - loss(θ) for i in idx] atol=1e-10
@@ -129,7 +143,7 @@ end
         set_value!(conf2, "init_params", "ML", filename * ".h5")
         ham2, model2 = envsk_test_ham(conf2, strc)
         @test Hamster.get_ml_envsk_kernel(conf2) == 3
-        @test Hamster.get_ml_envsk_cf_monopole(conf2)
+        @test Hamster.get_ml_envsk_angular(conf2) == 2
         @test model2.basis.kpoints == model.basis.kpoints
         @test envsk_maxdiff(get_hr(model2, Hamster.Dense(), 1), get_hr(model, Hamster.Dense(), 1)) == 0
 
@@ -151,8 +165,9 @@ end
 
 @testset "EnvSK settings" begin
     conf = envsk_test_config(features=false)
-    set_value!(conf, "envsk_coordination", "ML", false)
-    @test_throws "no features" Hamster.check_envsk_settings(conf)
+    set_value!(conf, "envsk_kernel", "ML", 0)
+    @test_throws "envsk_kernel" Hamster.check_envsk_settings(conf)
+    conf = envsk_test_config(features=false)
     set_value!(conf, "envsk_radial", "ML", 2)
     @test_throws "at least 4" Hamster.check_envsk_settings(conf)
     conf = envsk_test_config(features=false)

@@ -362,7 +362,7 @@ end
 end
 
 @testset "Device EnvSK model matches CPU" begin
-    # Distorted CsPbBr3 cell, TB + EnvSK with all feature blocks and the crystal field
+    # Distorted CsPbBr3 cell, TB + EnvSK (all feature blocks and the crystal field)
     path = joinpath(@__DIR__, "..", "model", "test_files")
     for soc in (false, true)
         conf = get_empty_config()
@@ -373,8 +373,7 @@ end
         for (element, orbitals) in [("Cs", "s"), ("Pb", "s px py pz"), ("Br", "px py pz")]
             set_value!(conf, "orbitals", element, orbitals)
         end
-        for (key, value) in ["method" => "envsk", "update" => true, "envsk_radial" => 4, "envsk_angular" => 2,
-                             "envsk_kernel" => 2, "envsk_cf" => true, "envsk_cf_monopole" => true]
+        for (key, value) in ["method" => "envsk", "update" => true, "envsk_radial" => 4, "envsk_angular" => 2, "envsk_kernel" => 2]
             set_value!(conf, key, "ML", value)
         end
         ham_cpu, ham_dev = get_device_test_hams(conf, ArrayDevice(JLArray))

@@ -22,17 +22,17 @@ function validated_md_fit_config(path)
 end
 
 """
-    envsk_fit_config(path; kernel=true)
+    envsk_fit_config(path; init="zeros")
 
-The validated GaAs MD fit of `validated_md_fit_config` with the EnvSK model (coordination, radial, angular and,
-with `kernel`, kernel features) instead of the TB parameters.
+The validated GaAs MD fit of `validated_md_fit_config` with the EnvSK model instead of the TB parameters, starting
+from `init` (`init_params` of the ML block).
 """
-function envsk_fit_config(path; kernel=true)
+function envsk_fit_config(path; init="zeros")
     conf = validated_md_fit_config(path)
     delete!(conf.blocks["ML"], "ncluster"); delete!(conf.blocks["ML"], "npoints")
     set_value!(conf, "model", "ML", true)
-    for (key, value) in ["method" => "envsk", "rcut" => 5.0, "envsk_radial" => 5, "envsk_angular" => 2,
-                         "envsk_kernel" => kernel ? 4 : 0]
+    for (key, value) in ["method" => "envsk", "rcut" => 5.0, "envsk_radial" => 5, "envsk_angular" => 2, "envsk_kernel" => 4,
+                         "init_params" => init]
         set_value!(conf, key, "ML", value)
     end
     set_value!(conf, "update_tb", "Optimizer", false)

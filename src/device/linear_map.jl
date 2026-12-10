@@ -125,7 +125,7 @@ end
 function linear_terms(model::EnvSKModel, index; soc=false)
     hs = model.tb.hs[index]; data = model.strcs[index]
     nv = size(hs, 1); nlocal = nv * data.nbonds
-    terms = SparseTerms(Float64, nlocal + length(envsk_cf_params(model)))
+    terms = SparseTerms(Float64, nlocal + model.ncf)
     for R in axes(hs, 2), v in axes(hs, 1)
         h = hs[v, R]; bonds = data.bonds[v, R]
         rows = rowvals(h); vals = nonzeros(h)

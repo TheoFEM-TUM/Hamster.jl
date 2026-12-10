@@ -22,9 +22,9 @@ elseif case == "valsplit"
             Hamster.main(comm, conf, rank=rank, nranks=nranks)
         end
     end
-elseif case in ("envsk", "envsk_kernel")
+elseif case in ("envsk", "envsk_init")
     cd(dir) do
-        conf = envsk_fit_config(path, kernel=case == "envsk_kernel")
+        conf = envsk_fit_config(path, init=case == "envsk_init" ? joinpath(dir, "init.h5") : "zeros")
         Hamster.abort_on_error(comm) do
             Hamster.main(comm, conf, rank=rank, nranks=nranks)
         end

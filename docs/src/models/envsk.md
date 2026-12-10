@@ -2,9 +2,9 @@
 
 The EnvSK model is the second ML model of the `ML` block (`method = envsk`). Instead of predicting matrix elements, it
 makes the Slater-Koster parameters of every bond depend on the environment of the bond, and it adds an onsite crystal
-field. Like TB, the correction transforms with the orbitals under rotations (it is covariant): a rotated structure
-has the same eigenvalues. The model is linear in its parameters, so fits are cheap and stable, and the weights start
-at zero, i.e. at the TB model.
+field. Like TB, the correction transforms with the orbitals under rotations (it is covariant): a rotated structure has
+the same eigenvalues. The model is linear in its parameters, so fits are cheap and stable, and the parameters start at
+zero, i.e. at the TB model.
 
 ## Model
 
@@ -20,76 +20,81 @@ a relative scaling ``V_v (1 + \sum_n w_{nv} \phi_n)`` with ``u = V w``, so the m
 parameters, which can be fitted at the same time (`update_tb`). The features are invariant under rotations and
 symmetric under the exchange of the two atoms, so the Hamiltonian stays Hermitian. The environment of an atom are its
 neighbors closer than `rcut` of the `ML` block (by default the `rcut` of the `Options` block), with the smooth weight
-``g(r) = (1 - (r/r_c)^2)^2``, in the distorted positions of the structure.
+``g(r) = (1 - (r/r_c)^2)^2``, in the distorted positions of the structure. All feature blocks are always used; their
+sizes are set by the tags in the table.
 
-| Feature block | Tag | Features |
+| Feature block | Size (tag, default) | Features |
 |---|---|---|
-| coordination | `envsk_coordination` (default `true`) | deviations ``x`` of the smooth coordination numbers ``D_i^X = \sum_{k \in X} g(r_{ik})`` (per species ``X``) of both atoms from the reference structure: ``x_P + x_Q``, ``x_P - x_Q`` (pairs of different species), ``(x_P - x_Q)^2`` and products ``(x_P^X + x_Q^X)(x_P^Y + x_Q^Y)`` |
-| radial | `envsk_radial` (number of B-splines) | cubic B-splines of the bond length: a correction of the distance dependence of every TB parameter |
-| angular | `envsk_angular` (maximum degree ``l_{max}``) | bond-centred sums ``T_i^{l,X} = \sum_{k \in X, k \neq j} g(r_{ik}) P_l(\cos\theta_{jik})`` at both atoms, ``l = 1 \dots l_{max}``: bond angles such as octahedral tilts |
-| kernel | `envsk_kernel` (points per species pair), `envsk_kernel_sigma` | Gaussian kernels ``\exp(-|\psi_p - \psi_m|^2 / (2 \sigma^2 \dim \psi))`` of the bond descriptor ``\psi`` (coordination numbers, angular sums and length of the bond) against reference bonds ``\psi_m`` of the same species pair: nonlinear in the environment, still linear in the weights |
+| coordination | ``3 n_s + n_s (n_s + 1) / 2`` for ``n_s`` species | deviations ``x`` of the smooth coordination numbers ``D_i^X = \sum_{k \in X} g(r_{ik})`` (per species ``X``) of both atoms from the reference structure: ``x_P + x_Q``, ``x_P - x_Q`` (bonds between different species), ``(x_P - x_Q)^2`` and products ``(x_P^X + x_Q^X)(x_P^Y + x_Q^Y)`` |
+| radial | `envsk_radial` (6 B-splines) | cubic B-splines of the bond length: a correction of the distance dependence of every TB parameter |
+| angular | `envsk_angular` (``l_{max}`` = 4) | bond-centred sums ``T_i^{l,X} = \sum_{k \in X, k \neq j} g(r_{ik}) P_l(\cos\theta_{jik})`` at both atoms, ``l = 1 \dots l_{max}``, as ``T_P + T_Q`` and ``T_P - T_Q``: bond angles such as octahedral tilts |
+| kernel | `envsk_kernel` (20 points per species pair), `envsk_kernel_sigma` (1.0) | Gaussian kernels ``\exp(-|\psi_p - \psi_m|^2 / (2 \sigma^2 \dim \psi))`` of the bond descriptor ``\psi`` (coordination numbers, angular sums and length of the bond) against reference bonds ``\psi_m`` of the same species pair: nonlinear in the environment, still linear in the weights |
 
-The descriptor of the kernel features is scaled by the standard deviation of each component over the training bonds.
-The kernel points are chosen by farthest-point sampling from the bonds of the training structures (first on every MPI
-rank, then from the points of all ranks), so they depend on the number of MPI ranks, like the data points of the
-kernel model.
+The coordination features are deviations from the reference structure (the `poscar` of the `Supercell` block for
+trajectories): they vanish for a structure without displacements, e.g. a single POSCAR. The descriptor of the kernel
+features is scaled by the standard deviation of each component over the training bonds. The kernel points are chosen
+by farthest-point sampling from the bonds of the training structures (first on every MPI rank, then from the points of
+all ranks), so they depend on the number of MPI ranks, like the data points of the kernel model.
 
 ### Crystal field
 
-With `envsk_cf = true`, every atom gets onsite blocks for its s and p orbitals from the arrangement of its neighbors
-``j`` (bond vector ``\mathbf{d}``, radial functions ``R_m(r) = (1 - r/r_c)^{2+m}``, `envsk_cf_nradial` of them):
+Every atom with s and/or `px py pz` orbitals gets onsite blocks from the arrangement of its neighbors ``j`` (bond vector
+``\mathbf{d}``, radial functions ``R_m(r) = (1 - r/r_c)^{2+m}``, `envsk_cf_nradial` of them, default 2):
 
 - s-p mixing (dipole): ``H[s, p_u] = \sum_j V_{ij} \, (\mathbf{u} \cdot \hat{\mathbf{d}})``, e.g. the lone pair of Pb
   6s with 6p in a local field;
 - p-p splitting (quadrupole): ``H[p_u, p_{u'}] = \sum_j Q_{ij} \, ((\mathbf{u} \cdot \hat{\mathbf{d}})(\mathbf{u}' \cdot \hat{\mathbf{d}}) - \mathbf{u} \cdot \mathbf{u}'/3)``;
-- with `envsk_cf_monopole = true`, shifts of the s and p levels by ``\sum_j M_{ij}`` (environment-dependent onsite
-  energies, e.g. next to a vacancy).
+- shifts of the s and p levels (monopole): ``\sum_j M_{ij}``, i.e. environment-dependent onsite energies, e.g. next to a
+  vacancy.
 
 ``V_{ij}``, ``Q_{ij}`` and ``M_{ij}`` are linear in coefficients per radial function and pair of species. The dipole term
-vanishes for a center of inversion of the neighbors and the quadrupole term for cubic symmetry. The crystal field needs
-p orbitals `px py pz` with the default axes (no hybrid orbitals); d orbitals do not get crystal-field terms.
+vanishes for a center of inversion of the neighbors and the quadrupole term for cubic symmetry. Atoms with hybrid
+orbitals and d orbitals do not get crystal-field terms.
+
+### Parameters
+
+Only weights and crystal-field coefficients that can change the Hamiltonian are parameters: a weight ``u_{nv}`` if the
+feature ``n`` is nonzero for at least one training bond of the TB parameter ``v``, a crystal-field coefficient if it
+enters the onsite block of a training atom. All others would have a zero gradient in every iteration, e.g. weights of
+onsite energies and of TB parameters without bonds within the cutoff, difference features of bonds between atoms of one
+species, kernel features of other species pairs, B-splines beyond all bond lengths, or crystal-field terms of orbitals
+an atom does not have. The fitted model is the same as with all weights, but the number of parameters is the number
+that is actually fitted (reported in the model summary). The validation set and later runs use the parameters of the
+training model.
 
 ## Usage
-
-The richest model uses all feature blocks and the crystal field:
 
 ```
 begin ML
   method = envsk
-  rcut = 6.0
-  envsk_radial = 6
-  envsk_angular = 4
-  envsk_kernel = 20
-  envsk_cf = true
-  envsk_cf_monopole = true
 end
 ```
 
-Start with the coordination and radial features and add the angular and kernel features and the crystal field when
-they reduce the validation error. The number of weights is the number of features times the number of TB parameters,
-plus the crystal-field coefficients; `lambda` of the `Optimizer` block regularizes them. The tags of the kernel model
-(`npoints`, `sim_params`, ...) do not apply to `method = envsk`, and `mode = expand` and `sim_mat` are not available.
+With the defaults, this is the model with all feature blocks described above. The number of parameters is the number of
+active weights plus crystal-field coefficients (see the model summary); `lambda` of the `Optimizer` block regularizes
+them. As the parameters start at zero, a larger learning rate and more iterations than for a refit of the kernel model
+may be needed. The tags of the kernel model (`npoints`, `sim_params`, ...) do not apply to `method = envsk`, and
+`mode = expand` and `sim_mat` are not available.
 
-The validation set and later runs use the species, radial range and kernel points of the training model. The model
-works with SOC, sparse Hamiltonians, MPI and the GPU (`device`).
+The validation set and later runs use the species, radial range, kernel points and parameters of the training model.
+The model works with SOC, sparse Hamiltonians, MPI and the GPU (`device`).
 
 ## Parameter file
 
-A fit writes the weights to `ml_params.h5` (tag `filename` of the `ML` block, with `.h5`): the weights with the labels
-of their TB parameters, the crystal-field coefficients, the species, radial range and kernel points, and the settings
-that define the model (`rcut`, the `envsk_*` tags). Load it with `init_params = ml_params.h5` in the `ML` block:
-settings that are not given in the `ML` block are taken from the file, settings that are given and differ raise an
-error. Weights of TB parameters that the file does not contain start at zero. Model files (`save_model`) contain the
-same data.
+A fit writes the model to `ml_params.h5` (tag `filename` of the `ML` block, with `.h5`): all weights (zero for those
+that are not parameters) with the labels of their TB parameters, all crystal-field coefficients, the species, radial
+range, kernel points and the masks of the parameters, and the settings that define the model (`rcut` and the `envsk_*`
+tags). Load it with `init_params = ml_params.h5` in the `ML` block: settings that are not given in the `ML` block are
+taken from the file, settings that are given and differ raise an error. Model files (`save_model`) contain the same
+data.
 
 ## Model Summary
 
 The summary in `hamster.out` lists the bonds, the number of features of each block, the weights and crystal-field
-coefficients, the kernel points per species pair and the coverage of the bonds by the kernel points, e.g. for GaAs MD
-snapshots:
+coefficients that are parameters, the kernel points per species pair and the coverage of the bonds by the kernel
+points, e.g. for GaAs MD snapshots (hybrid orbitals, so no crystal field):
 
 ```
-================================================================================
   EnvSK Model Summary (training set)
 --------------------------------------------------------------------------------
       structures:                  4
@@ -99,15 +104,19 @@ snapshots:
       features:                    34: coordination 9, radial 5, angular 8,
                                    kernel 12
       radial range (Å):            2.00 - 8.00
-      weights:                     1156
-      crystal-field coefficients:  0
+      weights:                     660 of 1156 (features × TB parameters; the
+                                   others multiply features that are zero for
+                                   all training bonds)
+      TB parameters with weights:  30
+      crystal-field coefficients:  0 of 32
       kernel points:               Ga+Ga 4, Ga+As 4, As+As 4
 
   Coverage: largest kernel feature of every bond
     species            bonds    min     p1     p5 median  <0.5 %
-    As+As                672  0.371  0.413  0.464  0.632    9.23
-    Ga+As                896  0.386  0.422  0.485  0.723    6.47
-    Ga+Ga                672  0.423  0.453  0.501  0.666    4.76
+    As+As                672  0.780  0.795  0.820  0.889    0.00
+    Ga+As                896  0.788  0.806  0.835  0.922    0.00
+    Ga+Ga                672  0.783  0.791  0.817  0.902    0.00
+
 ================================================================================
 ```
 

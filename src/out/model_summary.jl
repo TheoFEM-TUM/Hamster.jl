@@ -423,9 +423,11 @@ function write_model_summary(model::EnvSKModel, strcs, comm, conf=get_empty_conf
         write_summary_line(io, "species", join(number_to_element.(b.species), ", "))
         write_summary_line(io, "environment cutoff (Å)", st.rc)
         write_summary_line(io, "features", "$(sum(model.layout)): " * join(blocks, ", "))
-        st.nrad > 0 && write_summary_line(io, "radial range (Å)", @sprintf("%.2f - %.2f", b.rlo, b.rhi))
-        write_summary_line(io, "weights", envsk_nweights(model))
-        write_summary_line(io, "crystal-field coefficients", length(envsk_cf_params(model)))
+        write_summary_line(io, "radial range (Å)", @sprintf("%.2f - %.2f", b.rlo, b.rhi))
+        write_summary_line(io, "weights", @sprintf("%d of %d (features × TB parameters; the others multiply features that are zero for all training bonds)",
+                                                   envsk_nweights(model), sum(model.layout) * envsk_ntb(model)))
+        write_summary_line(io, "TB parameters with weights", length(b.labels))
+        write_summary_line(io, "crystal-field coefficients", @sprintf("%d of %d", length(model.cfidx), model.ncf))
         if nk > 0
             counts = Dict{Tuple{UInt8, UInt8}, Int64}()
             foreach(c -> counts[c] = get(counts, c, 0) + 1, classes)

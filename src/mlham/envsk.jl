@@ -15,44 +15,46 @@
 #     octahedral tilts), as T_P + T_Q and T_P - T_Q;
 #   kernel: Gaussian kernels exp(-|ψ_p - ψ_m|² / (2σ² dim ψ)) of the pair descriptor ψ = (D_P, D_Q, T_P, T_Q, r) / scale
 #     against reference environments ψ_m of the same species pair (farthest-point sampling of the training bonds).
-# The crystal field (envsk_cf) adds onsite blocks of every atom from the arrangement of its neighbors j (radial functions
-# R_m(r) = (1 - r/rc)^(2+m)): s-p mixing Σ_j V_ij (u ⋅ d̂) (dipole), p-p splitting Σ_j Q_ij ((u ⋅ d̂)(u' ⋅ d̂) - u ⋅ u'/3)
-# (quadrupole) and, with envsk_cf_monopole, shifts of the s and p levels Σ_j M_ij, each linear in coefficients per
-# radial function and species pair. The structures of a Hamster run are fixed, so all features are computed once.
+# The crystal field adds onsite blocks of every atom with s and px/py/pz orbitals from the arrangement of its neighbors j
+# (radial functions R_m(r) = (1 - r/rc)^(2+m)): s-p mixing Σ_j V_ij (u ⋅ d̂) (dipole), p-p splitting
+# Σ_j Q_ij ((u ⋅ d̂)(u' ⋅ d̂) - u ⋅ u'/3) (quadrupole) and shifts of the s and p levels Σ_j M_ij (monopole), each linear in
+# coefficients per radial function and species pair. All blocks are always used; only weights and coefficients that can
+# be nonzero are parameters (envsk_active_parameters). The structures of a Hamster run are fixed, so all features
+# are computed once.
 
 """
     EnvSKSettings
 
-Settings of the EnvSK model from the ML block: cutoff `rc` of the environment, feature blocks (`coord`, `nrad` radial
-B-splines, `nang` maximum angular degree, `nkern` kernel points per species pair and their width `ksigma`) and the
-crystal field (`cf`, `cf_nradial` radial functions, `cf_monopole`).
+Settings of the EnvSK model from the ML block: cutoff `rc` of the environment, sizes of the feature blocks (`nrad`
+radial B-splines, `nang` maximum angular degree, `nkern` kernel points per species pair and their width `ksigma`) and
+the number of radial functions `cf_nradial` of the crystal field.
 """
 struct EnvSKSettings
     rc :: Float64
-    coord :: Bool
     nrad :: Int64
     nang :: Int64
     nkern :: Int64
     ksigma :: Float64
-    cf :: Bool
     cf_nradial :: Int64
-    cf_monopole :: Bool
 end
 
-EnvSKSettings(conf::Config) = EnvSKSettings(get_ml_rcut(conf), get_ml_envsk_coordination(conf), get_ml_envsk_radial(conf),
-    get_ml_envsk_angular(conf), get_ml_envsk_kernel(conf), get_ml_envsk_kernel_sigma(conf), get_ml_envsk_cf(conf),
-    get_ml_envsk_cf_nradial(conf), get_ml_envsk_cf_monopole(conf))
+EnvSKSettings(conf::Config) = EnvSKSettings(get_ml_rcut(conf), get_ml_envsk_radial(conf), get_ml_envsk_angular(conf),
+    get_ml_envsk_kernel(conf), get_ml_envsk_kernel_sigma(conf), get_ml_envsk_cf_nradial(conf))
 
 """
     EnvSKBasis
 
 The part of an EnvSK model that the validation set and evaluation runs take from the training (or loaded) model: the
-atom types `species`, the range `rlo` … `rhi` of the radial B-splines and the kernel points (scaled descriptors
-`kpoints`, their species pairs `ktypes` with the lower type first, the scale `kscale` of the descriptor and the width
-`ksigma`).
+atom types `species`, the labels of the TB parameters that get weights (`labels`) and the mask of their weights (`wmask`,
+features × labels), the positions of the crystal-field coefficients that are parameters (`cfidx`; see
+[`envsk_active_parameters`](@ref Hamster.envsk_active_parameters)), the range `rlo` … `rhi` of the radial B-splines and the kernel points (scaled descriptors `kpoints`, their
+species pairs `ktypes` with the lower type first, the scale `kscale` of the descriptor and the width `ksigma`).
 """
 struct EnvSKBasis
     species :: Vector{UInt8}
+    labels :: Vector{String}
+    wmask :: Matrix{Bool}
+    cfidx :: Vector{Int64}
     rlo :: Float64
     rhi :: Float64
     kpoints :: Matrix{Float64}
@@ -85,7 +87,10 @@ end
 Environment-dependent Slater-Koster model (`method = envsk` in the ML block), see the docs page of the model.
 
 # Fields
-- `params`: weights `u` (features × TB parameters, column-major) followed by the crystal-field coefficients.
+- `params`: the weights `u[n, v]` that can be nonzero, followed by the crystal-field coefficients that can be nonzero
+  (see [`envsk_active_parameters`](@ref Hamster.envsk_active_parameters)).
+- `uidx`, `cfidx`: positions of these parameters in the matrix `u` (features × TB parameters, column-major) and in
+  the vector of all crystal-field coefficients (`ncf` of them).
 - `layout`: number of features of the coordination, radial, angular and kernel blocks.
 - `tb`: the TB model (geometry tensor and parameter labels).
 - `basis`: species, radial range and kernel points ([`EnvSKBasis`](@ref Hamster.EnvSKBasis)).
@@ -95,6 +100,9 @@ Environment-dependent Slater-Koster model (`method = envsk` in the ML block), se
 """
 mutable struct EnvSKModel{T}
     params :: Vector{Float64}
+    uidx :: Vector{Int64}
+    cfidx :: Vector{Int64}
+    ncf :: Int64
     layout :: Vector{Int64}
     tb :: T
     basis :: EnvSKBasis
@@ -105,20 +113,101 @@ end
 
 envsk_nfeatures(m::EnvSKModel) = sum(m.layout)
 envsk_ntb(m::EnvSKModel) = length(m.tb.params)
-envsk_nweights(m::EnvSKModel) = envsk_nfeatures(m) * envsk_ntb(m)
-envsk_weights(m::EnvSKModel) = reshape(view(m.params, 1:envsk_nweights(m)), envsk_nfeatures(m), envsk_ntb(m))
-envsk_cf_params(m::EnvSKModel) = view(m.params, envsk_nweights(m)+1:length(m.params))
+envsk_nweights(m::EnvSKModel) = length(m.uidx)
+
+"""
+    envsk_weights(model)
+
+The weights `u` (features × TB parameters) of the model, zero for the weights that are not parameters.
+"""
+function envsk_weights(m::EnvSKModel)
+    U = zeros(envsk_nfeatures(m), envsk_ntb(m))
+    U[m.uidx] .= view(m.params, 1:envsk_nweights(m))
+    return U
+end
+
+"""
+    envsk_cf_params(model)
+
+All crystal-field coefficients of the model (dipole, quadrupole, s and p monopole), zero for those that are not
+parameters.
+"""
+function envsk_cf_params(m::EnvSKModel)
+    c = zeros(m.ncf)
+    c[m.cfidx] .= view(m.params, envsk_nweights(m)+1:length(m.params))
+    return c
+end
+
+"""
+    envsk_set_dense!(model, U, cf)
+
+Set the parameters of the model from the weights `U` (features × TB parameters) and all crystal-field coefficients
+`cf`; entries outside the masks are not parameters of the model and are dropped.
+"""
+function envsk_set_dense!(m::EnvSKModel, U, cf)
+    nw = envsk_nweights(m)
+    m.params[1:nw] .= U[m.uidx]
+    m.params[nw+1:end] .= cf[m.cfidx]
+    return m
+end
+
+"""
+    envsk_active_parameters(geos, data, tb, nf, ncf, comm)
+
+The weights and crystal-field coefficients that can be nonzero, from the structures of all MPI ranks of `comm`: a weight
+`u[n, v]` if the feature `n` is nonzero for a bond of the TB parameter `v`, a crystal-field coefficient if it enters an
+onsite block. All other weights and coefficients have a zero gradient for these structures (e.g. onsite TB parameters
+and parameters without bonds, difference features of bonds between atoms of one species, kernel features of other
+species pairs, B-splines beyond all bonds, crystal-field terms of orbitals that an atom does not have), so they are not
+parameters of the model. Returns the labels of the TB parameters with weights, the mask of their weights
+(features × labels) and the positions of the crystal-field coefficients (of `ncf`).
+"""
+function envsk_active_parameters(geos, data, tb, nf, ncf, comm)
+    M = zeros(Int8, nf, length(tb.params)); C = zeros(Int8, ncf)
+    for (n, (geo, d)) in enumerate(zip(geos, data))
+        cols = tb.params_per_strc[n]
+        for v in axes(geo.bonds, 1)
+            bs = unique(b for R in axes(geo.bonds, 2) for b in geo.bonds[v, R] if b > 0)
+            for b in bs, f in 1:nf
+                d.Φ[f, b] == 0 || (M[f, cols[v]] = 1)
+            end
+        end
+        C[d.cf_c] .= 1
+    end
+    M = MPI.Allreduce(M, max, comm); C = MPI.Allreduce(C, max, comm)
+    used = findall(v -> any(!iszero, view(M, :, v)), axes(M, 2))
+    return string.(tb.param_labels[used]), M[:, used] .== 1, findall(==(1), C)
+end
+
+"""
+    envsk_weight_indices(tb_labels, basis, nf)
+
+Positions (linear indices into `u`, `nf` features × TB parameters `tb_labels`) of the weights of the model, from the mask
+of `basis`.
+"""
+function envsk_weight_indices(tb_labels, basis::EnvSKBasis, nf)
+    col = Dict(l => k for (k, l) in enumerate(basis.labels))
+    idx = Int64[]
+    for (v, label) in enumerate(tb_labels)
+        k = get(col, string(label), 0)
+        k == 0 && continue
+        for n in 1:nf
+            basis.wmask[n, k] && push!(idx, n + nf * (v - 1))
+        end
+    end
+    return idx
+end
 
 envsk_ncoord(nsp) = 3nsp + nsp * (nsp + 1) ÷ 2
 envsk_ndesc(nsp, nang) = 2nsp + 2nang * nsp + 1
-envsk_ncf(nsp, st::EnvSKSettings) = st.cf ? 2 * (st.cf_nradial + (st.cf_monopole ? st.cf_nradial : 0)) * nsp^2 : 0
+envsk_ncf(nsp, st::EnvSKSettings) = 4 * st.cf_nradial * nsp^2
 
 """
     envsk_layout(nsp, settings, nkernel)
 
 Number of features of the coordination, radial, angular and kernel blocks for `nsp` species and `nkernel` kernel points.
 """
-envsk_layout(nsp, st::EnvSKSettings, nkernel) = [st.coord ? envsk_ncoord(nsp) : 0, st.nrad, 2st.nang * nsp, nkernel]
+envsk_layout(nsp, st::EnvSKSettings, nkernel) = [envsk_ncoord(nsp), st.nrad, 2st.nang * nsp, nkernel]
 
 """
     envsk_g(r, rc)
@@ -314,20 +403,18 @@ function envsk_features(geo::EnvSKGeometry, basis::EnvSKBasis, st::EnvSKSettings
             ti, tj = geo.types[i], geo.types[j]
             i_first = ti ≤ tj; hetero = ti ≠ tj
             P, Q = i_first ? (i, j) : (j, i)
-            if st.coord
-                n = 0
-                for X in 1:nsp
-                    n += 1; Φ[n, b] = geo.x[X, P] + geo.x[X, Q]
-                end
-                for X in 1:nsp
-                    n += 1; Φ[n, b] = hetero ? geo.x[X, P] - geo.x[X, Q] : 0.0
-                end
-                for X in 1:nsp
-                    n += 1; Φ[n, b] = (geo.x[X, P] - geo.x[X, Q])^2
-                end
-                for X in 1:nsp, Y in X:nsp
-                    n += 1; Φ[n, b] = (geo.x[X, P] + geo.x[X, Q]) * (geo.x[Y, P] + geo.x[Y, Q])
-                end
+            n = 0
+            for X in 1:nsp
+                n += 1; Φ[n, b] = geo.x[X, P] + geo.x[X, Q]
+            end
+            for X in 1:nsp
+                n += 1; Φ[n, b] = hetero ? geo.x[X, P] - geo.x[X, Q] : 0.0
+            end
+            for X in 1:nsp
+                n += 1; Φ[n, b] = (geo.x[X, P] - geo.x[X, Q])^2
+            end
+            for X in 1:nsp, Y in X:nsp
+                n += 1; Φ[n, b] = (geo.x[X, P] + geo.x[X, Q]) * (geo.x[Y, P] + geo.x[Y, Q])
             end
             for k in 1:st.nrad
                 Φ[o_rad+k, b] = envsk_bspline3((geo.r[b] - basis.rlo) / h + 4 - k)
@@ -426,18 +513,14 @@ layout dipole, quadrupole, s monopole, p monopole, each radial function × neigh
 """
 function envsk_cf_entries(geo::EnvSKGeometry, orbitals, nsp, st::EnvSKSettings)
     ci = Int32[]; cj = Int32[]; cc = Int32[]; cv = Float64[]
-    st.cf || return ci, cj, cc, cv
-    nr = st.cf_nradial; nm = st.cf_monopole ? nr : 0
+    nr = st.cf_nradial; nm = nr
     o_q, o_ms, o_mp = nr * nsp^2, 2nr * nsp^2, (2nr + nm) * nsp^2
     index(o, n1, m, sj, si) = o + m + 1 + n1 * ((sj - 1) + nsp * (si - 1))
     offset = 0
     for (i, orbs) in enumerate(orbitals)
         S = [k for (k, o) in enumerate(orbs) if o.type isa s]
-        P = [k for (k, o) in enumerate(orbs) if o.type.l == 1]
-        for k in P
-            (orbs[k].type isa Union{px, py, pz} && orbs[k].axis ≈ SVector(0.0, 0.0, 1.0)) ||
-                error("envsk_cf needs p orbitals px, py and pz with the default axes.")
-        end
+        P = [k for (k, o) in enumerate(orbs) if o.type isa Union{px, py, pz} && o.axis ≈ SVector(0.0, 0.0, 1.0)]
+        length(P) == 3 || empty!(P)
         ax = [get_sym_axis(orbs[k].type) for k in P]
         entries = Dict{NTuple{3, Int32}, Float64}()
         add!(a, b, c, val) = (key = (Int32(offset + a), Int32(offset + b), Int32(c)); entries[key] = get(entries, key, 0.0) + val)
@@ -506,12 +589,9 @@ function EnvSKModel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, tb, comm
         rlo = isfinite(rmin) ? max(0.0, floor(10 * (rmin - 0.3)) / 10) : 0.0
         rhi = get_rcut(conf) + max(get_rcut_tol(conf), 0.0)
         nd = envsk_ndesc(nsp, st.nang)
-        kpoints, ktypes, kscale = st.nkern > 0 ? envsk_select_kernel_points(geos, nsp, st, comm) :
-                                                 (zeros(nd, 0), zeros(UInt8, 2, 0), ones(nd))
-        basis = EnvSKBasis(species, rlo, rhi, kpoints, UInt8.(ktypes), kscale, st.ksigma)
+        kpoints, ktypes, kscale = envsk_select_kernel_points(geos, nsp, st, comm)
+        basis = EnvSKBasis(species, String[], zeros(Bool, 0, 0), Int64[], rlo, rhi, kpoints, UInt8.(ktypes), kscale, st.ksigma)
     end
-    st.nkern > 0 || size(basis.kpoints, 2) == 0 ||
-        error("The EnvSK parameters contain kernel points: set envsk_kernel > 0 in the ML block.")
     layout = envsk_layout(nsp, st, size(basis.kpoints, 2))
 
     data = map(eachindex(geos)) do n
@@ -519,8 +599,14 @@ function EnvSKModel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, tb, comm
         ci, cj, cc, cv = envsk_cf_entries(geos[n], bases[n].orbitals, nsp, st)
         EnvSKStructure(geos[n].bonds, length(geos[n].bi), Φ, ci, cj, cc, cv, findR0(strcs[n].Rs))
     end
-    params = zeros(sum(layout) * length(tb.params) + envsk_ncf(nsp, st))
-    model = EnvSKModel(params, layout, tb, basis, st, data, update)
+    if isempty(basis.labels)
+        labels, wmask, cfidx = envsk_active_parameters(geos, data, tb, sum(layout), envsk_ncf(nsp, st), comm)
+        basis = EnvSKBasis(species, labels, wmask, cfidx, basis.rlo, basis.rhi, basis.kpoints, basis.ktypes, basis.kscale,
+                           basis.ksigma)
+    end
+    uidx = envsk_weight_indices(tb.param_labels, basis, sum(layout))
+    model = EnvSKModel(zeros(length(uidx) + length(basis.cfidx)), uidx, basis.cfidx, envsk_ncf(nsp, st), layout, tb, basis,
+                       st, data, update)
     isnothing(stored) || set_envsk_params!(model, stored)
     write_summary && write_model_summary(model, strcs, comm, conf, rank=rank, label=label)
     return model
@@ -529,16 +615,18 @@ end
 """
     check_envsk_settings(conf)
 
-Throw an error for settings of the ML block that the EnvSK model can not use, and warn about kernel-model tags, which it
-ignores.
+Throw an error for settings of the ML block that the EnvSK model can not use (also sizes of the feature blocks below
+their minimum), and warn about kernel-model tags, which it ignores.
 """
 function check_envsk_settings(conf)
     get_ml_mode(conf) == "expand" && error("mode = expand is not available for method = envsk.")
     get_ml_sim_mat(conf) && error("sim_mat is a setting of the kernel model, not of method = envsk.")
-    get_ml_envsk_radial(conf) == 0 || get_ml_envsk_radial(conf) ≥ 4 || error("envsk_radial needs at least 4 B-splines.")
     st = EnvSKSettings(conf)
-    (st.coord || st.nrad > 0 || st.nang > 0 || st.nkern > 0 || st.cf) ||
-        error("The EnvSK model has no features: set envsk_coordination, envsk_radial, envsk_angular, envsk_kernel or envsk_cf.")
+    st.nrad ≥ 4 || error("envsk_radial needs at least 4 B-splines.")
+    st.nang ≥ 1 || error("envsk_angular needs at least degree 1.")
+    st.nkern ≥ 1 || error("envsk_kernel needs at least 1 kernel point per species pair.")
+    st.ksigma > 0 || error("envsk_kernel_sigma must be positive.")
+    st.cf_nradial ≥ 1 || error("envsk_cf_nradial needs at least 1 radial function.")
     ignored = [tag for tag in ENVSK_IGNORED_TAGS if conf(tag, "ML") ≠ "default"]
     isempty(ignored) || @warn "method = envsk ignores the kernel-model tags $(join(ignored, ", ")) of the ML block."
     return nothing
@@ -557,8 +645,7 @@ const ENVSK_IGNORED_TAGS = ["npoints", "ncluster", "sampling", "env_scale", "str
 
 Tags of the ML block that define an EnvSK model, stored in its parameter file (see [`apply_envsk_settings!`](@ref)).
 """
-const ENVSK_HEADER_TAGS = ["rcut", "envsk_coordination", "envsk_radial", "envsk_angular", "envsk_kernel",
-                           "envsk_kernel_sigma", "envsk_cf", "envsk_cf_nradial", "envsk_cf_monopole"]
+const ENVSK_HEADER_TAGS = ["rcut", "envsk_radial", "envsk_angular", "envsk_kernel", "envsk_kernel_sigma", "envsk_cf_nradial"]
 
 """
     envsk_parameter_file(conf)
@@ -612,14 +699,13 @@ end
 
 Values of the settings `st` in the order of `ENVSK_HEADER_TAGS`.
 """
-envsk_setting_values(st::EnvSKSettings) = [st.rc, st.coord, st.nrad, st.nang, st.nkern, st.ksigma, st.cf, st.cf_nradial,
-                                           st.cf_monopole]
+envsk_setting_values(st::EnvSKSettings) = [st.rc, st.nrad, st.nang, st.nkern, st.ksigma, st.cf_nradial]
 
 """
     write_envsk_params(group, model)
 
-Write the parameters of the EnvSK `model` to the HDF5 `group`: weights with the labels of their TB parameters, feature
-layout, crystal-field coefficients, basis ([`EnvSKBasis`](@ref Hamster.EnvSKBasis)) and the settings of
+Write the parameters of the EnvSK `model` to the HDF5 `group`: all weights (zero outside the mask) with the labels of
+their TB parameters, feature layout, all crystal-field coefficients, basis ([`EnvSKBasis`](@ref Hamster.EnvSKBasis)) and the settings of
 `ENVSK_HEADER_TAGS`.
 """
 function write_envsk_params(group, model::EnvSKModel)
@@ -629,6 +715,9 @@ function write_envsk_params(group, model::EnvSKModel)
     group["cf"] = Vector(envsk_cf_params(model))
     b = model.basis
     group["species"] = Int.(b.species)
+    group["weight_labels"] = b.labels
+    group["weight_mask"] = Int8.(b.wmask)
+    isempty(b.cfidx) || (group["cf_active"] = b.cfidx)
     group["rlo"] = b.rlo; group["rhi"] = b.rhi
     group["kernel_scale"] = b.kscale; group["kernel_sigma"] = b.ksigma
     if size(b.kpoints, 2) > 0
@@ -652,7 +741,8 @@ function read_envsk_params(filename, path="/")
         scale = read(g["kernel_scale"])
         kpoints = haskey(g, "kernel_points") ? read(g["kernel_points"]) : zeros(length(scale), 0)
         ktypes = haskey(g, "kernel_types") ? UInt8.(read(g["kernel_types"])) : zeros(UInt8, 2, 0)
-        basis = EnvSKBasis(UInt8.(read(g["species"])), read(g["rlo"]), read(g["rhi"]), kpoints, ktypes, scale,
+        basis = EnvSKBasis(UInt8.(read(g["species"])), read(g["weight_labels"]), read(g["weight_mask"]) .== 1,
+                           haskey(g, "cf_active") ? Int64.(read(g["cf_active"])) : Int64[], read(g["rlo"]), read(g["rhi"]), kpoints, ktypes, scale,
                            read(g["kernel_sigma"]))
         (basis=basis, u=read(g["u"]), labels=read(g["tb_labels"]), layout=Int64.(read(g["layout"])), cf=read(g["cf"]),
          filename=filename)
@@ -663,22 +753,23 @@ end
     set_envsk_params!(model, stored)
 
 Set the parameters of `model` from stored ones ([`read_envsk_params`](@ref)): the weights by the labels of their TB
-parameters (TB parameters without stored weights keep zero), and the crystal-field coefficients.
+parameters (TB parameters without stored weights keep zero), and the crystal-field coefficients; stored values outside
+the masks of the model are dropped.
 """
 function set_envsk_params!(model::EnvSKModel, stored)
     stored.layout == model.layout ||
         error("$(stored.filename): EnvSK features $(stored.layout) (coordination, radial, angular, kernel), but " *
               "$(model.layout) with the settings of the ML block.")
-    length(stored.cf) == length(envsk_cf_params(model)) ||
-        error("$(stored.filename): $(length(stored.cf)) crystal-field coefficients, but $(length(envsk_cf_params(model))) " *
-              "with the settings of the ML block (envsk_cf, envsk_cf_nradial, envsk_cf_monopole).")
+    length(stored.cf) == model.ncf ||
+        error("$(stored.filename): $(length(stored.cf)) crystal-field coefficients, but $(model.ncf) with the settings of " *
+              "the ML block (envsk_cf_nradial).")
     u = envsk_weights(model)
     labels = string.(model.tb.param_labels)
     for (k, label) in enumerate(stored.labels)
         v = findfirst(==(label), labels)
         isnothing(v) || (u[:, v] .= stored.u[:, k])
     end
-    envsk_cf_params(model) .= stored.cf
+    envsk_set_dense!(model, u, stored.cf)
     return model
 end
 
@@ -757,7 +848,7 @@ function structure_param_gradient(model::EnvSKModel, index, g)
     nv = length(cols); nb = data.nbonds
     gu = zeros(envsk_nfeatures(model), envsk_ntb(model))
     gu[:, cols] .+= data.Φ * transpose(reshape(view(g, 1:nv*nb), nv, nb))
-    return vcat(vec(gu), g[nv*nb+1:end])
+    return vcat(gu[model.uidx], g[nv*nb.+model.cfidx])
 end
 
 """
@@ -818,7 +909,7 @@ function envsk_local_gradient(model::EnvSKModel, index, G)
             end
         end
     end
-    gcf = zeros(length(envsk_cf_params(model)))
+    gcf = zeros(model.ncf)
     for t in eachindex(data.cf_c)
         gcf[data.cf_c[t]] += data.cf_val[t] * G[data.R0][data.cf_i[t], data.cf_j[t]]
     end
