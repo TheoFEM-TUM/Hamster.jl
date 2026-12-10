@@ -78,6 +78,7 @@ function run_calculation(::Val{:optimization}, comm, conf::Config; rank=0, nrank
                                                 rank=val_rank, nranks=val_size, label="validation set",
                                                 xdatcar=get_val_xdatcar(conf), sc_poscar=get_val_poscar(conf),
                                                 write_summary=write_output, ml_data_points=get_ml_data_points(ham_train, conf),
+                                                ewald_reference=get_ewald_reference(ham_train),
                                                 keep_rllm=true)    # the radial tables of the training set stay
       
       Nε_train = get_number_of_bands_per_structure(train_bases, local_train_inds, soc=get_soc(conf))

@@ -28,6 +28,7 @@ function EffectiveHamiltonian(strcs, bases, comm, conf=get_empty_conf();
                               label="",
                               write_summary=true,
                               training=false,
+                              ewald_reference=nothing,
                               keep_rllm=false,
                               sparse_iterators=true)
 
@@ -79,7 +80,8 @@ function EffectiveHamiltonian(strcs, bases, comm, conf=get_empty_conf();
         if rank == 0 && verbosity > 1; println("   Getting Ewald model..."); end
         begin_time = MPI.Wtime()
         apply_ewald_settings!(conf, strcs=strcs, comm=comm, training=training, rank=rank)
-        ewald_model = EwaldOnsites(strcs, bases, comm, conf, rank=rank, label=label, write_summary=write_summary)
+        ewald_model = EwaldOnsites(strcs, bases, comm, conf, rank=rank, label=label, write_summary=write_summary,
+                                   training=training, reference=ewald_reference)
         models = (models..., ewald_model)
         ewald_time = MPI.Wtime() - begin_time
         if rank == 0 && verbosity > 1; println("    Ewald time: $ewald_time s"); end
@@ -204,6 +206,17 @@ function write_params(eff_ham::EffectiveHamiltonian, conf=get_empty_config())
     for model in eff_ham.models
         write_params(model, conf)
     end
+end
+
+"""
+    get_ewald_reference(eff_ham)
+
+The species means subtracted from the Ewald potentials of `eff_ham` (`EwaldOnsites.means`), e.g. of the training set,
+which the validation set uses with `centering = reference`; `nothing` without Ewald model.
+"""
+function get_ewald_reference(eff_ham)
+    n = findfirst(m -> m isa EwaldOnsites, eff_ham.models)
+    return isnothing(n) ? nothing : eff_ham.models[n].means
 end
 
 function get_ml_data_points(eff_ham, conf=get_empty_config(); tb_model=get_tb_model(conf), ml_model=get_ml_model(conf))

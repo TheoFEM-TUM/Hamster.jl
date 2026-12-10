@@ -143,6 +143,10 @@ end
 function save_model_parameters(file, model::EwaldOnsites)
     file["model/ewald/labels"] = vcat(["$t,$l" for (t,l) in model.coupling_labels], ["pol,$t" for t in model.pol_labels])
     file["model/ewald/params"] = model.params
+    labels = sort(collect(keys(model.means)))
+    isempty(labels) && return nothing
+    file["model/ewald/mean_labels"] = labels
+    file["model/ewald/means"] = [model.means[l] for l in labels]
 end
 function save_model_parameters(file, model::Union{HamiltonianKernel,HamiltonianKernelPrecalced})
     points = model isa HamiltonianKernel ? model.data_points : model.kp.datapoints
@@ -284,6 +288,19 @@ function model_parameter_values(conf, kind, labels)
         missing = setdiff(string.(labels), stored_labels)
         isempty(missing) || error("Model file lacks $kind parameters: $(join(missing, ", "))")
         [parameters[string(label)] for label in labels]
+    end
+end
+
+"""
+    model_reference_means(conf) -> Dict{String, Float64}
+
+The species means subtracted from the Ewald potentials in the fit (`EwaldOnsites.means`), stored in the model file
+`model_file` and read with `centering = reference` (`reference_means`); empty for model files without them.
+"""
+function model_reference_means(conf)
+    h5open(get_model_file(conf), "r") do file
+        haskey(file, "model/ewald/means") || return Dict{String, Float64}()
+        Dict{String, Float64}(zip(read(file["model/ewald/mean_labels"]), read(file["model/ewald/means"])))
     end
 end
 

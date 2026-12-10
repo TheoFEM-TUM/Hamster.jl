@@ -75,6 +75,7 @@ Pages = ["conf/read_config.jl", "conf/config.jl", "conf/tag_help.jl", "conf/defa
 ```@docs
 Hamster.check_model_contents
 Hamster.check_model_species
+Hamster.model_reference_means
 ```
 
 # Output

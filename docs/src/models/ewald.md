@@ -431,6 +431,14 @@ This ensures:
   couplings ``\gamma_s``, such an offset would shift the onsite energies of the species against each other; for slabs,
   the level of the plane-averaged potential depends on the configuration of the whole slab. In return, a change of the
   mean potential of one species relative to another between structures is removed as well.
+- `reference`: the means of the fit. A fit subtracts the means over its training structures (as `global`) and writes
+  them to `params.dat` (`ewald_mean_<element>` lines, with first-order induced dipoles also
+  `ewald_mean_<element>_<polarizable element>`) and to the model file; the validation set and later runs subtract
+  these means. The onsite corrections of a structure then do not depend on the other structures of the run, and a
+  uniform shift of the potential, e.g. of a strained or heated cell, is kept (column `mean` of the model summary).
+  The means are read from the model file (`load_model`) or the header of the parameter file of the model
+  (`init_params`), which also sets `centering = reference`. Fits with `global` write the means as well and can be used
+  with `reference` later. Not available for slabs and clusters, whose potential level depends on the whole structure.
 
 ---
 ## Model Summary
@@ -468,7 +476,8 @@ training and the validation set). Settings from the config file are not repeated
   `fitted` with `update = true`), and the table has one row per coupling. With induced dipoles, a line
   `polarizabilities (Å³)` follows, and φ in the table includes the dipole potential.
 - `φ̄` is the species mean that is subtracted (see [Mean Centering](#Mean-Centering)). It is taken over the structures
-  of the current run, so it can differ between training, validation and later runs.
+  of the current run, so it can differ between training, validation and later runs; with `centering = reference`
+  outside the fit, the line names the source of the means, and the last column `mean` (the mean of Δε) replaces `δφ̄`.
 - `σ`, `min`, `max` and the 1% / 99% percentiles describe the distribution of the corrections. `max/σ` and `>3σ %`
   show how pronounced the tails are, which is useful to compare large cells with the training cells.
 - `σ_strc` is the spread of the per-structure species means. This part of the correction is lost if the model is built
