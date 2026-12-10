@@ -1,6 +1,6 @@
-# Tutorial 8b: DOS and PDOS of a large GaAs cell (512 atoms) with TB + ML, kernel polynomial method (KPM)
+# Tutorial 8b: DOS and PDOS of a large GaAs cell (4096 atoms) with TB + ML, kernel polynomial method (KPM)
 begin Options
-    poscar = POSCAR_large
+    poscar = POSCAR_4096                      # julia make_cell.jl 8
     rcut = 7
     init_params = ../data/gaas/params_tb.dat
     load_rllm = true
@@ -13,7 +13,7 @@ begin DOS
     method = kpm                              # sparse matrix-vector products only
     kpm_moments = 512                         # energy resolution
     kpm_vectors = 16                          # random vectors (stochastic error)
-    nelec = 2048                              # 4 valence electrons per atom: Fermi energy, integrated DOS and COHP
+    nelec = 16384                             # 4 valence electrons per atom: Fermi energy, integrated DOS and COHP
 end
 
 begin ML

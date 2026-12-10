@@ -1,6 +1,6 @@
 # Tutorial 8a: band edges of a large GaAs cell (512 atoms) with TB + ML, from a sparse eigensolver at Γ
 begin Options
-    poscar = POSCAR_large                     # julia make_cell.jl
+    poscar = POSCAR_512                       # julia make_cell.jl
     rcut = 7
     init_params = ../data/gaas/params_tb.dat
     load_rllm = true

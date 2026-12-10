@@ -1,18 +1,21 @@
 # [8. Applications](@id tutorial-applications)
 
 **Goal:** apply the GaAs model (TB and ML corrections) to a large cell: band edges with a sparse eigensolver, and the
-DOS, PDOS and COHP with the kernel polynomial method.
+DOS, PDOS and COHP with the kernel polynomial method, and the convergence of a DOS with the cell size.
 **Folder:** [`tutorials/08_applications`](https://github.com/TheoFEM-TUM/Hamster.jl/tree/main/tutorials/08_applications)
 (example)
 
 ## A large cell
 
-`make_cell.jl` builds a cell of 4 × 4 × 4 cubic cells of GaAs (512 atoms) with random displacements of the atoms, a
-simple stand-in for a snapshot of a large MD run:
+`make_cell.jl` builds a cell of n × n × n cubic cells of GaAs with random displacements of the atoms, a simple stand-in
+for a snapshot of a large MD run:
 
 ```bash
-julia make_cell.jl          # writes POSCAR_large; julia make_cell.jl 8 for 4096 atoms
+julia make_cell.jl 4        # 4 × 4 × 4 cubic cells, 512 atoms: writes POSCAR_512
+julia make_cell.jl 8        # 8 × 8 × 8 cubic cells, 4096 atoms: writes POSCAR_4096
 ```
+
+The band edges are computed for the 512-atom cell, the DOS for the 4096-atom cell (see below).
 
 The model uses the TB parameters and the ML corrections of tutorial 6 (`data/gaas/ml_params.dat`; use your own
 `ml_params.dat` instead if you like). In a standard run, the `ML` block only needs the parameter file; the settings of
@@ -53,12 +56,23 @@ begin DOS
     method = kpm
     kpm_moments = 512         # energy resolution
     kpm_vectors = 16          # random vectors (stochastic error)
-    nelec = 2048              # electrons: Fermi energy, integrated DOS and COHP
+    nelec = 16384             # electrons: Fermi energy, integrated DOS and COHP
 end
 ```
 
 `nelec` counts the electrons of the model: every sp3 hybrid basis holds 8 electrons per atom (4 orbitals, 2 spins), and
-GaAs has 4 valence electrons per atom.
+GaAs has 4 valence electrons per atom, so 16384 electrons for 4096 atoms.
+
+The DOS of a single cell is computed at Γ only, so the cell must be large enough to sample the Brillouin zone: in a
+small cell, the DOS consists of a few groups of folded levels and shows spiky structure, whatever the KPM settings. Two
+errors are therefore separate:
+
+- the **KPM error** (resolution from `kpm_moments`, stochastic error from `kpm_vectors`): check it on a smaller cell
+  against `method = exact`, or by increasing both settings;
+- the **finite-size error** of the cell: check it by comparing cells of different size.
+
+More moments than the cell supports only resolve the discrete levels of the cell. For an insulator, the Fermi energy lies
+somewhere in the band gap (the integrated DOS is flat there), so compare band edges, not Fermi energies, between runs.
 
 With the exact method (`method = exact`, dense diagonalization, for smaller cells), `dos = jdos` also gives the joint
 density of states of the transitions between occupied and empty states, and `jdos_velocity = xyz` the JDOS weighted
@@ -83,7 +97,9 @@ interpret the PDOS of a model.
 ## Things to try
 
 - Remove the `ML` block: how do the band edges change without the ML corrections?
-- Build a larger cell (`julia make_cell.jl 8`, 4096 atoms) or larger displacements (`julia make_cell.jl 4 0.2`).
+- Compute the DOS of the 512-atom cell (`poscar = POSCAR_512`, `nelec = 2048`) with `method = kpm` and with
+  `method = exact`: the two agree, but both differ from the DOS of the 4096-atom cell.
+- Build cells with larger displacements (`julia make_cell.jl 4 0.2`).
 - Compute the band edges with `eigsolver = chebyshev` and compare the time and memory with the default.
 - With a GPU, add `device = gpu` (see [GPU support](@ref gpu-support)).
 
