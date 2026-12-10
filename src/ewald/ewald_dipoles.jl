@@ -15,7 +15,8 @@ ewald_field_kernel(r, α, rcut) = erfc(α * r) / r^2 + 2α / √π * exp(-(α * 
 zahn_field_kernel(r, α, rcut) = ewald_field_kernel(r, α, rcut) - ewald_field_kernel(rcut, α, rcut)
 
 """
-    induced_dipole_potentials(pos, q, lattice, groups, ngroups; rcut, alpha, method, mesh_spacing=0.5, long_range_scale=1.0)
+    induced_dipole_potentials(pos, q, lattice, groups, ngroups; rcut, alpha, method, mesh_spacing=0.5, long_range_scale=1.0,
+                              kappa=0.0)
 
 Potentials (V) of the dipoles that the field of the charges `q` induces on the atoms, to first order and per group of
 atoms: atom `j` belongs to group `groups[j]` (0: not polarizable) and gets the dipole `μ_j = E_j / ke` of polarizability
@@ -26,8 +27,10 @@ neighbor grid (linear in the number of atoms). For `method = ewald`, the recipro
 (`ewald_recip_field`) and of the dipole potential (`ewald_recip_dipole_potentials`, mesh `mesh_spacing`) are added, both
 multiplied by `long_range_scale` (as the potential of the charges in `ewald_sum`): with `long_range_scale = 1` this is
 the full Ewald sum of field and dipole potential (tin-foil boundary conditions), with 0 the real-space part only.
+`kappa` is the wave vector of the long-range filter of the reciprocal-space parts (`pme_green`).
 """
-function induced_dipole_potentials(pos, q, lattice, groups, ngroups; rcut, alpha, method, mesh_spacing=0.5, long_range_scale=1.0)
+function induced_dipole_potentials(pos, q, lattice, groups, ngroups; rcut, alpha, method, mesh_spacing=0.5, long_range_scale=1.0,
+                                   kappa=0.0)
     method = lowercase(method)
     f = get_field_kernel(method)
     long_range = method == "ewald" && long_range_scale ≠ 0
@@ -56,7 +59,7 @@ function induced_dipole_potentials(pos, q, lattice, groups, ngroups; rcut, alpha
     end
     if long_range
         lattice_inv = inv(lattice)
-        green, Gc = pme_green(lattice_inv, alpha, mesh_from_spacing(lattice, mesh_spacing))
+        green, Gc = pme_green(lattice_inv, alpha, mesh_from_spacing(lattice, mesh_spacing); kappa=kappa)
         E .+= ke * long_range_scale .* ewald_recip_field(pos, q, lattice, lattice_inv, green, Gc) .* (groups .> 0)
     end
     tforeach(cells) do cell
@@ -129,17 +132,20 @@ function _dipole_field_real!(E, pairs, μ)
     return E
 end
 
-# add the reciprocal-space field of the dipoles and the self term (both × long_range_scale) to E
-function _add_recip_dipole_field!(E, pos, μ, lattice, lattice_inv, green, Gc, alpha, long_range_scale)
+# add the reciprocal-space field of the dipoles and the self term (both × long_range_scale) to E; `green` with the same
+# `kappa` (pme_green)
+function _add_recip_dipole_field!(E, pos, μ, lattice, lattice_inv, green, Gc, alpha, long_range_scale; kappa=0.0)
     long_range_scale == 0 && return E
     E .+= ke * long_range_scale .* ewald_recip_dipole_field(pos, μ, lattice, lattice_inv, green, Gc)
-    # the reciprocal sum contains the field -ke 4α³/(3√π) μ_i of each Gaussian dipole at its own center: subtract it
-    E .+= ke * long_range_scale * (4 * alpha^3 / (3√π)) .* μ
+    # the reciprocal sum contains the field -ke 4α³/(3√π) μ_i of each Gaussian dipole at its own center (with κ:
+    # ewald_self_dipole_field): subtract it
+    E .+= ke * long_range_scale * ewald_self_dipole_field(alpha, kappa) .* μ
     return E
 end
 
 """
-    ewald_dipole_field(pos, μ, lattice; rcut, alpha, mesh_spacing=0.5, long_range_scale=1.0, Rs=nothing, point_grid=nothing, pairs=nothing)
+    ewald_dipole_field(pos, μ, lattice; rcut, alpha, mesh_spacing=0.5, long_range_scale=1.0, kappa=0.0, Rs=nothing,
+                       point_grid=nothing, pairs=nothing)
 
 Electric field (V/Å) at all atoms of the point dipoles `μ` (e Å, one 3-vector per atom) over all periodic images, full
 Ewald sum with tin-foil boundary conditions, without the interaction of an atom with its own dipole in the home cell:
@@ -147,10 +153,11 @@ the real-space part on the neighbour grid (`pairs` from `dipole_pair_list`, buil
 `E_i += ke Σ_j [C(r) (μ_j⋅d) d - B(r) μ_j]` with `d = r_i - r_j` and the `B`, `C` of `DipolePair`, plus the
 reciprocal-space part (`ewald_recip_dipole_field` on the PME mesh `mesh_spacing`) and the self term: the reciprocal sum
 contains the field `-ke (4α³ / 3√π) μ_i` of each Gaussian dipole at its own center, which is subtracted here. Both
-reciprocal-space parts and the self term are multiplied by `long_range_scale` (as in `ewald_sum`). Linear in the
+reciprocal-space parts and the self term are multiplied by `long_range_scale` (as in `ewald_sum`); `kappa` is the
+wave vector of the long-range filter of the reciprocal-space part (`pme_green`, self term `ewald_self_dipole_field`). Linear in the
 number of atoms.
 """
-function ewald_dipole_field(pos, μ, lattice; rcut, alpha, mesh_spacing=0.5, long_range_scale=1.0,
+function ewald_dipole_field(pos, μ, lattice; rcut, alpha, mesh_spacing=0.5, long_range_scale=1.0, kappa=0.0,
                             Rs=nothing, point_grid=nothing, pairs=nothing)
     N = length(pos)
     if isnothing(Rs); Rs = ewald_translation_vectors(pos, lattice, rcut); end
@@ -159,15 +166,15 @@ function ewald_dipole_field(pos, μ, lattice; rcut, alpha, mesh_spacing=0.5, lon
     E = _dipole_field_real!(zeros(SVector{3, Float64}, N), pairs, μ)
     if long_range_scale ≠ 0
         lattice_inv = inv(lattice)
-        green, Gc = pme_green(lattice_inv, alpha, mesh_from_spacing(lattice, mesh_spacing))
-        _add_recip_dipole_field!(E, pos, μ, lattice, lattice_inv, green, Gc, alpha, long_range_scale)
+        green, Gc = pme_green(lattice_inv, alpha, mesh_from_spacing(lattice, mesh_spacing); kappa=kappa)
+        _add_recip_dipole_field!(E, pos, μ, lattice, lattice_inv, green, Gc, alpha, long_range_scale; kappa=kappa)
     end
     return E
 end
 
 """
     self_consistent_dipoles(pos, q, lattice, groups, p; rcut, alpha, mesh_spacing=0.5, long_range_scale=1.0,
-                            charge_long_range_scale=long_range_scale, dipole_tol=1e-8, dipole_maxiter=100,
+                            charge_long_range_scale=long_range_scale, kappa=0.0, dipole_tol=1e-8, dipole_maxiter=100,
                             Rs=nothing, point_grid=nothing, verbosity=0)
 
 Self-consistent induced dipoles (full Ewald sum, tin-foil boundary) of the polarizable atoms: atom `i` with
@@ -182,11 +189,12 @@ the first-order solution, until the relative residual `‖r‖ / ‖E⁰‖` is 
 `dipole_maxiter` iterations, usually a polarization catastrophe). Atoms with `groups[i] == 0` carry no dipole but feel
 the field of the dipoles. The reciprocal-space parts of the dipole tensor and of the returned dipole potential `Φ`
 (V, at all atoms) are multiplied by `long_range_scale`, those of the charge field `E⁰` by
-`charge_long_range_scale` (default: the same). Returns the dipoles `μ` (e Å, zero on non-polarizable atoms), `Φ`,
+`charge_long_range_scale` (default: the same); all reciprocal-space parts use the long-range filter of wave
+vector `kappa` (`pme_green`). Returns the dipoles `μ` (e Å, zero on non-polarizable atoms), `Φ`,
 and the number of iterations.
 """
 function self_consistent_dipoles(pos, q, lattice, groups, p; rcut, alpha, mesh_spacing=0.5, long_range_scale=1.0,
-                                 charge_long_range_scale=long_range_scale, dipole_tol=1e-8, dipole_maxiter=100,
+                                 charge_long_range_scale=long_range_scale, kappa=0.0, dipole_tol=1e-8, dipole_maxiter=100,
                                  Rs=nothing, point_grid=nothing, verbosity=0)
     N = length(pos)
     μ = zeros(SVector{3, Float64}, N)
@@ -197,7 +205,7 @@ function self_consistent_dipoles(pos, q, lattice, groups, p; rcut, alpha, mesh_s
     pairs = dipole_pair_list(pos, lattice, Rs, point_grid, rcut, alpha)
     lattice_inv = inv(lattice)
     green, Gc = long_range_scale == 0 && charge_long_range_scale == 0 ? (nothing, nothing) :
-        pme_green(lattice_inv, alpha, mesh_from_spacing(lattice, mesh_spacing))
+        pme_green(lattice_inv, alpha, mesh_from_spacing(lattice, mesh_spacing); kappa=kappa)
 
     # field E⁰ of the charges at all atoms (V/Å)
     E0 = zeros(SVector{3, Float64}, N)
@@ -217,7 +225,7 @@ function self_consistent_dipoles(pos, q, lattice, groups, p; rcut, alpha, mesh_s
     function Amul!(y, x)
         for (k, i) in enumerate(pol); μ[i] = x[k]; end
         E = _dipole_field_real!(zeros(SVector{3, Float64}, N), pairs, μ)
-        _add_recip_dipole_field!(E, pos, μ, lattice, lattice_inv, green, Gc, alpha, long_range_scale)
+        _add_recip_dipole_field!(E, pos, μ, lattice, lattice_inv, green, Gc, alpha, long_range_scale; kappa=kappa)
         for (k, i) in enumerate(pol); y[k] = ke / pvec[k] * x[k] - E[i]; end
         return y
     end

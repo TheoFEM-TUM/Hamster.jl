@@ -859,6 +859,101 @@ end
     end
 end
 
+@testset "Long-range filter (screening_length)" begin
+    conf = get_empty_config()
+    for (element, orbitals, q) in [("Cs", "s", 1), ("Pb", "s px py pz", 2), ("Br", "px py pz", -1)]
+        set_value!(conf, "orbitals", element, orbitals); set_value!(conf, "qeff", element, q)
+    end
+    for (key, value) in ["poscar" => joinpath(@__DIR__, "..", "model", "test_files/POSCAR_cspbbr3_distorted"), "load_rllm" => true, "rcut" => 5.5,
+                         "rllm_file" => joinpath(@__DIR__, "..", "model", "test_files/rllm_cspbbr3.dat"), "verbosity" => 0]
+        set_value!(conf, key, value)
+    end
+    α, ℓ = 0.3, 10.0; κ = 1 / ℓ
+    for (key, value) in ["method" => "ewald", "rcut" => 10.0, "alpha" => α, "screening_length" => ℓ]; set_value!(conf, key, "Ewald", value); end
+    strc = Structure(conf); basis = Basis(strc, conf)
+    pos = Hamster.get_ion_positions(strc.ions, apply_distortion=true)
+    q, _ = Hamster.get_site_charges(strc, conf, positions=pos)
+    types = Hamster.get_ion_types(strc.ions)
+    lat = strc.lattice; V = abs(det(lat))
+
+    # self terms: closed forms against the integrals of the kernel 4π exp(-k²/4α²) / (k² + κ²)
+    @test Hamster.ewald_self_potential(α) ≈ 2α / √π
+    @test Hamster.ewald_self_dipole_field(α) ≈ 4α^3 / (3√π)
+    @test Hamster.ewald_self_potential(α, κ) ≈ hquadrature(k -> 2 / π * exp(-k^2 / (4α^2)) * k^2 / (k^2 + κ^2), 0, 40)[1] rtol=1e-8
+    @test Hamster.ewald_self_dipole_field(α, κ) ≈ hquadrature(k -> 2 / (3π) * exp(-k^2 / (4α^2)) * k^4 / (k^2 + κ^2), 0, 40)[1] rtol=1e-8
+
+    # κ = 0 is the Coulomb sum
+    full = Hamster.ewald_sum(pos, q, lat, rcut=10.0, alpha=α)
+    @test Hamster.ewald_sum(pos, q, lat, rcut=10.0, alpha=α, kappa=0.0).potentials == full.potentials
+
+    # change of the reciprocal-space sum by κ, directly over the reciprocal lattice (the real-space part is unchanged)
+    B = 2π * inv(lat)'
+    nmax = [ceil(Int, 12α / norm(B[:, d])) for d in 1:3]
+    Gs = [B * [n1, n2, n3] for n1 in -nmax[1]:nmax[1], n2 in -nmax[2]:nmax[2], n3 in -nmax[3]:nmax[3] if (n1, n2, n3) ≠ (0, 0, 0)]
+    Δw = [4π * exp(-dot(G, G) / (4α^2)) * (1 / (dot(G, G) + κ^2) - 1 / dot(G, G)) for G in Gs]
+    S = [sum(q[j] * cis(-dot(G, pos[j])) for j in eachindex(pos)) for G in Gs]
+    Δφ = [Hamster.ke / V * sum(Δw[g] * real(S[g] * cis(dot(Gs[g], pos[i]))) for g in eachindex(Gs)) for i in eachindex(pos)] .-
+         Hamster.ke * (Hamster.ewald_self_potential(α, κ) - Hamster.ewald_self_potential(α)) .* q
+    cut = Hamster.ewald_sum(pos, q, lat, rcut=10.0, alpha=α, kappa=κ)
+    @test maximum(abs.(cut.potentials .- full.potentials .- Δφ)) < 1e-3
+    @test cut.energy ≈ 0.5 * dot(q, cut.potentials) rtol=1e-6
+    short = Hamster.ewald_sum(pos, q, lat, rcut=10.0, alpha=α, include_long=false, subtract_self=false)
+    screened = Hamster.ewald_sum(pos, q, lat, rcut=10.0, alpha=α, kappa=κ, long_range_scale=0.5)
+    @test screened.potentials ≈ short.potentials .+ 0.5 .* (cut.potentials .- short.potentials)
+
+    # the same for the field of point dipoles (reciprocal part and self term)
+    μ = [SVector(0.02 * sin(i), 0.02 * cos(2i), 0.02 * sin(3i)) for i in eachindex(pos)]
+    P = [sum(μ[j] * cis(-dot(G, pos[j])) for j in eachindex(pos)) for G in Gs]
+    ΔE = [Hamster.ke / V * sum(Δw[g] * real.(-im * Gs[g] * (-im * dot(Gs[g], P[g])) * cis(dot(Gs[g], pos[i]))) for g in eachindex(Gs)) +
+          Hamster.ke * (Hamster.ewald_self_dipole_field(α, κ) - Hamster.ewald_self_dipole_field(α)) * μ[i] for i in eachindex(pos)]
+    E0 = Hamster.ewald_dipole_field(pos, μ, lat; rcut=10.0, alpha=α)
+    Eκ = Hamster.ewald_dipole_field(pos, μ, lat; rcut=10.0, alpha=α, kappa=κ)
+    @test maximum(norm.(Eκ .- E0 .- ΔE)) < 1e-3 * maximum(norm.(ΔE))
+
+    # induced dipoles: κ = 0 unchanged, κ > 0 changes them
+    groups = Int.(types .== Hamster.element_to_number("Br"))
+    Φ0 = Hamster.induced_dipole_potentials(pos, q, lat, groups, 1; rcut=10.0, alpha=α, method="ewald")
+    @test Hamster.induced_dipole_potentials(pos, q, lat, groups, 1; rcut=10.0, alpha=α, method="ewald", kappa=0.0) == Φ0
+    @test !(Hamster.induced_dipole_potentials(pos, q, lat, groups, 1; rcut=10.0, alpha=α, method="ewald", kappa=κ) ≈ Φ0)
+    _, Φs0, _ = Hamster.self_consistent_dipoles(pos, q, lat, groups, [2.0]; rcut=10.0, alpha=α)
+    _, Φsκ, _ = Hamster.self_consistent_dipoles(pos, q, lat, groups, [2.0]; rcut=10.0, alpha=α, kappa=κ)
+    @test Hamster.self_consistent_dipoles(pos, q, lat, groups, [2.0]; rcut=10.0, alpha=α, kappa=0.0)[2] == Φs0
+    @test !(Φsκ ≈ Φs0)
+
+    # model: the centred potentials with the filter; invalid settings
+    model = EwaldOnsites([strc], [basis], comm, conf, write_summary=false)
+    φ = copy(cut.potentials)
+    for t in unique(types); φ[types .== t] .-= sum(φ[types .== t]) / count(==(t), types); end
+    @test model.potentials[1] ≈ φ
+    @test_throws ErrorException EwaldOnsites([strc], [basis], comm, conf, screening_length=-1.0, write_summary=false)
+    @test_throws ErrorException EwaldOnsites([strc], [basis], comm, conf, method="wolf", write_summary=false)
+
+    # parameter file: screening_length and α written to the header and taken over; a different length stops
+    mktempdir() do dir
+        cd(dir) do
+            Hamster.write_params(Hamster.ParameterLabel[], Float64[], conf)
+            Hamster.write_params(model, conf)
+            header = Hamster.read_params("params.dat")[5]
+            @test parse(Float64, header["ewald_screening_length"]) == ℓ && parse(Float64, header["ewald_alpha"]) == α
+            new = get_empty_config()
+            set_value!(new, "init_params", "Ewald", "params.dat")
+            Hamster.apply_ewald_settings!(new)
+            @test Hamster.get_ewald_screening_length(new) == ℓ && Hamster.get_ewald_alpha(new) == α
+            different = get_empty_config()
+            set_value!(different, "init_params", "Ewald", "params.dat"); set_value!(different, "screening_length", "Ewald", 20.0)
+            @test_throws ErrorException Hamster.apply_ewald_settings!(different)
+
+            plain = deepcopy(conf); set_value!(plain, "screening_length", "Ewald", 0.0)
+            Hamster.write_params(Hamster.ParameterLabel[], Float64[], plain)
+            Hamster.write_params(EwaldOnsites([strc], [basis], comm, plain, write_summary=false), plain)
+            @test !haskey(Hamster.read_params("params.dat")[5], "ewald_screening_length")
+            added = get_empty_config()                 # a model fitted without the filter, used with it
+            set_value!(added, "init_params", "Ewald", "params.dat"); set_value!(added, "screening_length", "Ewald", ℓ)
+            @test_throws ErrorException Hamster.apply_ewald_settings!(added)
+        end
+    end
+end
+
 @testset "Self-consistent induced dipoles" begin
     function scf_conf(; kwargs...)
         local conf = get_empty_config()

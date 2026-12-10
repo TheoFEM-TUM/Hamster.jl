@@ -68,6 +68,7 @@ function write_model_summary(ewald::EwaldOnsites, comm, conf=get_empty_config();
         alpha=ewald_alpha(method, rcut, get_ewald_alpha(conf)),
         alpha_auto=get_ewald_alpha(conf) == 0,
         epsilon_inf=1.0,
+        screening_length=0.0,
         grid_rebuilt=false,
         slab_axis=0,
         slab_scale=1.0,
@@ -100,7 +101,7 @@ function write_model_summary(ewald::EwaldOnsites, comm, conf=get_empty_config();
         println(io, summary_title("Ewald", label))
         write_separator(io, char='-')
         write_ewald_settings(io, ewald, nstrc; species=species, species_mean=species_mean, method=method, rcut=rcut, alpha=alpha,
-                             alpha_auto=alpha_auto, epsilon_inf=epsilon_inf, grid_rebuilt=grid_rebuilt, slab_axis=slab_axis, slab_scale=slab_scale, cluster=cluster,
+                             alpha_auto=alpha_auto, epsilon_inf=epsilon_inf, screening_length=screening_length, grid_rebuilt=grid_rebuilt, slab_axis=slab_axis, slab_scale=slab_scale, cluster=cluster,
                              charge_compensation=charge_compensation, compensation_species=compensation_species,
                              centering=centering, reference_source=reference_source, induced_dipoles=induced_dipoles,
                              site_counts=isnothing(all_site_counts) ? nothing : mergewith(+, all_site_counts...))
@@ -125,13 +126,15 @@ coupling_name((type, l)) = type == 0 ? "all" : l < 0 ? number_to_element(type) :
 Settings part of the Ewald model summary: method, range, slab and cluster terms, couplings, polarizabilities, subtracted
 species means and site charges (`site_counts`, summed over the ranks).
 """
-function write_ewald_settings(io, ewald, nstrc; species, species_mean, method, rcut, alpha, alpha_auto, epsilon_inf=1.0,
+function write_ewald_settings(io, ewald, nstrc; species, species_mean, method, rcut, alpha, alpha_auto, epsilon_inf=1.0, screening_length=0.0,
                               grid_rebuilt, slab_axis, slab_scale, cluster, charge_compensation, compensation_species=UInt8[], centering,
                               reference_source="", induced_dipoles="first_order", site_counts)
     write_summary_line(io, "structures", nstrc)
     write_summary_line(io, "method, rcut", @sprintf("%s, %.2f Å", method, rcut))
     write_summary_line(io, "alpha", @sprintf("%.4f 1/Å", alpha) * (alpha_auto ? " ($(lowercase(method) ∈ ("wolf", "zahn") ? 3 : 4) / rcut)" : ""))
     epsilon_inf == 1 || write_summary_line(io, "long range (reciprocal part)", @sprintf("screened by ε∞ = %.4g (× %.4f)", epsilon_inf, 1 / epsilon_inf))
+    screening_length == 0 || write_summary_line(io, "long-range filter", @sprintf("G²/(G² + 1/ℓ²), ℓ = %.4g Å (halved at wavelength 2πℓ = %.1f Å)",
+                                                                             screening_length, 2π * screening_length))
     grid_rebuilt && write_summary_line(io, "real-space neighbor grid", "rebuilt (Ewald rcut > TB rcut or grid_size)")
     slab_axis > 0 && write_summary_line(io, "slab (vacuum along a$slab_axis)",
                                         (lowercase(method) == "ewald" ? "dipole correction" : "plane-averaged long range added") *

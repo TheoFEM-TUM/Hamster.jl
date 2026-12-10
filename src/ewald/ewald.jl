@@ -26,6 +26,9 @@ energy components.
 - `subtract_self`: Subtract Ewald self-interaction (disabled for Wolf/Zahn)
 - `long_range_scale`: Factor of the reciprocal-space contribution and the self-interaction correction, i.e. of the
   potential of the Gaussian charge clouds of width 1/α (e.g. 1/ε∞ for a long range screened by the electrons)
+- `kappa`: wave vector κ (1/Å) of the long-range filter of the reciprocal-space contribution, 4π/G² → 4π/(G² + κ²)
+  (`pme_green`; Ewald tag `screening_length` = 1/κ); the self-interaction correction follows (`ewald_self_potential`);
+  0: the full Coulomb long range
 
 # Returns
 Named tuple with:
@@ -55,7 +58,8 @@ function ewald_sum(pos, q, lattice;
     include_short::Bool=true,
     include_long::Bool=!(method in ("zahn", "wolf")),
     subtract_self::Bool=!(method in ("zahn", "wolf")),
-    long_range_scale=1.0
+    long_range_scale=1.0,
+    kappa=0.0
 )
 
     @assert length(q) == length(pos) "length(q) must equal number of atoms"
@@ -78,13 +82,13 @@ function ewald_sum(pos, q, lattice;
     phi_l = zeros(Float64, length(pos))
 
     sr_time = @elapsed Es = include_short ? ke * ewald_real!(phi_s, pos, q, Rs, lattice, point_grid, α, rcut, method=method)  : 0.0
-    lr_time = @elapsed El = include_long  ? ke * ewald_recip!(phi_l, pos, q, lattice, lattice_inv, α, mesh_spacing)                     : 0.0
+    lr_time = @elapsed El = include_long  ? ke * ewald_recip!(phi_l, pos, q, lattice, lattice_inv, α, mesh_spacing; kappa=kappa) : 0.0
 
     phi = ke .* (phi_s .+ long_range_scale .* phi_l)
 
     Eself = 0.0
     if subtract_self
-        c = long_range_scale * ke * α / sqrt(pi)
+        c = long_range_scale * ke * ewald_self_potential(α, kappa) / 2
         Eself = -c * sum(q .^ 2)
         phi .-= 2c .* q
     end
@@ -213,14 +217,34 @@ zahn_kernel(r, α, rcut) = ewald_kernel(r, α, rcut) - erfc(α * rcut) / rcut +
                           (erfc(α * rcut) / rcut^2 + 2α / √π * exp(-(α * rcut)^2) / rcut) * (r - rcut)
 
 """
-    pme_green(box_inv, alpha, mesh)
+    ewald_self_potential(alpha, kappa=0.0)
+
+Potential (e/Å, Gaussian units) of a Gaussian unit charge of width 1/α at its own center from the reciprocal-space
+kernel `4π exp(-k²/4α²) / (k² + κ²)`, which the Ewald sum subtracts as self-interaction:
+`2α/√π − κ exp(κ²/4α²) erfc(κ/2α)` (`2α/√π` for κ = 0).
+"""
+ewald_self_potential(alpha, kappa=0.0) = 2alpha / sqrt(pi) - kappa * erfcx(kappa / (2alpha))
+
+"""
+    ewald_self_dipole_field(alpha, kappa=0.0)
+
+Field (per unit dipole, Gaussian units, e/Å³, antiparallel to the dipole) of a Gaussian point dipole of width 1/α at
+its own center from the same kernel, which the dipole sums subtract: `(1/3) ∫ d³k/(2π)³ 4π k² exp(-k²/4α²) / (k² + κ²)
+= (4α³/√π − κ² ewald_self_potential(α, κ)) / 3` (`4α³/(3√π)` for κ = 0).
+"""
+ewald_self_dipole_field(alpha, kappa=0.0) = (4alpha^3 / sqrt(pi) - kappa^2 * ewald_self_potential(alpha, kappa)) / 3
+
+"""
+    pme_green(box_inv, alpha, mesh; kappa=0.0)
 
 Reciprocal-space factors of the particle mesh Ewald sum on the FFT grid `mesh` (as in `ewald_recip!`): the Ewald
-Green's function divided by the squared spline factors of spreading and interpolation, `4π exp(-G²/4α²) / G² / b²`
+Green's function divided by the squared spline factors of spreading and interpolation, `4π exp(-G²/4α²) / (G² + κ²) / b²`
 (0 for G = 0: tin-foil boundary conditions), and the three Cartesian components of the reciprocal lattice vectors G of
-the grid points, set to 0 at the Nyquist frequencies so that derivatives of real grids stay real.
+the grid points, set to 0 at the Nyquist frequencies so that derivatives of real grids stay real. `kappa` = κ (1/Å) is
+the wave vector of the long-range filter (Ewald tag `screening_length` = 1/κ): each component is multiplied by
+G²/(G² + κ²), so wavelengths longer than about 2π/κ are suppressed; 0 gives the Coulomb kernel 4π/G².
 """
-function pme_green(box_inv, alpha, mesh)
+function pme_green(box_inv, alpha, mesh; kappa=0.0)
     Nx, Ny, Nz = mesh
     Gmat = SMatrix{3, 3}(2π * transpose(box_inv))
     g1, g2, g3 = Gmat[:, 1], Gmat[:, 2], Gmat[:, 3]
@@ -231,6 +255,7 @@ function pme_green(box_inv, alpha, mesh)
     by = [_sinc(π * freq(j, Ny) / Ny)^p for j in 1:Ny]
     bz = [_sinc(π * freq(k, Nz) / Nz)^p for k in 1:Nz]
     inv_4α² = 1 / (4 * alpha^2)
+    κ² = kappa^2
     green = zeros(Float64, Nx, Ny, Nz)
     Gc = [zeros(Float64, Nx, Ny, Nz) for _ in 1:3]
     tforeach(1:Nz) do k
@@ -239,7 +264,7 @@ function pme_green(box_inv, alpha, mesh)
             G2 = dot(G, G)
             b2 = (bx[i] * by[j] * bz[k])^2
             (G2 < 1e-30 || b2 < 1e-28) && continue
-            green[i, j, k] = 4π * exp(-G2 * inv_4α²) / G2 / b2
+            green[i, j, k] = 4π * exp(-G2 * inv_4α²) / (G2 + κ²) / b2
             (nyquist(i, Nx) || nyquist(j, Ny) || nyquist(k, Nz)) && continue
             for c in 1:3; Gc[c][i, j, k] = G[c]; end
         end
@@ -268,7 +293,7 @@ function _recip_field_from_potential(phi_k, pos, box_inv, Gc)
 end
 
 """
-    ewald_recip!(phi, pos, q, box, box_inv, alpha, mesh_spacing)
+    ewald_recip!(phi, pos, q, box, box_inv, alpha, mesh_spacing; kappa=0.0)
 
 Compute the reciprocal-space contribution to the electrostatic potential
 and energy using a Particle Mesh Ewald (PME) scheme with cubic B-splines.
@@ -284,6 +309,7 @@ Poisson’s equation on a regular grid in reciprocal space.
 - `box_inv`: Inverse of the lattice matrix
 - `alpha`: Ewald screening parameter
 - `mesh_spacing`: Target real-space grid spacing
+- `kappa`: wave vector κ (1/Å) of the long-range filter (see `pme_green`); 0: Coulomb
 
 # Returns
 - Reciprocal-space electrostatic energy
@@ -293,13 +319,13 @@ Poisson’s equation on a regular grid in reciprocal space.
 2. The charge density is Fourier transformed (`fft`).
 3. The Poisson equation is solved in reciprocal space using the Ewald Green’s function:
 
-       G(k) = 4π exp(-k² / (4α²)) / k²
+       G(k) = 4π exp(-k² / (4α²)) / (k² + κ²)
 
 4. A spline deconvolution factor is applied to correct for interpolation smoothing.
 5. The potential is transformed back to real space (`ifft`) and interpolated to atomic positions.
 6. The reciprocal-space energy is computed from the grid representation.
 """
-function ewald_recip!(phi, pos, q, box, box_inv, alpha, mesh_spacing)
+function ewald_recip!(phi, pos, q, box, box_inv, alpha, mesh_spacing; kappa=0.0)
 
     mesh = mesh_from_spacing(box, mesh_spacing)
 
@@ -323,6 +349,7 @@ function ewald_recip!(phi, pos, q, box, box_inv, alpha, mesh_spacing)
     by = [_sinc(π * freq(j, Ny) / Ny)^p for j in 1:Ny]
     bz = [_sinc(π * freq(k, Nz) / Nz)^p for k in 1:Nz]
     inv_4α² = 1 / (4 * alpha^2)
+    κ² = kappa^2
 
     # Column-major loop order, threaded over the planes k (each task writes its own planes)
     tforeach(1:Nz) do k
@@ -336,7 +363,7 @@ function ewald_recip!(phi, pos, q, box, box_inv, alpha, mesh_spacing)
                 if G2 < 1e-30 || b2 < 1e-28
                     phi_k[i, j, k] = 0.0 + 0.0im
                 else
-                    phi_k[i, j, k] = 4π * exp(-G2 * inv_4α²) / G2 * rho_k[i, j, k] / b2
+                    phi_k[i, j, k] = 4π * exp(-G2 * inv_4α²) / (G2 + κ²) * rho_k[i, j, k] / b2
                 end
             end
         end
