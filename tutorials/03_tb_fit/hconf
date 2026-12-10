@@ -9,7 +9,7 @@ end
 begin Optimizer
     train_data = ../data/gaas/EIGENVAL_train
     val_data = ../data/gaas/EIGENVAL_val
-    niter = ???                                 # number of iterations (a few hundred)
+    niter = ???                                 # number of iterations (about 1000)
     lr = ???                                    # learning rate (Adam): start with 0.1-0.3 for a TB fit
     loss = MAE
     wE = ???                                    # weight of each of the 8 bands (e.g. lower weight for the upper ones)

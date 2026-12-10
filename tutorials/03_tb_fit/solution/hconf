@@ -8,7 +8,7 @@ end
 begin Optimizer
     train_data = ../../data/gaas/EIGENVAL_train    # DFT eigenvalues (k-point grid) for the fit ...
     val_data = ../../data/gaas/EIGENVAL_val        # ... and for the validation
-    niter = 300                                    # number of iterations
+    niter = 1000                                   # number of iterations
     lr = 0.2                                       # learning rate (Adam)
     loss = MAE                                     # mean absolute error
     wE = 1 1 1 1 1 1 0.1 0.1                       # weight of each band: the upper conduction bands count less

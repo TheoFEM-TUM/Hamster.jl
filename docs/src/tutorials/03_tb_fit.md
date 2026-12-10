@@ -32,8 +32,8 @@ Fill in the `???` in `hconf`:
 1. `rcut`: the parameters of all atom pairs closer than `rcut` are fitted. In GaAs (lattice constant 5.65 Å), the
    nearest neighbors are 2.45 Å apart, the second neighbors 4.0 Å, the third 4.7 Å. Include at least the second
    neighbors.
-2. `niter` and `lr`: a few hundred iterations; learning rates of 0.1–0.3 work well for TB fits. Too large values make
-   the loss jump, too small ones converge slowly.
+2. `niter` and `lr`: about 1000 iterations (a few seconds for the primitive cell); learning rates of 0.1–0.3 work well
+   for TB fits. Too large values make the loss jump, too small ones converge slowly.
 3. `wE`: 8 values, one per model band.
 4. The basis in the atom blocks: `n = 3` for both species (4th row of the periodic table), and four `sp3dr2` hybrids.
 
@@ -52,6 +52,9 @@ comparable; what matters is that the validation loss decreases and then levels o
 
 ![Losses of the TB fit](../assets/tutorials/03_losses.png)
 ![Band structure of the fitted model](../assets/tutorials/03_bands.png)
+
+The valence bands and the band gap at Γ (k-point 20) agree well with DFT. The conduction bands away from Γ, e.g. at X
+(k-point 40), deviate more: four sp3 hybrids per atom are a minimal basis that cannot describe them fully.
 
 ## Things to try
 
