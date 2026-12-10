@@ -15,6 +15,7 @@ if test_all || test_only == "Parse"
         include("parse/test_utils.jl")
         include("parse/test_poscar.jl")
         include("parse/test_xdatcar_eigenval.jl")
+        include("parse/test_kpoints.jl")
         include("parse/test_wannier90.jl")
         include("parse/test_commandline.jl")
         include("parse/test_executable.jl")
@@ -116,7 +117,9 @@ end
 if test_all || test_only == "out"
     @testset "out" begin
         include("out/test_model_summary.jl")
+        include("out/test_unfold.jl")
         include("out/test_output.jl")
+        include("out/test_localization.jl")
     end
 end
 
@@ -130,6 +133,7 @@ if test_all || test_only == "calc"
     @testset "calc" begin
         include("calc/test_optimization.jl")
         include("calc/test_standard.jl")
+        include("calc/test_localization.jl")
         include("calc/test_hyperopt.jl")
         include("calc/test_universal.jl")
         include("calc/test_mpi.jl")

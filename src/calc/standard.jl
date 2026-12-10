@@ -45,6 +45,8 @@ Performs a standard calculation for an effective Hamiltonian model, computing ei
   - Loss values (for iterative calculations, if applicable)  
   - Timings and profiling data
 - `Es.dat` — Plain text file containing computed eigenvalues for each structure (written unless `skip_diag = true`). With several systems (`train_mode = universal`), one file `Es_<system>.dat` per system.
+- `vs.h5` — Eigenvectors (dataset `vs`: orbitals × states × k-points, and structures with more than one structure), written if `save_vecs = true`. With several systems, one file `vs_<system>.h5` per system.
+- `unfold.h5` — Unfolded band structures, generated if an `Unfold` block is present (see [Band Unfolding](@ref unfold-post-processing)).
 - `dos.h5` — DOS, PDOS and COHP of every structure, generated if the `dos` tag is set (see [DOS, PDOS and COHP](@ref dos-post-processing)).
 """
 function run_calculation(::Val{:standard}, comm, conf::Config; rank=0, nranks=1, verbosity=get_verbosity(conf), write_output=true)
@@ -68,7 +70,13 @@ function run_calculation(::Val{:standard}, comm, conf::Config; rank=0, nranks=1,
         Niter = sum(length.(values(local_inds)))
         prof = HamsterProfiler(3, conf, Niter=Niter, Nbatch=1)
 
-        get_eigenvalues(ham, prof, local_inds, comm_active, conf, rank=active_rank, nranks=active_size)
+        get_eigenvalues(ham, prof, local_inds, comm_active, conf, rank=active_rank, nranks=active_size, write_output=write_output,
+                        strcs=strcs, bases=bases)
+
+        if haskey(conf, "Unfold")
+            if rank == 0 && verbosity > 0; println("Unfolding bands..."); end
+            run_unfold(ham, strcs, bases, local_inds, systems, comm_active, conf, rank=active_rank, nranks=active_size)
+        end
 
         if rank == 0 && verbosity > 1; println("Post processing..."); end
         begin_time = MPI.Wtime()
@@ -99,8 +107,17 @@ Computes eigenvalues and eigenvectors of the Hamiltonian for a set of structures
 - `rank`: The rank of the MPI process (default: `0`).
 - `nranks`: Total number of MPI ranks (default: `1`).
 - `verbosity`: Level of verbosity for printed output (default: `get_verbosity(conf)`).
+- `write_output`: If `true`, rank 0 also appends the per-structure status lines to `hamster.out` (default: `false`).
+- `localization`: If `true`, run the per-state localization analysis of every structure (tag `localization`): the states
+  around the target are reduced to their participation ratio, species weights and localization length and written to
+  `localization.h5` after every structure (default: `get_localization(conf)`). Requires `strcs` and `bases`.
+- `strcs`, `bases`: The local structures and their bases, aligned with the structure indices of `ham` (default: `nothing`).
+
+With `eig_target = auto`, the target of every structure is the middle of its band gap at the electron count of the atom
+blocks (`nelec`): before the sparse diagonalization (see `sparse_gap_center`), or from the eigenvalues of
+the dense diagonalization (see `gap_center`). Requires `strcs` and `bases`.
 """
-function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf=get_empty_config(); 
+function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf=get_empty_config();
         Nbatch=get_nbatch(conf), 
         save_vecs=get_save_vecs(conf), 
         rank=0, 
@@ -110,16 +127,34 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
         write_hr=get_write_hr(conf),
         ham_file=get_ham_file(conf),
         skip_diag=get_skip_diag(conf),
-        verbosity=get_verbosity(conf))
-    
+        localization=get_localization(conf),
+        strcs=nothing,
+        bases=nothing,
+        verbosity=get_verbosity(conf),
+        write_output=false)
+
+    auto_target = isnan(get_eig_target(conf))
+    (localization || auto_target) && (isnothing(strcs) || isnothing(bases)) &&
+        error("localization and eig_target = auto require the structures and bases (strcs and bases keywords of get_eigenvalues).")
+
     strc_ind = 0
     ks = get_kpoints_from_config(conf)
+    loc_file = "localization.h5"
+    loc_stats = zeros(6)     # sums and counts of the gaps and of the PRs of the VBM and CBM
+    if localization && !skip_diag
+        rank == 0 && (rm(loc_file, force=true); write_localization_header(loc_file, conf))
+        MPI.Barrier(comm)
+    end
     Nstrc_max = MPI.Reduce(ham.Nstrc, MPI.MAX, comm, root=0)
     Nstrc_max = MPI.bcast(Nstrc_max, 0, comm)
     Nstrc_tot = MPI.Reduce(ham.Nstrc, +, comm, root=0)
+    if rank == 0 && write_output
+        log_to_hamster_out(@sprintf("Structures: %d | k-points: %d", Nstrc_tot, size(ks, 2)))
+    end
 
     for (batch_id, indices) in enumerate(chunks(1:Nstrc_max, n=Nbatch))
         for index in indices
+            loc_result = nothing
             if index ≤ ham.Nstrc
                 strc_ind += 1
                 system, config_index = get_system_and_config_index(index, local_inds)
@@ -127,9 +162,23 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
                 Neig = ham.sp_diag isa Sparse ? get_neig(conf) : hamiltonian_dim(Hk)
 
                 Es = zeros(1, 1); vs = zeros(ComplexF64, 1, 1, 1)
-                diag_time_local = @elapsed begin
-                    if !skip_diag
-                        Es, vs = diagonalize(Hk, Neig=Neig, target=get_eig_target(conf), method=get_eigsolver(conf), vectors=save_vecs)
+                target = get_eig_target(conf)
+                diag_time_local = @elapsed if !skip_diag
+                    nelec = auto_target ? structure_nelec(conf, strcs[index], bases[index]) : NaN
+                    if auto_target && ham.sp_diag isa Sparse
+                        target = sparse_gap_center(Hk isa DeviceHk ? host_hamiltonians(Hk) : Hk, nelec, ham.soc)
+                    end
+                    Es, vs = diagonalize(Hk, Neig=Neig, target=target, method=get_eigsolver(conf), vectors=save_vecs || localization)
+                    isnan(target) && (target = gap_center(Es, nelec, ham.soc))
+                end
+
+                if localization && !skip_diag
+                    _, atoms = orbital_labels(strcs[index], bases[index], soc=ham.soc)
+                    elements = [number_to_element(ion.type) for ion in strcs[index].ions]
+                    result = analyze_localization(Es, vs, atoms, elements, abs(det(strcs[index].lattice)), target, neig=get_neig(conf))
+                    loc_result = (result, system, config_index)
+                    for (k, x) in enumerate((result.gap, result.pr_vbm, result.pr_cbm)), v in filter(!isnan, x)
+                        loc_stats[2k-1] += v; loc_stats[2k] += 1
                     end
                 end
 
@@ -139,10 +188,10 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
                     end
                     if Nstrc_tot == 1 && rank == 0
                         if !skip_diag; write_to_file(Es, "Es"); end
-                        if save_vecs && !skip_diag; write_to_file(vs, "vs"); end
+                        if save_vecs && !skip_diag; h5open(f -> (f["vs"] = Array(vs)), "vs.h5", "w"); end
                     else
                         if !skip_diag; write_to_file(Es, joinpath(make_temp_dir(system), "Es$config_index")); end
-                        if save_vecs && !skip_diag; write_to_file(vs, joinpath(make_temp_dir(system), "vs$config_index")); end
+                        if save_vecs && !skip_diag; h5open(f -> (f["vs"] = Array(vs)), joinpath(make_temp_dir(system), "vs$config_index.h5"), "w"); end
                     end
                 end
             else
@@ -153,7 +202,16 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
 
             ham_time = MPI.Reduce(ham_time_local, +, comm, root=0)
             diag_time = MPI.Reduce(diag_time_local, +, comm, root=0)
-            
+
+            # written after every structure, ranks in order, so that an interrupted run keeps the finished structures
+            if localization && !skip_diag
+                for r in 0:nranks-1
+                    MPI.Barrier(comm)
+                    rank == r && !isnothing(loc_result) && write_localization(loc_file, loc_result..., ks,
+                        neig=get_neig(conf), soc=ham.soc)
+                end
+            end
+
             prof.timings[1, strc_ind, 3] = write_time
             if rank == 0 && strc_ind ≤ ham.Nstrc
                 prof.timings[1, strc_ind, 1] = ham_time / nranks
@@ -167,7 +225,7 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
                 # COV_EXCL_STOP
             end
 
-            print_train_status(prof, strc_ind, batch_id, verbosity=verbosity)
+            print_train_status(prof, strc_ind, batch_id, verbosity=verbosity, write_output=write_output && rank == 0)
         end
     end
     begin_time = MPI.Wtime()
@@ -177,17 +235,34 @@ function get_eigenvalues(ham::EffectiveHamiltonian, prof, local_inds, comm, conf
     if verbosity > 1
         println(" Combine time: $combine_time s")
     end
+
+    if localization && !skip_diag
+        # mean gap and mean PR of the VBM and CBM over all ranks
+        s = MPI.Reduce(loc_stats, +, comm, root=0)
+        if rank == 0 && write_output
+            if s[2] == 0
+                log_to_hamster_out("Localization analysis ($loc_file): no structure straddles its target; no gap or band edges.")
+            else
+                log_to_hamster_out(@sprintf("Localization analysis (%s): mean gap %.4f eV, mean PR of the VBM %.2f, of the CBM %.2f (%d structure-k-point pairs with band edges)",
+                                            loc_file, s[1] / s[2], s[3] / max(s[4], 1), s[5] / max(s[6], 1), Int(s[2])))
+            end
+        end
+    end
 end
 
 function get_kpoints_from_config(conf::Config; kpoints_file=get_kpoints(conf))::Matrix{Float64}
     lowercase(strip(kpoints_file)) == "gamma" && return zeros(3, 1)
-    formats = "gamma, a VASP EIGENVAL file (with EIGENVAL in its name) or an HDF5 file (.h5) with the dataset kpoints"
-    (occursin("EIGENVAL", kpoints_file) || occursin(".h5", kpoints_file)) ||
+    formats = "gamma, a VASP EIGENVAL file (with EIGENVAL in its name), a VASP KPOINTS file (with KPOINTS in its name) " *
+              "or an HDF5 file (.h5) with the dataset kpoints"
+    is_kpoints = occursin("KPOINTS", basename(kpoints_file))
+    (occursin("EIGENVAL", kpoints_file) || occursin(".h5", kpoints_file) || is_kpoints) ||
         error("kpoints = $kpoints_file: unknown format; use $formats.")
     isfile(kpoints_file) || error("kpoints = $kpoints_file: no such file; use $formats.")
     if occursin("EIGENVAL", kpoints_file)
         ks, _, _ = read_eigenval(kpoints_file)
         return ks
+    elseif is_kpoints
+        return read_kpoints(kpoints_file)
     elseif occursin(".h5", kpoints_file)
         ks = h5read(kpoints_file, "kpoints")
         if ks isa Matrix{Float64}

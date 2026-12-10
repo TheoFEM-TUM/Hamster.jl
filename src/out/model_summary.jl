@@ -73,6 +73,7 @@ function write_model_summary(ewald::EwaldOnsites, comm, conf=get_empty_config();
         slab_scale=1.0,
         cluster=false,
         charge_compensation="global",
+        compensation_species=UInt8[],
         centering="global",
         induced_dipoles="first_order",
         site_counts=nothing,
@@ -99,7 +100,8 @@ function write_model_summary(ewald::EwaldOnsites, comm, conf=get_empty_config();
         write_separator(io, char='-')
         write_ewald_settings(io, ewald, nstrc; species=species, species_mean=species_mean, method=method, rcut=rcut, alpha=alpha,
                              alpha_auto=alpha_auto, epsilon_inf=epsilon_inf, grid_rebuilt=grid_rebuilt, slab_axis=slab_axis, slab_scale=slab_scale, cluster=cluster,
-                             charge_compensation=charge_compensation, centering=centering, induced_dipoles=induced_dipoles,
+                             charge_compensation=charge_compensation, compensation_species=compensation_species,
+                             centering=centering, induced_dipoles=induced_dipoles,
                              site_counts=isnothing(all_site_counts) ? nothing : mergewith(+, all_site_counts...))
         println(io)
         write_ewald_corrections(io, ewald, Δε, reduce(vcat, all_structure_means), centering)
@@ -123,7 +125,7 @@ Settings part of the Ewald model summary: method, range, slab and cluster terms,
 species means and site charges (`site_counts`, summed over the ranks).
 """
 function write_ewald_settings(io, ewald, nstrc; species, species_mean, method, rcut, alpha, alpha_auto, epsilon_inf=1.0,
-                              grid_rebuilt, slab_axis, slab_scale, cluster, charge_compensation, centering,
+                              grid_rebuilt, slab_axis, slab_scale, cluster, charge_compensation, compensation_species=UInt8[], centering,
                               induced_dipoles="first_order", site_counts)
     write_summary_line(io, "structures", nstrc)
     write_summary_line(io, "method, rcut", @sprintf("%s, %.2f Å", method, rcut))
@@ -136,7 +138,8 @@ function write_ewald_settings(io, ewald, nstrc; species, species_mean, method, r
     cluster && write_summary_line(io, "isolated cluster", "dipole correction (vacuum boundary, cubic box)")
     (slab_axis > 0 || cluster || charge_compensation ≠ "global") && write_summary_line(io, "net charge compensated",
         Dict("global" => "uniformly over all atoms", "surface" => "on the outermost layers (no average field inside)",
-             "local" => "on atoms with missing neighbors")[charge_compensation])
+             "local" => "on atoms with missing neighbors")[charge_compensation] *
+        (isempty(compensation_species) ? "" : " of " * join(number_to_element.(compensation_species), ", ")))
     write_summary_line(io, "couplings γ" * (ewald.update ? " (fitted)" : ""),
                        join(["$(coupling_name(label)) $(@sprintf("%.4g", g))" for (label, g) in zip(ewald.coupling_labels, couplings(ewald))], ", "))
     isempty(ewald.pol_labels) || write_summary_line(io, "polarizabilities (Å³)" * (ewald.update_polarizability ? " (fitted)" : ""),

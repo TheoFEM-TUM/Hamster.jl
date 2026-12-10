@@ -5,7 +5,8 @@ Run the calculation of the config `conf` (standard run, optimization or hyperpar
 [`decide_which_task_to_perform`](@ref Hamster.decide_which_task_to_perform)) on all ranks of `comm` and return its
 profiler. The temporary files go to a new folder `hamster_tmp_<random>` in the run folder (see
 [`TEMP_DIR`](@ref Hamster.TEMP_DIR)), which is removed at the end; with one rank also if the run fails. On rank 0, the
-warnings and errors of the run are also written to `hamster.out` (see [`OutputLogger`](@ref Hamster.OutputLogger)).
+warnings and errors of the run are also written to `hamster.out` (see [`OutputLogger`](@ref Hamster.OutputLogger)), as are
+the printed status lines of the calculation and its final summary on rank 0.
 """
 function main(comm, conf; rank=0, nranks=1, num_nodes=1, verbosity=get_verbosity(conf))
     # Clear output files from previous Hamster runs
@@ -67,7 +68,7 @@ The part of [`main`](@ref Hamster.main) that runs in the temporary folder of the
 and the combination of the per-structure eigenvalue files.
 """
 function run_main(comm, conf; rank=0, nranks=1, num_nodes=1, verbosity=get_verbosity(conf))
-    set_seed!(conf, rank=rank)
+    seed = set_seed!(conf, comm=comm, rank=rank)
     # Before the settings are written, so that hamster.out lists the settings of the loaded model
     get_load_model(conf) && load_model!(conf, comm, rank=rank)
     hostnames = MPI.gather(readchomp(`hostname`), comm, root=0)
@@ -75,7 +76,7 @@ function run_main(comm, conf; rank=0, nranks=1, num_nodes=1, verbosity=get_verbo
     BLAS.set_num_threads(1)
     set_threads_per_kpoint!(get_threads_per_kpoint(conf))
     if rank == 0
-        generate_output(conf, hostnames=hostnames)
+        generate_output(conf, hostnames=hostnames, seed=seed)
         start_output_log!()
         julia_num_threads = Threads.nthreads()
 
@@ -108,15 +109,15 @@ end
     collapse_eigenvalue_files(conf)
 
 Combine the eigenvalue (and eigenvector, if `save_vecs`) files of the single structures in the temporary folder into
-`Es.dat` (`vs.dat`). With several systems (`train_mode = universal`), every system gets its own file `Es_<system>.dat`
-(`vs_<system>.dat`), because the systems have different numbers of bands.
+`Es.dat` (`vs.h5`, see `collapse_vector_files`). With several systems (`train_mode = universal`), every system gets its
+own file `Es_<system>.dat` (`vs_<system>.h5`), because the systems have different numbers of bands.
 """
 function collapse_eigenvalue_files(conf)
     systems = get_systems(conf)
-    files = get_save_vecs(conf) ? ["Es", "vs"] : ["Es"]
-    for str in files, system in systems
-        outname = length(systems) > 1 ? "$(str)_$system" : str
-        collapse_files_with(str, location=temp_path(system), outname=outname)
+    for system in systems
+        suffix = length(systems) > 1 ? "_$system" : ""
+        collapse_files_with("Es", location=temp_path(system), outname="Es" * suffix)
+        get_save_vecs(conf) && collapse_vector_files(location=temp_path(system), filename="vs$suffix.h5")
     end
 end
 

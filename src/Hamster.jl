@@ -5,13 +5,13 @@ using LinearAlgebra, SparseArrays, StaticArrays, KrylovKit, Dates, PeriodicTable
     FFTW, SpecialFunctions, KernelAbstractions
 import Logging
 
-include("parse/utils.jl"); include("parse/poscar.jl"); include("parse/eigenval.jl"); include("parse/xdatcar.jl"); include("parse/wannier90.jl")
+include("parse/utils.jl"); include("parse/poscar.jl"); include("parse/eigenval.jl"); include("parse/kpoints.jl"); include("parse/xdatcar.jl"); include("parse/wannier90.jl")
 include("parse/commandline.jl")
 
 include("conf/config.jl"); include("conf/read_config.jl")
 include("conf/defaults.jl"); include("conf/strc_defaults.jl"); include("conf/atom_defaults.jl"); include("conf/basis_defaults.jl")
 include("conf/model_defaults.jl"); include("conf/optim_defaults.jl"); include("conf/supercell_defaults.jl")
-include("conf/ml_defaults.jl"); include("conf/soc_defaults.jl"); include("conf/hyperopt_defaults.jl"); include("conf/ewald_defaults.jl"); include("conf/dos_defaults.jl"); include("conf/tag_help.jl")
+include("conf/ml_defaults.jl"); include("conf/soc_defaults.jl"); include("conf/hyperopt_defaults.jl"); include("conf/ewald_defaults.jl"); include("conf/dos_defaults.jl"); include("conf/unfold_defaults.jl"); include("conf/tag_help.jl")
 
 include("out/output.jl")
 
@@ -35,7 +35,8 @@ include("mlham/descriptor.jl"); include("mlham/simmat.jl"); include("mlham/kerne
 
 include("device/device.jl"); include("device/kernels.jl"); include("device/linear_map.jl"); include("device/device_ham.jl")
 include("out/model_summary.jl")
-include("out/dos.jl")
+include("out/dos.jl"); include("out/unfold.jl")
+include("out/localization_analysis.jl")
 
 include("conf/model_io.jl")
 include("calc/setup.jl"); include("calc/optimization.jl"); include("calc/standard.jl"); include("calc/hyperopt.jl")

@@ -38,6 +38,22 @@ elseif case == "nbatch"
             Hamster.main(comm, conf, rank=rank, nranks=nranks)
         end
     end
+elseif case == "loc"
+    cd(dir) do
+        conf = get_config(filename = joinpath(path, "hconf_std_md"))
+        set_value!(conf, "poscar", joinpath(path, "POSCAR_gaas"))
+        set_value!(conf, "poscar", "Supercell", joinpath(path, "POSCAR_md"))
+        set_value!(conf, "xdatcar", "Supercell", joinpath(path, "XDATCAR"))
+        set_value!(conf, "rllm_file", joinpath(path, "rllm.dat"))
+        set_value!(conf, "kpoints", "gamma")
+        set_value!(conf, "config_inds", "Supercell", "1 2 3")
+        set_value!(conf, "init_params", joinpath(path, "params.dat"))
+        set_value!(conf, "sp_diag", true)
+        set_value!(conf, "neig", 10)
+        set_value!(conf, "eig_target", "auto")
+        set_value!(conf, "localization", true)
+        Hamster.main(comm, conf, rank=rank, nranks=nranks)
+    end
 elseif case == "runs"
     cd(joinpath(dir, "md")) do
         conf = get_config(filename = joinpath(path, "hconf_std_md"))

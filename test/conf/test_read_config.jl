@@ -134,7 +134,7 @@ end
     for pattern in (r"rcut \(Options block\): \"5,5\" is not a number", r"sp_mode .* is not true or false",
                     r"Niter \(Optimizer block\): \"2.5\" is not an integer"i, r"loss .* is not one of MAE, MSE",
                     r"sampling \(ML block\)", r"n \(atom Pb block\): \"x\" is not an integer", r"wE .* is not a list of numbers",
-                    r"eigsolver .* is not one of shift-invert, krylov-schur, chebyshev")
+                    r"eigsolver .* is not one of shift-invert, shift-invert-arpack, krylov-schur, chebyshev")
         @test any(m -> occursin(pattern, m), messages)
     end
     @test_throws r"Invalid input tag values in my_config" Hamster.assert_valid_config(conf, source="my_config")

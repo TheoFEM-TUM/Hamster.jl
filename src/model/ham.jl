@@ -227,8 +227,10 @@ Diagonalizes a sparse Hermitian matrix `Hk` to find a specified number of eigenv
 - `Hk::SparseMatrixCSC`: A sparse Hermitian matrix in compressed sparse column format to be diagonalized. The matrix should be square and Hermitian.
 - `Neig::Int=6`: The number of eigenvalues and corresponding eigenvectors to compute. Defaults to `6`, but can be adjusted based on the required precision or size of the spectrum.
 - `target::Real=0`: The target eigenvalue around which to focus the computation. This is used to prioritize finding eigenvalues closest to this value. Defaults to `0`.
-- `method::String`: The method to be used for calculating eigenvalues of a sparse matrix: `shift-invert` (Arpack),
-  `krylov-schur` (KrylovKit) or `chebyshev` (Chebyshev-filtered subspace iteration, see `chebyshev_eigen`).
+- `method::String`: The method to be used for calculating eigenvalues of a sparse matrix: `shift-invert` (Lanczos of
+  KrylovKit on (Hk - target)⁻¹ with a sparse LU factorization; orthonormal eigenvectors, also of degenerate states),
+  `shift-invert-arpack` (ARPACK on (Hk - target)⁻¹; the eigenvectors of degenerate states are not orthogonal),
+  `krylov-schur` (KrylovKit on Hk) or `chebyshev` (Chebyshev-filtered subspace iteration, see `chebyshev_eigen`).
 
 # Returns:
 - `eigenvalues::Vector{Float64}`: The real parts of the `Neig` eigenvalues closest to the target, sorted by energy.
@@ -236,7 +238,21 @@ Diagonalizes a sparse Hermitian matrix `Hk` to find a specified number of eigenv
 """
 function diagonalize(Hk::SparseMatrixCSC; Neig=6, target=0, method="shift-invert", vectors=true)
     if method == "shift-invert"
-        Es, vs, _, _, _, _ = lock(() -> eigs(Hk, nev=Neig, sigma=target), ARPACK_LOCK)
+        F, σ = shifted_factorization(Hk, target)
+        μs, xs, info = try
+            eigsolve(x -> F \ x, rand(ComplexF64, size(Hk, 1)), Neig, :LM, ishermitian=true,
+                     krylovdim=max(30, 2Neig + 10), maxiter=500)
+        catch err
+            err isa LAPACKException ? target_error(method, target, err) : rethrow()
+        end
+        info.converged < Neig && @warn "eigsolver = shift-invert: only $(info.converged) of $Neig eigenvalues converged."
+        return closest_eigenpairs(σ .+ 1 ./ real.(μs), reduce(hcat, xs), Neig, target)
+    elseif method == "shift-invert-arpack"
+        Es, vs, _, _, _, _ = try
+            lock(() -> eigs(Hk, nev=Neig, sigma=target), ARPACK_LOCK)
+        catch err
+            err isa SingularException ? target_error(method, target, err) : rethrow()
+        end
         return closest_eigenpairs(Es, vs, Neig, target)
     elseif method == "krylov-schur"
         Es, vs = eigsolve(Hk, Neig, EigSorter(λ->abs(target-λ), rev=false), ishermitian=true, maxiter=500)
@@ -244,9 +260,34 @@ function diagonalize(Hk::SparseMatrixCSC; Neig=6, target=0, method="shift-invert
     elseif method == "chebyshev"
         return chebyshev_diagonalize(Hk, Neig, target)
     else
-        error("Unknown eigsolver '$method'. Valid options are shift-invert, krylov-schur and chebyshev.")
+        error("Unknown eigsolver '$method'. Valid options are shift-invert, shift-invert-arpack, krylov-schur and chebyshev.")
     end
 end
+
+"""
+    shifted_factorization(Hk, target) -> (F, σ)
+
+Sparse LU factorization `F` of `Hk - σ I` with `σ = target`, or `σ = target + 1e-6` eV if `target` is (numerically) an
+eigenvalue.
+"""
+function shifted_factorization(Hk, target)
+    try
+        return lu(Hk - target * I), target
+    catch err
+        err isa SingularException || rethrow()
+        return lu(Hk - (target + 1e-6) * I), target + 1e-6
+    end
+end
+
+"""
+    target_error(method, target, err)
+
+Stop with an error that explains a failure `err` of the shift-invert eigensolver `method`: the target `eig_target`
+coincides with an eigenvalue of the Hamiltonian.
+"""
+target_error(method, target, err) =
+    error("eigsolver = $method failed ($(sprint(showerror, err))): the target eig_target = $target eV is (numerically) " *
+          "an eigenvalue of the Hamiltonian. Shift eig_target slightly (e.g. by 1 meV) or use eig_target = auto.")
 
 """
     closest_eigenpairs(Es, vs, Neig, target)

@@ -87,11 +87,11 @@ end
 
     # Test target
     VBM = maximum(Es_dense[4, :]); CBM = minimum(Es_dense[5, :])
-    VBM_sp, _ = diagonalize(Hk_sp, target=VBM, Neig=1)
+    VBM_sp, _ = diagonalize(Hk_sp, target=VBM + 0.01, Neig=1)
     @test size(VBM_sp) == (1, 80)
     @test VBM_sp[1, 20] ≈ VBM
 
-    CBM_sp, _ = diagonalize(Hk_sp, target=CBM, Neig=1)
+    CBM_sp, _ = diagonalize(Hk_sp, target=CBM - 0.01, Neig=1)
     @test size(CBM_sp) == (1, 80)
     @test CBM_sp[1, 20] ≈ CBM
 
@@ -105,6 +105,11 @@ end
         method == "krylov-schur" || @test Es_mid ≈ closest
         @test all(norm(Hk_sp[k] * vs_mid[:, n, k] - Es_mid[n, k] * vs_mid[:, n, k]) < 1e-6 for n in 1:4, k in axes(Es_mid, 2))
     end
+
+    # A target on an eigenvalue: shifted factorization with the correct eigenvalues, or an error naming eig_target
+    H_diag = sparse(Diagonal(ComplexF64.(1:10)))
+    @test diagonalize(H_diag, Neig=1, target=4.0)[1] ≈ [4.0] atol=1e-12
+    @test_throws "eig_target = 4.0 eV" diagonalize(H_diag, Neig=1, target=4.0, method="shift-invert-arpack")
 
     # Test write function
     Hr, Rs = read_hr(file_path*"gaas_hr.dat", verbose=0)
