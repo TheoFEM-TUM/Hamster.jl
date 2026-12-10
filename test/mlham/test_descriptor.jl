@@ -106,11 +106,9 @@ end
     @test descriptors isa Vector{SparseMatrixCSC{SVector{ND, Float64}, Int64}}
     # overlap_scale = 0 (default): no overlap type; overlap_scale scales the overlap ID, the other entries are unchanged
     @test all(iszero(d[1]) for D in descriptors for d in nonzeros(D))
-    with_ids = Hamster.get_tb_descriptor(model.hs, model.params, strc, basis, conf, overlap_scale=1.0)
-    @test all(d[1] ≥ 1 for D in with_ids for d in nonzeros(D))
-    @test all(x[2:end] == y[2:end] for (D, E) in zip(descriptors, with_ids) for (x, y) in zip(nonzeros(D), nonzeros(E)))
-    @test all(isapprox(z[1], 2 * y[1]) for (E, F) in zip(with_ids, Hamster.get_tb_descriptor(model.hs, model.params, strc, basis, conf, overlap_scale=2.0))
-              for (y, z) in zip(nonzeros(E), nonzeros(F)))
+    # Hybrid orbitals (sp3dr2 here) have no overlap type: only overlap_scale = 0
+    @test_throws r"only defined for s, p and d orbitals" Hamster.get_tb_descriptor(model.hs, model.params, strc, basis, conf, overlap_scale=1.0)
+    @test Hamster.overlap_type(basis.orbitals[1][1], basis.orbitals[2][1], false) == 0
 
     # Test 4: test descriptor sampler (sample_strat = cluster, as main)
     X = rand(3, 1000)
@@ -170,6 +168,16 @@ end
 
     strc_1 = Structure(conf); basis_1 = Basis(strc_1, conf); model_1 = TBModel(strc_1, basis_1, conf)
     descriptors_1 = Hamster.get_tb_descriptor(model_1.hs, model_1.params, strc_1, basis_1, conf)
+
+    # The overlap IDs of ML_features_GPU: pairs of s, p and d orbitals 1-6, on-site pairs 8-13 (keys of its fits)
+    @test length(Hamster.orbital_pairs) == 6
+    @test [Hamster.orbital_pairs_to_id[p] for p in [("d", "d"), ("d", "p"), ("p", "p"), ("d", "s"), ("p", "s"), ("s", "s")]] == 1:6
+    ids = Set(d[1] for D in descriptors_1 for d in nonzeros(D))
+    @test ids ⊆ Set(Float64.([1:6; 8:13])) && 6.0 ∈ ids && 13.0 ∈ ids && 3.0 ∈ ids && 10.0 ∈ ids   # s-s, p-p on- and off-site
+    # overlap_scale scales the overlap ID, the other entries are unchanged
+    scaled = Hamster.get_tb_descriptor(model_1.hs, model_1.params, strc_1, basis_1, conf, overlap_scale=2.0)
+    @test all(isapprox(z[1], 2 * y[1]) && y[2:end] == z[2:end] for (E, F) in zip(descriptors_1, scaled)
+              for (y, z) in zip(nonzeros(E), nonzeros(F)))
 
     set_value!(conf, "orbitals", "Pb", "s py px pz"); set_value!(conf, "orbitals", "Br", "py px pz")
     strc_2 = Structure(conf); basis_2 = Basis(strc_2, conf); model_2 = TBModel(strc_2, basis_2, conf)

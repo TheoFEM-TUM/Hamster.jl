@@ -52,7 +52,7 @@ angles of the two orbitals to the bond and the environment of the two orbitals. 
 
 | Tag (`ML` block) | Default | Effect |
 |---|---|---|
-| `overlap_scale` | `0` | Factor of the overlap type. `0`: the overlap type is 0 for all matrix elements, so all orbital pairs share the data points (the 8-dimensional descriptor of earlier versions; their `ml_params.dat` files are read with a zero first column). `1`: separate data points for every orbital pair and for on-site and neighbor elements. |
+| `overlap_scale` | `0` | Factor of the overlap type. `0`: the overlap type is 0 for all matrix elements, so all orbital pairs share the data points (the 8-dimensional descriptor of earlier versions; their `ml_params.dat` files are read with a zero first column). `1`: separate data points for every orbital pair and for on-site and neighbor elements (IDs 1–6 for the pairs of s, p and d orbitals, 8–13 on-site, as in `ML_features_GPU`; not for hybrid orbitals `sp3`, `sp3dr2`, which need `overlap_scale = 0`). |
 | `apply_distortion_scaling` | `true` | With `apply_distortion` or `apply_distance_distortion`: distance ``\Delta r / r_\mathrm{cut} \cdot`` `strc_scale`, angles ``/ 2\pi \cdot`` `strc_scale`; the environment always ``\cdot`` `env_scale`. `false`: distances in Å, angles in radians, environment unscaled; `strc_scale` and `env_scale` only weight the clustering of `sample_strat = split`. |
 | `sample_strat` | `cluster` | How the data points are drawn, see below. |
 
@@ -73,8 +73,8 @@ The data points are drawn from the descriptors of the training structures:
 numbers); `key_dims` of the 8-dimensional descriptor of earlier versions shift by one, e.g. `1 2` becomes `2 3`. Without
 `key_dims`, `sample_strat = split` treats all descriptors as one key.
 
-The defaults (`overlap_scale = 0`, `apply_distortion_scaling = true`, `sample_strat = cluster`, no `key_dims`,
-`sim_mat = false`) give the model of the `main` branch. Fits of the `ML_features_GPU` branch used other settings; to be
+The defaults (`overlap_scale = 0`, `apply_distortion_scaling = true`, `sample_strat = cluster`, no `key_dims`, and
+`sim_mat = false` with one system) give the model of the `main` branch. Fits of the `ML_features_GPU` branch used other settings; to be
 refitted the same way, the `ML` block needs
 
 ```
@@ -82,15 +82,16 @@ overlap_scale = 1
 apply_distortion_scaling = false
 sample_strat = split
 key_dims = 1 2 3
-sim_mat = true
+sim_mat = true     # default with more than one system
 ```
 
 Their `ml_params.dat` files are read with `overlap_scale`, `apply_distortion_scaling` and `key_dims` from the header
-automatically (see [Parameter file](#Parameter-file)); `sim_mat = true` must still be set.
+automatically (see [Parameter file](#Parameter-file)). `sim_mat` is not stored: it is `true` by default with more than one
+system (universal structure file, as in the fits of that branch); with a single system it must be set.
 
 ## Precomputed similarities (`sim_mat`)
 
-With `sim_mat = true` in the `ML` block (default: `false`), Hamster computes the similarities between the descriptor of every matrix
+With `sim_mat = true` in the `ML` block (default: `true` with more than one system, `false` with one), Hamster computes the similarities between the descriptor of every matrix
 element and the kernel points once, when the model is built, and keeps those above `sim_tol`. With `key_dims`, only the
 kernel points with the same values of these (discrete) descriptor dimensions are compared, e.g. the same pair of
 species. Building a Hamiltonian is then a sparse product of the stored similarities with the parameters, which saves

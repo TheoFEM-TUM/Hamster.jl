@@ -310,10 +310,10 @@ const lm_to_orbital_map = Dict(
     )
 
 # Orbital categories (angular momentum only, l and not m) of the ML descriptors: the overlap ID of a pair of orbitals.
-# The hybrid orbitals (l < 0) sort after "s", so that they do not change the IDs of the pairs of s, p and d orbitals.
+# Only s, p and d orbitals, as in ML_features_GPU: the pairs have the IDs 1-6 and the on-site pairs 8-13 (6 + 1 + ID),
+# the overlap types of its fits (keys with key_dims = 1 2 3). Hybrid orbitals (sp3, sp3dr2) have no overlap type (see
+# `overlap_type`); adding categories would shift the on-site IDs of those fits.
 const lm_to_orbital_category = Dict(
-    (-1, 0) => "sp3",
-    (-2, 0) => "sp3dr2",
     (0, 0) => "s",
     (1, 0) => "p",
     (1, 1) => "p",

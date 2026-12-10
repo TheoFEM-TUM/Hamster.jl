@@ -28,6 +28,10 @@ function get_tb_descriptor(h, V, strc::Structure, basis, conf::Config; rcut=get_
     offset = cumsum(vcat(0, Norb_per_ion[1:end-1]))          # basis index of the orbitals of an ion: offset + iorb
     l_map = [basis.orbitals[iion][iorb].type.l for iion in 1:length(Norb_per_ion) for iorb in 1:Norb_per_ion[iion]]
     types = [ion.type for ion in strc.ions]
+    if !iszero(overlap_scale) && any(orb -> !haskey(lm_to_orbital_category, (orb.type.l, orb.type.m)), Iterators.flatten(basis.orbitals))
+        error("The overlap type of the ML descriptor (overlap_scale ≠ 0) is only defined for s, p and d orbitals, not for " *
+              "hybrid orbitals (sp3, sp3dr2): set overlap_scale = 0 in the ML block.")
+    end
     # Scaling of main (apply_distortion_scaling): distances and angles with a distortion tag, the environment always
     scale_strc = apply_distortion_scaling && (apply_distortion || apply_distance_distortion)
     env_factor = apply_distortion_scaling ? env_scale : 1.0
@@ -93,9 +97,7 @@ function get_tb_descriptor(h, V, strc::Structure, basis, conf::Config; rcut=get_
                 end
                 # Overlap type of the orbital pair (on-site pairs have their own types), scaled by overlap_scale
                 # (0: no overlap type, all orbital pairs share the data points)
-                overlap_id = orbital_pairs_to_id[canonical_pair(lm_to_orbital_category[(orb_i.type.l, orb_i.type.m)],
-                                                                lm_to_orbital_category[(orb_j.type.l, orb_j.type.m)])]
-                same_ion && (overlap_id += length(orbital_pairs) + 1)
+                overlap_id = overlap_type(orb_i, orb_j, same_ion)
                 ii, jj = orbswap ? (j, i) : (i, j)
                 push!(is[R], i); push!(js[R], j)
                 push!(vals[R], SVector{D, Float64}(overlap_id * overlap_scale, Z1, Z2, Δr_in, φ, θ1, θ2,
@@ -108,6 +110,22 @@ function get_tb_descriptor(h, V, strc::Structure, basis, conf::Config; rcut=get_
                                                               reduce(vcat, [p[3][R] for p in parts]), Nε, Nε) for R in 1:NR]
 end
 
+
+"""
+    overlap_type(orb_i, orb_j, same_ion) -> Int64
+
+The overlap type of a pair of orbitals in the ML descriptor (before `overlap_scale`): the ID of the pair of orbital
+categories (`orbital_pairs_to_id`, 1-6 for s, p and d), plus `length(orbital_pairs) + 1` for an on-site pair
+(`same_ion`, 8-13). 0 for pairs with a hybrid orbital (sp3, sp3dr2), which have no category; they are only allowed with
+`overlap_scale = 0` (see `get_tb_descriptor`).
+"""
+function overlap_type(orb_i, orb_j, same_ion)
+    a = get(lm_to_orbital_category, (orb_i.type.l, orb_i.type.m), nothing)
+    b = get(lm_to_orbital_category, (orb_j.type.l, orb_j.type.m), nothing)
+    (isnothing(a) || isnothing(b)) && return 0
+    id = orbital_pairs_to_id[canonical_pair(a, b)]
+    return same_ion ? id + length(orbital_pairs) + 1 : id
+end
 
 """
     decide_orthogonal(Δr, i, j, l_i, l_j; apply_orthogonality=false) -> Bool

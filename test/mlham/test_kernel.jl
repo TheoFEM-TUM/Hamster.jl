@@ -15,7 +15,7 @@ end
     second_point = SVector{ND, Float64}(1.0, zeros(ND - 1)...)
     descriptor = sparse([1, 1], [1, 2], [point, second_point], 2, 2)
     conf = get_empty_config()
-    @test !Hamster.get_ml_sim_mat(conf)  # similarities evaluated on the fly by default (as main)
+    @test !Hamster.get_ml_sim_mat(conf)  # similarities evaluated on the fly by default with one system (as main)
     kernel = HamiltonianKernel([2.0, 3.0], [point, second_point], 0.5, [[descriptor]], true)
 
     expected = [2.0 * Hamster.exp_sim(point, point, σ=0.5) + 3.0 * Hamster.exp_sim(second_point, point, σ=0.5),
