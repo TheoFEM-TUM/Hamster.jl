@@ -27,8 +27,9 @@ function envsk_test_structure(conf, rot=I(3))
     return Structure(strc.Rs, rot * rs, rot * δ, [ion.type for ion in strc.ions], rot * strc.lattice, conf)
 end
 
-function envsk_test_ham(conf, strc=envsk_test_structure(conf))
-    ham = EffectiveHamiltonian([strc], [Basis(strc, conf)], comm, conf, rank=rank, nranks=nranks, write_summary=false)
+function envsk_test_ham(conf, strc=envsk_test_structure(conf); basis=nothing)
+    ham = EffectiveHamiltonian([strc], [Basis(strc, conf)], comm, conf, rank=rank, nranks=nranks, write_summary=false,
+                               ml_data_points=basis)
     return ham, ham.models[2]
 end
 
@@ -87,7 +88,7 @@ end
     # Covariance: the eigenvalues of the rotated structure are the same (up to the rounding of the angles in the
     # geometry tensor, also without EnvSK)
     rot = [cos(0.7) -sin(0.7) 0; sin(0.7) cos(0.7) 0; 0 0 1] * [1 0 0; 0 cos(0.4) -sin(0.4); 0 sin(0.4) cos(0.4)]
-    ham_rot, model_rot = envsk_test_ham(conf, envsk_test_structure(conf, rot))
+    ham_rot, model_rot = envsk_test_ham(conf, envsk_test_structure(conf, rot), basis=model.basis)
     set_params!(model_rot, envsk_test_params(model))
     E = eigvals(Hermitian(Hk)); E_rot = eigvals(Hermitian(get_hamiltonian(ham_rot, 1, k)[1]))
     set_params!(model, zero(model.params)); E0 = eigvals(Hermitian(get_hamiltonian(ham, 1, k)[1]))

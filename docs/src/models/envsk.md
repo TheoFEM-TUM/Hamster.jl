@@ -32,9 +32,11 @@ sizes are set by the tags in the table.
 
 The coordination features are deviations from the reference structure (the `poscar` of the `Supercell` block for
 trajectories): they vanish for a structure without displacements, e.g. a single POSCAR. The descriptor of the kernel
-features is scaled by the standard deviation of each component over the training bonds. The kernel points are chosen
-by farthest-point sampling from the bonds of the training structures (first on every MPI rank, then from the points of
-all ranks), so they depend on the number of MPI ranks, like the data points of the kernel model.
+features is scaled by the standard deviation of each component over the training bonds. The kernel points are selected
+from the bonds of every species pair of the training structures as the data points of the kernel model: k-means
+clustering into `ncluster` clusters (default 1) and `sampling` in every cluster (default `farthest` for
+`method = envsk`), first on every MPI rank, then from the points of all ranks. They therefore depend on the random
+numbers (`seed`) and on the number of MPI ranks, like the data points of the kernel model.
 
 ### Crystal field
 
@@ -73,7 +75,7 @@ end
 With the defaults, this is the model with all feature blocks described above. The number of parameters is the number of
 active weights plus crystal-field coefficients (see the model summary); `lambda` of the `Optimizer` block regularizes
 them. As the parameters start at zero, a larger learning rate and more iterations than for a refit of the kernel model
-may be needed. The tags of the kernel model (`npoints`, `sim_params`, ...) do not apply to `method = envsk`, and
+may be needed. The other tags of the kernel model (`npoints`, `sim_params`, ...) do not apply to `method = envsk`, and
 `mode = expand` and `sim_mat` are not available.
 
 The validation set and later runs use the species, radial range, kernel points and parameters of the training model.

@@ -26,8 +26,9 @@
     EnvSKSettings
 
 Settings of the EnvSK model from the ML block: cutoff `rc` of the environment, sizes of the feature blocks (`nrad`
-radial B-splines, `nang` maximum angular degree, `nkern` kernel points per species pair and their width `ksigma`) and
-the number of radial functions `cf_nradial` of the crystal field.
+radial B-splines, `nang` maximum angular degree, `nkern` kernel points per species pair and their width `ksigma`), the
+selection of the kernel points (`ncluster` k-means clusters and `sampling` in them, as for the kernel model) and the
+number of radial functions `cf_nradial` of the crystal field.
 """
 struct EnvSKSettings
     rc :: Float64
@@ -35,11 +36,14 @@ struct EnvSKSettings
     nang :: Int64
     nkern :: Int64
     ksigma :: Float64
+    ncluster :: Int64
+    sampling :: String
     cf_nradial :: Int64
 end
 
 EnvSKSettings(conf::Config) = EnvSKSettings(get_ml_rcut(conf), get_ml_envsk_radial(conf), get_ml_envsk_angular(conf),
-    get_ml_envsk_kernel(conf), get_ml_envsk_kernel_sigma(conf), get_ml_envsk_cf_nradial(conf))
+    get_ml_envsk_kernel(conf), get_ml_envsk_kernel_sigma(conf), get_ml_ncluster(conf), get_ml_sampling(conf),
+    get_ml_envsk_cf_nradial(conf))
 
 """
     EnvSKBasis
@@ -395,7 +399,7 @@ function envsk_features(geo::EnvSKGeometry, basis::EnvSKBasis, st::EnvSKSettings
     o_rad, o_ang, o_kern = layout[1], layout[1] + layout[2], layout[1] + layout[2] + layout[3]
     h = st.nrad > 3 ? (basis.rhi - basis.rlo) / (st.nrad - 3) : 1.0
     classes = [(basis.ktypes[1, m], basis.ktypes[2, m]) for m in axes(basis.ktypes, 2)]
-    nd = envsk_ndesc(nsp, st.nang); γ = 1 / (2 * basis.ksigma^2 * nd)
+    nd = envsk_ndesc(nsp, st.nang); σ = basis.ksigma * sqrt(nd)
     tforeach(chunks(1:nb, n=4 * Threads.nthreads())) do bs
         ψa = zeros(nd); ψb = zeros(nd)
         for b in bs
@@ -431,8 +435,8 @@ function envsk_features(geo::EnvSKGeometry, basis::EnvSKBasis, st::EnvSKSettings
             for m in eachindex(classes)
                 classes[m] == c || continue
                 Pm = view(basis.kpoints, :, m)
-                k = exp(-γ * sum(abs2, ψa - Pm))
-                hetero || (k = (k + exp(-γ * sum(abs2, ψb - Pm))) / 2)
+                k = exp_sim(ψa, Pm, σ=σ)
+                hetero || (k = (k + exp_sim(ψb, Pm, σ=σ)) / 2)
                 Φ[o_kern+m, b] = k
             end
         end
@@ -444,8 +448,9 @@ end
     envsk_select_kernel_points(geos, nsp, st, comm)
 
 Kernel points of the training structures `geos` (all MPI ranks of `comm`): the scale of every descriptor component (its
-standard deviation over all bonds) and up to `nkern` points per species pair by farthest-point sampling, first on every
-rank, then over the points of all ranks. Returns the scaled points, their species pairs and the scale.
+standard deviation over all bonds) and up to `nkern` points per species pair, selected as the data points of the kernel
+model ([`envsk_sample_points`](@ref Hamster.envsk_sample_points)), first on every rank, then from the points of all
+ranks. Returns the scaled points, their species pairs and the scale.
 """
 function envsk_select_kernel_points(geos, nsp, st::EnvSKSettings, comm)
     nd = envsk_ndesc(nsp, st.nang)
@@ -462,7 +467,7 @@ function envsk_select_kernel_points(geos, nsp, st::EnvSKSettings, comm)
     n > 0 || error("EnvSK model: no bonds for the kernel points (envsk_kernel).")
     σ = sqrt.(max.(s2 ./ n .- (s1 ./ n) .^ 2, 0.0))
     scale = [s > 1e-8 ? s : 1.0 for s in σ]
-    local_points = Dict(c => envsk_farthest_points([ψ ./ scale for ψ in list], st.nkern) for (c, list) in cands)
+    local_points = Dict(c => envsk_sample_points([ψ ./ scale for ψ in list], st) for (c, list) in cands)
     all_points = MPI.gather(local_points, comm, root=0)
     selected = nothing
     if MPI.Comm_rank(comm) == 0
@@ -472,7 +477,7 @@ function envsk_select_kernel_points(geos, nsp, st::EnvSKSettings, comm)
         end
         points = Vector{Float64}[]; types = Vector{UInt8}[]
         for c in sort(collect(keys(merged)))
-            for ψ in envsk_farthest_points(merged[c], st.nkern)
+            for ψ in envsk_sample_points(merged[c], st)
                 push!(points, ψ); push!(types, [c[1], c[2]])
             end
         end
@@ -483,26 +488,17 @@ function envsk_select_kernel_points(geos, nsp, st::EnvSKSettings, comm)
 end
 
 """
-    envsk_farthest_points(points, M)
+    envsk_sample_points(points, st)
 
-Up to `M` of the `points` by farthest-point sampling, starting at the point nearest to their mean.
+Up to `nkern` of the `points` (vectors), selected with the sampling of the kernel model
+([`sample_structure_descriptors`](@ref Hamster.sample_structure_descriptors): k-means clusters (`ncluster`), then
+random or farthest-point sampling in every cluster (`sampling`)); all points if there are not more than `nkern`.
 """
-function envsk_farthest_points(points, M)
-    isempty(points) && return points
-    μ = sum(points) / length(points)
-    dmin = [sum(abs2, p - μ) for p in points]
-    k = argmin(dmin)
-    fill!(dmin, Inf)
-    selected = Vector{Float64}[]
-    for _ in 1:M
-        push!(selected, points[k])
-        for q in eachindex(points)
-            dmin[q] = min(dmin[q], sum(abs2, points[q] - points[k]))
-        end
-        k = argmax(dmin)
-        dmin[k] < 1e-12 && break
-    end
-    return selected
+function envsk_sample_points(points, st::EnvSKSettings)
+    length(points) ≤ st.nkern && return points
+    selected = sample_structure_descriptors(reduce(hcat, points), Ncluster=min(st.ncluster, length(points)), Npoints=st.nkern,
+                                            ml_sampling=st.sampling)
+    return Vector{Float64}.(selected)
 end
 
 """
@@ -637,7 +633,7 @@ end
 
 Tags of the ML block that only apply to the kernel model (`method = kernel`).
 """
-const ENVSK_IGNORED_TAGS = ["npoints", "ncluster", "sampling", "env_scale", "strc_scale", "sim_params", "apply_distortion",
+const ENVSK_IGNORED_TAGS = ["npoints", "env_scale", "strc_scale", "sim_params", "apply_distortion",
                             "apply_distance_distortion", "apply_orthogonality", "key_dims", "sim_tol"]
 
 """
