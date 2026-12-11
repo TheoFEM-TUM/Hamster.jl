@@ -108,6 +108,8 @@ Lines without `=`, with more than one `=` or without a tag name or value raise a
 `source`.
 """
 function read_config_block!(block::ConfigBlock, conf::Config; source="config")
+    # an empty block switches on its model as well (e.g. `begin SOC end`)
+    block.header[end] == "Options" || get!(conf.blocks, block.header[end], Dict{String, String}())
     for (k, line) in enumerate(block.content)
         text = filter_comment(line)
         isempty(strip(text)) && continue
