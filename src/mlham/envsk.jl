@@ -39,11 +39,12 @@ struct EnvSKSettings
     ncluster :: Int64
     sampling :: String
     cf_nradial :: Int64
+    ewald :: Bool
 end
 
 EnvSKSettings(conf::Config) = EnvSKSettings(get_ml_rcut(conf), get_ml_envsk_radial(conf), get_ml_envsk_angular(conf),
     get_ml_envsk_kernel(conf), get_ml_envsk_kernel_sigma(conf), get_ml_ncluster(conf), get_ml_sampling(conf),
-    get_ml_envsk_cf_nradial(conf))
+    get_ml_envsk_cf_nradial(conf), get_ml_envsk_ewald(conf))
 
 """
     EnvSKBasis
@@ -215,14 +216,15 @@ end
 
 envsk_ncoord(nsp) = 3nsp + nsp * (nsp + 1) ÷ 2
 envsk_ndesc(nsp, nang) = 2nsp + 2nang * nsp + 1
-envsk_ncf(nsp, st::EnvSKSettings) = 4 * st.cf_nradial * nsp^2
+envsk_ncf(nsp, st::EnvSKSettings) = 4 * st.cf_nradial * nsp^2 + (st.ewald ? 2nsp : 0)
 
 """
     envsk_layout(nsp, settings, nkernel)
 
-Number of features of the coordination, radial, angular and kernel blocks for `nsp` species and `nkernel` kernel points.
+Number of features of the coordination, radial, angular, electrostatic and kernel blocks for `nsp` species and
+`nkernel` kernel points.
 """
-envsk_layout(nsp, st::EnvSKSettings, nkernel) = [envsk_ncoord(nsp), st.nrad, 2st.nang * nsp, nkernel]
+envsk_layout(nsp, st::EnvSKSettings, nkernel) = [envsk_ncoord(nsp), st.nrad, 2st.nang * nsp, st.ewald ? 6 : 0, nkernel]
 
 """
     envsk_g(r, rc)
@@ -302,6 +304,43 @@ function envsk_angular_sums!(T, list, d1, species, nsp, nang, rc)
 end
 
 """
+    envsk_electrostatics(strc, conf, x_ref, x_dist)
+
+Electrostatics of the effective charges of `strc` (charges and settings of the `Ewald` block, see `ewald_settings`):
+the change of the potential (V) of every atom from the reference positions `x_ref` to the distorted positions `x_dist`,
+and the field (V/Å) at every atom at the distorted positions (real-space kernel of the method within `rcut`, plus the
+reciprocal-space part for `method = ewald`).
+"""
+function envsk_electrostatics(strc::Structure, conf, x_ref, x_dist)
+    s = ewald_settings(conf)
+    kappa = s.screening_length > 0 ? 1 / s.screening_length : 0.0
+    lrs = 1 / s.epsilon_inf; mesh = get_ewald_mesh_spacing(conf)
+    q, _ = get_site_charges(strc, conf, positions=x_dist)
+    φ(x) = ewald_sum(x, q, strc.lattice; rcut=s.rcut, method=s.method, alpha=s.alpha, long_range_scale=lrs, kappa=kappa,
+                     mesh_spacing=mesh).potentials
+    δφ = φ(x_dist) .- φ(x_ref)
+    f = get_field_kernel(s.method)
+    Rs = ewald_translation_vectors(x_dist, strc.lattice, s.rcut)
+    Ts = [SVector{3, Float64}(T) for T in eachcol(frac_to_cart(Rs, strc.lattice))]
+    R0 = findR0(Rs)
+    grid = PointGrid(reduce(hcat, x_dist), frac_to_cart(Rs, strc.lattice), grid_size=s.rcut)
+    E = zeros(SVector{3, Float64}, length(x_dist))
+    tforeach(collect(grid.dict0)) do (grid_point, inds)
+        for nn in nn_grid_points(grid_point, grid.dictR), (j, R) in grid.dictR[nn], i in inds
+            (i == j && R == R0) && continue
+            d = x_dist[i] - apply_pbc(x_dist[j], Ts[R]); r = norm(d)
+            (r < s.rcut && r > 1e-14) && (E[i] += ke * q[j] * f(r, s.alpha, s.rcut) / r * d)
+        end
+    end
+    if s.method == "ewald" && lrs ≠ 0
+        L_inv = inv(strc.lattice)
+        green, Gc = pme_green(L_inv, s.alpha, mesh_from_spacing(strc.lattice, mesh); kappa=kappa)
+        E .+= ke * lrs .* ewald_recip_field(x_dist, q, strc.lattice, L_inv, green, Gc)
+    end
+    return δφ, E
+end
+
+"""
     EnvSKGeometry
 
 Geometry of the bonds of one structure, from which the features follow: bonds (atoms `bi`, `bj`, lengths `r`), the map
@@ -319,15 +358,20 @@ struct EnvSKGeometry
     nbrs :: Vector{Vector{Tuple{Int32, SVector{3, Float64}}}}
     types :: Vector{UInt8}
     species :: Vector{Int64}
+    dvec :: Vector{SVector{3, Float64}}
+    δφ :: Vector{Float64}
+    E :: Vector{SVector{3, Float64}}
 end
 
 """
-    envsk_geometry(strc, basis, hs, species_types, st)
+    envsk_geometry(strc, basis, hs, species_types, st, conf)
 
 Bonds of the geometry tensor `hs` of the structure `strc` (onsite entries excluded) and the environment of their atoms
-(distorted positions `pos - dist`; reference coordination from `pos`).
+(distorted positions `pos - dist`; reference coordination from `pos`); with `envsk_ewald`, the change of the
+electrostatic potential of every atom from the reference structure and the field at the atoms
+([`envsk_electrostatics`](@ref Hamster.envsk_electrostatics)).
 """
-function envsk_geometry(strc::Structure, basis::Basis, hs, species_types, st::EnvSKSettings)
+function envsk_geometry(strc::Structure, basis::Basis, hs, species_types, st::EnvSKSettings, conf=get_empty_config())
     nsp = length(species_types)
     types = get_ion_types(strc.ions)
     species = map(types) do t
@@ -372,7 +416,8 @@ function envsk_geometry(strc::Structure, basis::Basis, hs, species_types, st::En
             envsk_angular_sums!(view(T, :, 2, b), nbrs[bj[b]], -dvec[b], species, nsp, st.nang, st.rc)
         end
     end
-    return EnvSKGeometry(bi, bj, norm.(dvec), bonds, D, x, T, nbrs, types, species)
+    δφ, E = st.ewald ? envsk_electrostatics(strc, conf, x_ref, x_dist) : (zeros(0), SVector{3, Float64}[])
+    return EnvSKGeometry(bi, bj, norm.(dvec), bonds, D, x, T, nbrs, types, species, dvec, δφ, E)
 end
 
 """
@@ -423,8 +468,8 @@ sparse form (first row, pointers and values, see [`EnvSKStructure`](@ref Hamster
 function envsk_features(geo::EnvSKGeometry, basis::EnvSKBasis, st::EnvSKSettings, layout)
     nsp = length(basis.species); na = size(geo.T, 1)
     nb = length(geo.bi)
-    o_rad, o_ang, o_kern = layout[1], layout[1] + layout[2], layout[1] + layout[2] + layout[3]
-    Φ = zeros(o_kern, nb)
+    o_rad, o_ang, o_ew = layout[1], layout[1] + layout[2], layout[1] + layout[2] + layout[3]
+    Φ = zeros(sum(layout[1:end-1]), nb)
     h = st.nrad > 3 ? (basis.rhi - basis.rlo) / (st.nrad - 3) : 1.0
     ranges = envsk_kernel_ranges(basis)
     krange = [get(ranges, envsk_pair(geo, b), 1:0) for b in 1:nb]
@@ -459,6 +504,17 @@ function envsk_features(geo::EnvSKGeometry, basis::EnvSKBasis, st::EnvSKSettings
             for n in 1:na
                 Φ[o_ang+n, b] = geo.T[n, sP, b] + geo.T[n, sQ, b]
                 Φ[o_ang+na+n, b] = hetero ? geo.T[n, sP, b] - geo.T[n, sQ, b] : 0.0
+            end
+            if st.ewald
+                # potential changes and field along the bond (d̂ from P to Q)
+                d̂ = (i_first ? 1 : -1) * geo.dvec[b] / geo.r[b]
+                Δ = geo.δφ[P] - geo.δφ[Q]; e = dot(geo.E[P] + geo.E[Q], d̂)
+                Φ[o_ew+1, b] = geo.δφ[P] + geo.δφ[Q]
+                Φ[o_ew+2, b] = hetero ? Δ : 0.0
+                Φ[o_ew+3, b] = Δ^2
+                Φ[o_ew+4, b] = dot(geo.E[Q] - geo.E[P], d̂)
+                Φ[o_ew+5, b] = hetero ? e : 0.0
+                Φ[o_ew+6, b] = e^2
             end
             isempty(krange[b]) && continue
             envsk_descriptor!(ψa, geo, b, i_first); ψa ./= basis.kscale
@@ -573,6 +629,19 @@ function envsk_cf_entries(geo::EnvSKGeometry, orbitals, nsp, st::EnvSKSettings)
                 end
             end
         end
+        if st.ewald
+            # crystal field of the local electric field: s-p mixing (E ⋅ u) and p-p splitting (E ⋅ u)(E ⋅ u') - |E|² u ⋅ u'/3
+            o_e = 4nr * nsp^2; Ei = geo.E[i]
+            for (ku, pu) in enumerate(P)
+                cu = dot(ax[ku], Ei)
+                for sx in S
+                    add!(sx, pu, o_e + si, cu); add!(pu, sx, o_e + si, cu)
+                end
+                for (kv, pv) in enumerate(P)
+                    add!(pu, pv, o_e + nsp + si, cu * dot(ax[kv], Ei) - dot(Ei, Ei) * dot(ax[ku], ax[kv]) / 3)
+                end
+            end
+        end
         for ((a, b, c), val) in entries
             val == 0 && continue
             push!(ci, a); push!(cj, b); push!(cc, c); push!(cv, val)
@@ -608,7 +677,7 @@ function EnvSKModel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, tb, comm
         basis.species
     end
     nsp = length(species)
-    geos = [envsk_geometry(strcs[n], bases[n], tb.hs[n], species, st) for n in eachindex(strcs)]
+    geos = [envsk_geometry(strcs[n], bases[n], tb.hs[n], species, st, conf) for n in eachindex(strcs)]
 
     if isnothing(basis)
         rmin = MPI.Allreduce(minimum((minimum(g.r, init=Inf) for g in geos), init=Inf), min, comm)
@@ -671,7 +740,8 @@ const ENVSK_IGNORED_TAGS = ["npoints", "env_scale", "strc_scale", "sim_params", 
 
 Tags of the ML block that define an EnvSK model, stored in its parameter file (see [`apply_envsk_settings!`](@ref)).
 """
-const ENVSK_HEADER_TAGS = ["rcut", "envsk_radial", "envsk_angular", "envsk_kernel", "envsk_kernel_sigma", "envsk_cf_nradial"]
+const ENVSK_HEADER_TAGS = ["rcut", "envsk_radial", "envsk_angular", "envsk_kernel", "envsk_kernel_sigma", "envsk_cf_nradial",
+                           "envsk_ewald"]
 
 """
     envsk_parameter_file(conf)
@@ -725,7 +795,7 @@ end
 
 Values of the settings `st` in the order of `ENVSK_HEADER_TAGS`.
 """
-envsk_setting_values(st::EnvSKSettings) = [st.rc, st.nrad, st.nang, st.nkern, st.ksigma, st.cf_nradial]
+envsk_setting_values(st::EnvSKSettings) = [st.rc, st.nrad, st.nang, st.nkern, st.ksigma, st.cf_nradial, st.ewald]
 
 """
     write_envsk_params(group, model)

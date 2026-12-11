@@ -25,6 +25,7 @@
 @configtag envsk_kernel Int64 20 "envsk: number of kernel points per species pair: Gaussian kernel features of the bond descriptor (coordination numbers, angular sums and length), chosen by farthest-point sampling from the training bonds (at least 1)." "ML" category="environment-dependent SK" see_also=["envsk_kernel_sigma"]
 @configtag envsk_kernel_sigma Float64 1.0 "envsk: width of the kernel features, exp(-|ψ - ψ_m|² / (2 σ² dim ψ)), with the descriptor ψ in units of its standard deviation over the training bonds." "ML" category="environment-dependent SK"
 @configtag envsk_cf_nradial Int64 2 "envsk: number of radial functions (1 - r/rcut)^(2+m) of the onsite crystal field of the s and p orbitals (s-p mixing, p-p splitting and shifts of the s and p levels by the neighbors; at least 1)." "ML" category="environment-dependent SK"
+@configtag envsk_ewald Bool false "envsk (experimental): electrostatic features from the effective charges of the Ewald block: the change of the potential of both atoms of a bond from the reference structure and the field along the bond, and a crystal field of the local electric field (s-p mixing and p-p splitting)." "ML" category="environment-dependent SK"
 
 function decide_ml_update(conf::Config)::Bool
     if haskey(conf, "Optimizer") && haskey(conf, "ML")

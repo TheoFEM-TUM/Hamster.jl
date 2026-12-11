@@ -392,7 +392,7 @@ Append a summary of the EnvSK model to `hamster.out`: bonds, features, parameter
 bonds by the kernel points.
 """
 function write_model_summary(model::EnvSKModel, strcs, comm, conf=get_empty_config(); rank=0, label="", filename="hamster.out")
-    nk = model.layout[4]
+    nk = model.layout[end]
     b = model.basis
     classes = [(b.ktypes[1, m], b.ktypes[2, m]) for m in 1:nk]
     histograms = Dict{String, Vector{Int64}}()
@@ -416,7 +416,8 @@ function write_model_summary(model::EnvSKModel, strcs, comm, conf=get_empty_conf
     (rank ≠ 0 || !isfile(filename)) && return nothing
 
     st = model.settings
-    blocks = ["coordination $(model.layout[1])", "radial $(model.layout[2])", "angular $(model.layout[3])", "kernel $nk"]
+    blocks = ["coordination $(model.layout[1])", "radial $(model.layout[2])", "angular $(model.layout[3])",
+              "electrostatic $(model.layout[4])", "kernel $nk"]
     open(filename, "a") do io
         println(io)
         write_separator(io)
