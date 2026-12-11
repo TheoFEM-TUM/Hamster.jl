@@ -79,6 +79,7 @@ end
 if test_all || test_only == "Ewald"
     @testset "Ewald" begin
         include("ewald/test_ewald.jl")
+        include("ewald/test_ewald_response.jl")
     end
 end
 

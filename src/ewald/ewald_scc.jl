@@ -113,6 +113,11 @@ end
 
 AndersonMixer(history, mixing) = AndersonMixer(history, mixing, Vector{Float64}[], Vector{Float64}[], Float64[], Float64[])
 
+"""
+    mix!(m::AndersonMixer, x, r)
+
+The next point of the fixed-point iteration from the current point `x` and residual `r` (see `AndersonMixer`).
+"""
 function mix!(m::AndersonMixer, x, r)
     if !isempty(m.xlast) && m.history > 0
         push!(m.dx, x .- m.xlast); push!(m.dr, r .- m.rlast)

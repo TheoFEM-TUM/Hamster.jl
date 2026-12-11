@@ -92,11 +92,12 @@ function get_bond_types(conf::Config)
     for (key, value) in conf.blocks["Ewald"]
         tag = bond_tag(key)
         isnothing(tag) && continue
-        value isa Real || error("$key = $value in the Ewald block is not a number.")
-        get!(values, (tag[2], tag[3]), Dict{String, Float64}())[tag[1]] = Float64(value)
+        x = value isa Real ? Float64(value) : tryparse(Float64, string(value))
+        isnothing(x) && error("$key = $value in the Ewald block is not a number.")
+        get!(values, (tag[2], tag[3]), Dict{String, Float64}())[tag[1]] = x
     end
     bonds = NamedTuple[]
-    for ((a, b), v) in sort(collect(values))
+    for ((a, b), v) in sort(collect(values), by=first)
         haskey(v, "hardness") || error("bond_<x>_$(a)_$(b) without bond_hardness_$(a)_$(b) in the Ewald block.")
         haskey(v, "rcut") || error("bond_hardness_$(a)_$(b) needs the bond cutoff bond_rcut_$(a)_$(b) (Å) in the Ewald block.")
         v["hardness"] ≥ 0 || error("bond_hardness_$(a)_$(b) = $(v["hardness"]) must not be negative.")

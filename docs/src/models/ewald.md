@@ -355,8 +355,9 @@ Because the converged dipoles are not linear in the polarizabilities, the total 
 structure with the polarizabilities of the model (from `polarizability` or `init_params`) and stored with ``\phi``:
 `update_polarizability` is not available with `self_consistent` (fit the polarizabilities offline, e.g. to the
 electrostatic potentials at the nuclei of DFT calculations, and set them via `polarizability` or `init_params`), and
-the couplings remain linear and can still be fitted with `update`. Self-consistent dipoles are only available for
-`method = ewald` and not for slabs and clusters. The cost is a few field evaluations per structure (one conjugate
+the couplings remain linear and can still be fitted with `update`. Without a charge response, self-consistent dipoles
+are only available for `method = ewald` and not for slabs and clusters; with `charge_response` (next section) also for
+Wolf, Zahn, slabs and clusters. The cost is a few field evaluations per structure (one conjugate
 gradient iteration costs about a third to a half of the first-order dipole potentials), negligible for standard runs
 where the potentials are computed once per structure.
 
@@ -372,6 +373,123 @@ with the tag `polarizability` (also `polarizability = 0`, e.g. to fit it from ze
 `polarizability_<element>` line in that file are polarizable. A good starting point are polarizabilities fitted to the
 electrostatic potentials at the nuclei of DFT calculations (VASP: "average (electrostatic) potential at core" in the
 OUTCAR), together with fixed couplings.
+
+## Charge Response (`charge_response`)
+
+With fixed effective charges, the electrostatic potential responds to the positions of the atoms, but the charges do
+not respond to the potential: charge flowing between atoms (bond polarization, screening at surfaces and defects,
+charge states) is missing. `charge_response` in the `Ewald` block adds such a response on top of the effective charges
+``q_i`` (`qeff`):
+
+| `charge_response` | Response charges ``\delta q`` | Cost |
+|:------------------|:------------------------------|:-----|
+| `none` (default)  | none (fixed effective charges) | |
+| `sqe`             | split charges along bonds, from the electrostatics alone (split-charge equilibration) | one linear solve per structure when the model is built |
+| `scc`             | charges of the electrons of the Hamiltonian (self-consistent charges) | an iteration with the diagonalization (or a Chebyshev expansion) per structure |
+
+Both work with periodic cells, slabs (`slab_axis`) and clusters (`cluster`), with `method = ewald`, `wolf` and `zahn`, and
+with the self-consistent induced dipoles of the polarizable species (`induced_dipoles = self_consistent` is then
+required, also for slabs, clusters, Wolf and Zahn): the response charges and the dipoles polarize each other. The
+response charges are Gaussians of the width ``\sigma`` of their species (atom tag `charge_width`, default 1 Å): two of
+them interact with ``k_e \operatorname{erf}(r/\gamma_{ij})/r``, ``\gamma_{ij} = \sqrt{2(\sigma_i^2 + \sigma_j^2)}``, and a charge
+with itself with the hardness ``k_e/(\sigma\sqrt{\pi})``. Their long range is treated like that of the effective charges
+(reciprocal parts divided by `epsilon_inf`, slab and cluster terms). The response charges and dipoles enter the
+potential ``\phi_i`` of the couplings like the induced dipoles, so the couplings can still be fitted with `update`;
+`update_polarizability` is not available.
+
+All parts are evaluated with one operator per structure that caches the geometry (neighbour pairs, PME Green function
+and FFT plans, slab heights): an application costs as much as one Ewald sum of charges and dipoles, linear in the
+number of atoms. For Wolf and Zahn slabs, the plane-averaged long range is evaluated on a fine grid of heights (linear
+instead of quadratic in the number of atoms; the potential is defined up to a constant, which the centering removes).
+
+### Split-Charge Equilibration (`sqe`)
+
+Charge ``p_b`` moves along every bond ``b = (i, j)`` of the bond types set in the `Ewald` block, ``\delta q_i = \sum_b \pm p_b``
+(so the response is neutral and local), and the split charges and the induced dipoles minimize
+
+```math
+E = \sum_i \delta q_i \phi^0_i - \sum_i \boldsymbol{\mu}_i\cdot\mathbf{E}^0_i + \tfrac{1}{2}\,\delta q^{\mathsf T} J \,\delta q
+  + \delta q \cdot \phi_\mu + \tfrac{1}{2}\sum_i \boldsymbol{\mu}_i\cdot\Big(\frac{k_e}{p_i} - \mathbf{T}\Big)\boldsymbol{\mu}_i
+  + \sum_b \Big[\frac{\kappa_b}{2 w(r_b)} p_b^2 + \chi'_b (r_b - r^0_b)\, p_b\Big]
+```
+
+in the potential ``\phi^0`` and field ``\mathbf{E}^0`` of the effective charges (``J``: the interaction of the Gaussian charges,
+``\phi_\mu``, ``\mathbf{T}``: of the dipoles). The bond hardness ``\kappa_b`` keeps the charge transfer finite; without it the
+model is a charge equilibration of the whole bond network, which behaves like a metal. ``w(r)`` switches a bond off
+smoothly (cosine from `bond_rcut − bond_rcut_tol` to `bond_rcut`), and the optional slope ``\chi'_b`` makes the charge
+transfer depend on the bond length (the driving force of the dynamic part of the Born effective charges). The bonds
+are set per element pair:
+
+```bash
+begin Ewald
+    method = ewald
+    induced_dipoles = self_consistent
+    charge_response = sqe
+    bond_hardness_Pb_Br = 70.0      # eV/e²; only pairs with a hardness carry split charges
+    bond_rcut_Pb_Br = 5.0           # Å, full hardness below bond_rcut − bond_rcut_tol, none beyond
+    bond_rcut_tol = 1.0
+    bond_slope_Pb_Br = 0.0          # eV/(e Å), optional, with the reference length bond_length_Pb_Br (Å)
+end
+
+begin atom Pb
+    charge_width = 0.85             # Å
+end
+```
+
+The symmetric positive definite system is solved with preconditioned conjugate gradients (tolerances `dipole_tol`,
+`dipole_maxiter`) once per structure when the model is built; the potentials are then fixed like those of the
+effective charges, also in fits and on GPUs. The parameters (hardness, widths, polarizabilities, `epsilon_inf`) are not
+fitted in a Hamster run; fit them to the electrostatic potentials at the nuclei of DFT calculations.
+
+### Self-Consistent Charges (`scc`)
+
+The response charges are those of the electrons of the Hamiltonian, ``\delta q_i = n^0_i - n_i``, with the electrons ``n_i``
+of atom ``i`` (the diagonal of the density matrix summed over the orbitals of the atom, in the orthogonal basis of the
+model) and the reference electrons ``n^0_i``. Their potential ``x_i`` (with the dipoles they induce, times
+`scc_coupling`) shifts the on-site energies by ``-\gamma\, x_i`` with the couplings of the model, and the cycle
+electrons → charges → potential is iterated to self-consistency with Anderson mixing (`scc_mixing`, `scc_history`) until
+the potential changes by less than `scc_tol` (V); the mixing is reduced automatically when the iteration oscillates
+(charge sloshing in metallic or nearly metallic structures). The electrons are computed on a Γ-centred k-grid of its
+own (`scc_klength`), independent of the k-points of the run, at the electronic temperature `scc_temperature`. The
+converged potential is kept with the model and enters every Hamiltonian of the structure afterwards (eigenvalues, DOS,
+unfolding, fits; on GPUs it is written into the device copy of the model); it is recomputed when parameters change and
+the last potential is the start of the next iteration.
+
+```bash
+begin Ewald
+    method = ewald
+    charge_response = scc
+    scc_coupling = 1.0              # factor of the interaction of the Gaussian charges
+    scc_reference = fit             # or atoms
+    scc_solver = auto               # exact, chebyshev or auto
+    scc_tol = 1e-5
+end
+```
+
+**Reference electrons.** With `scc_reference = fit` (default), ``n^0`` is the mean number of electrons of the atoms of each
+species in the training structures of a fit, computed without the self-consistent charges at the start of the fit,
+written to `params.dat` (`ewald_reference_electrons_<element>`) and the model file, and taken over by later runs with
+`init_params` or `load_model` (atom tag `reference_electrons`). The effective charges then carry the charges of the bulk
+and the self-consistent charges the deviations from it, also at surfaces and defects. With `scc_reference = atoms`,
+``n^0`` are the electrons of the neutral atoms in the orbitals of the basis (atom tag `nelec`) and the charges come
+entirely from the electrons, as in density-functional tight binding; the effective charges must then be 0.
+
+**Electrons.** With `scc_solver = exact`, the Hamiltonians on the k-grid are diagonalized (dense, on the GPU with
+`device = gpu`). With `scc_solver = chebyshev`, the Fermi operator is expanded in Chebyshev polynomials of the Hamiltonian
+and applied to probe vectors: the atoms are coloured such that atoms of one colour are farther apart than
+`scc_probe_radius`, and one probe vector per colour and orbital has ones on that orbital of all atoms of the colour.
+Only sparse matrix-vector products are needed (on the GPU with `device = gpu`), the cost is linear in the number of
+atoms, and the error of an atom's electrons is the part of the density matrix beyond the probe radius, which decays
+exponentially in insulators (choose a larger radius for small gaps; in metals the expansion is not accurate). The
+number of Chebyshev moments follows from the width of the spectrum and `scc_temperature`. `scc_solver = auto` diagonalizes
+up to `scc_exact_max_orbitals` orbitals and uses the expansion above.
+
+**Fits.** The self-consistent charges are recomputed whenever the parameters change, but their own parameters
+(`scc_coupling`, `charge_width`, polarizabilities, `epsilon_inf`) are not fitted; fit them to the electrostatic potentials
+at the nuclei of DFT calculations. The gradients of the band loss are taken at the converged potential
+(Hellmann-Feynman), without the change of the self-consistent charges with the parameters. The eigenvalues alone
+constrain the eigenvectors (and thus the electrons of the atoms) only weakly; check the response of a model, e.g.
+its dielectric constant or Born effective charges, before relying on it.
 
 ## Settings in the Parameter File
 

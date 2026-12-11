@@ -33,6 +33,11 @@ function fermi_occupations(Es, wk, nelec, kT, spin)
     return [spin * wk[k] * fermi_dirac(Es[n, k], μ, kT) for n in axes(Es, 1), k in axes(Es, 2)], μ
 end
 
+"""
+    fermi_dirac(E, μ, kT)
+
+Fermi-Dirac occupation of the energy `E` at the chemical potential `μ` and temperature `kT` (eV).
+"""
 fermi_dirac(E, μ, kT) = (x = (E - μ) / kT; x > 40 ? 0.0 : x < -40 ? 1.0 : 1 / (1 + exp(x)))
 
 """
@@ -220,6 +225,11 @@ function chebyshev_electrons(ops, proto, Nε, wk, probes::ProbeSet, nelec, kT, s
     return spin .* vec(transpose(c) * Dh), μ, M
 end
 
+"""
+    accumulate_moment!(D, m, T, rows, orbs, w)
+
+Add `w Re T[rows[i], orbs[i]]` to `D[m, orbs[i]]` for all probe orbitals of a block (host or device).
+"""
 accumulate_moment!(D, m, T, rows, orbs, w) = launch_kernel!(accumulate_moment_kernel!, D, length(orbs), m, T, rows, orbs, w)
 
 """
@@ -239,6 +249,11 @@ function chebyshev_operators(Hk::DeviceHk, shift)
     return ops, similar(Hs.nzval, ComplexF64, 0, 0)
 end
 
+"""
+    hamiltonian_size(Hk)
+
+Dimension of the Hamiltonians `Hk` (vector of matrices or `DeviceHk`).
+"""
 hamiltonian_size(Hk::AbstractVector{<:AbstractMatrix}) = size(Hk[1], 1)
 hamiltonian_size(Hk::DeviceHk) = Hk.Nε
 

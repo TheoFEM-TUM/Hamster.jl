@@ -17,7 +17,7 @@ Filter = x -> !(x in [Hamster.run_calculation])
 
 ```@autodocs
 Modules = [Hamster]
-Pages = ["eff_ham.jl", "model/ham.jl", "model/chebyshev.jl", "ham_grad.jl", "ham_write.jl", "model/model.jl"]
+Pages = ["eff_ham.jl", "model/ham.jl", "model/chebyshev.jl", "ham_grad.jl", "ham_write.jl", "model/model.jl", "model/populations.jl"]
 ```
 
 # SOC
@@ -38,7 +38,7 @@ Pages = ["descriptor.jl", "kernel.jl", "kernel_precalced.jl", "simmat.jl"]
 
 ```@autodocs
 Modules = [Hamster]
-Pages = ["ewald_onsite.jl", "ewald.jl", "ewald_dipoles.jl", "ewald_slab.jl", "ewald_helper.jl"]
+Pages = ["ewald_onsite.jl", "ewald.jl", "ewald_dipoles.jl", "ewald_slab.jl", "ewald_helper.jl", "ewald_response.jl", "ewald_sqe.jl", "ewald_scc.jl"]
 ```
 
 

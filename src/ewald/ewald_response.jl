@@ -19,7 +19,17 @@
 # Real-space kernels
 # ======================================================================================================================
 
+"""
+    _ewald_F(r, α)
+
+Field `-d/dr` of the real-space Ewald kernel `erfc(αr)/r`.
+"""
 _ewald_F(r, α) = erfc(α * r) / r^2 + 2α / √π * exp(-(α * r)^2) / r
+"""
+    _ewald_dF(r, α)
+
+Derivative of `_ewald_F` with respect to `r`.
+"""
 _ewald_dF(r, α) = -2erfc(α * r) / r^3 - 2α / √π * exp(-(α * r)^2) * (2 / r^2 + 2α^2)
 
 """
@@ -185,8 +195,19 @@ function ResponseOperator(pos, lattice; method, rcut, alpha, long_range_scale=1.
                             method == "ewald" ? Float64(long_range_scale) : 0.0, Float64(kappa), pairs, pme, slab, cl)
 end
 
+"""
+    natoms(op::ResponseOperator)
+
+Number of atoms of the structure of a `ResponseOperator`.
+"""
 natoms(op::ResponseOperator) = length(op.pos)
 
+"""
+    response_slab(rs, lattice, axis, method, α, scale)
+
+The `ResponseSlab` of the atoms at `rs` with vacuum along the lattice vector `axis`: heights, normal, area, volume and,
+for Wolf and Zahn, the plane-averaged kernels (`response_slab_grid`).
+"""
 function response_slab(rs, lattice, axis, method, α, scale)
     (1 ≤ axis ≤ 3) || error("slab_axis = $axis: the lattice vector across the vacuum is 1, 2 or 3 (0: no slab).")
     z, A, _ = slab_heights(rs, lattice, axis)
@@ -198,6 +219,12 @@ function response_slab(rs, lattice, axis, method, α, scale)
     return ResponseSlab(z, sum(z) / length(z), SVector{3, Float64}(n), A, V, Float64(scale), grid)
 end
 
+"""
+    response_slab_grid(z, A, α; h=0.005)
+
+The `ResponseSlabGrid` of the heights `z` (area `A` of the cell, damping `α`): kernel tables of the plane-averaged
+potential and field of charge and dipole sheets on a grid of spacing `h` (Å), Fourier transformed for the convolutions.
+"""
 function response_slab_grid(z, A, α; h=0.005)
     z0 = minimum(z) - h; nb = ceil(Int, (maximum(z) - z0) / h) + 2
     L = nextprod((2, 3, 5), 2nb)
@@ -251,6 +278,12 @@ function response_fields!(φ, E, op::ResponseOperator, q, μ; field=true, gauss=
     return φ, E
 end
 
+"""
+    add_response_pme!(φ, E, op, q, μ, field)
+
+Add the reciprocal-space potential (and, with `field`, field) of the charges `q` and dipoles `μ` and the Ewald self
+terms, all × `op.β`, with one PME pass (real FFTs of `op.pme`).
+"""
 function add_response_pme!(φ, E, op, q, μ, field)
     w = op.pme; β = op.β; α = op.α
     fill!(w.rho, 0)
@@ -283,6 +316,13 @@ function add_response_pme!(φ, E, op, q, μ, field)
     return φ, E
 end
 
+"""
+    add_response_slab!(φ, E, op, slab, q, μ, field)
+
+Add the slab term (× `slab.scale`) of the charges `q` (neutralized) and dipoles `μ`: for Ewald the dipole correction of the
+total moment along the normal, for Wolf and Zahn the plane-averaged long range on the height grid (its mean removed, so
+that the term is symmetric for neutral charges).
+"""
 function add_response_slab!(φ, E, op, s::ResponseSlab{Nothing}, q, μ, field)
     # Ewald: dipole correction of the total moment along the normal (charges neutralized by a uniform background)
     M = 0.0
@@ -326,6 +366,11 @@ function add_response_slab!(φ, E, op, s::ResponseSlab{ResponseSlabGrid}, q, μ,
     return φ, E
 end
 
+"""
+    add_response_cluster!(φ, E, op, cluster, q, μ, field)
+
+Add the cluster term (vacuum boundary, × `op.β`) of the charges `q` (neutralized) and dipoles `μ`.
+"""
 function add_response_cluster!(φ, E, op, c::ResponseCluster, q, μ, field)
     M = zero(SVector{3, Float64})
     isnothing(q) || (qm = sum(q) / length(q); M += sum((q[i] - qm) * c.r[i] for i in eachindex(q)))
@@ -336,6 +381,12 @@ function add_response_cluster!(φ, E, op, c::ResponseCluster, q, μ, field)
     return φ, E
 end
 
+"""
+    add_gaussian_correction!(φ, op, qg, σ)
+
+Add the potential of the Gaussian shape of the charges `qg` (widths `σ`, 0: point) to `φ`: `-ke qⱼ erfc(r/γ)/r` for the
+neighbours within `rcut` and the self term `ke qᵢ / (σᵢ √π)`.
+"""
 function add_gaussian_correction!(φ, op, qg, σ)
     tforeach(eachindex(φ)) do i
         σ[i] > 0 || return

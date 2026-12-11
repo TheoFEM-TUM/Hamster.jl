@@ -34,8 +34,19 @@ function response_bonds(op::ResponseOperator, types, bond_types, rcut_tol)
     return bonds
 end
 
+"""
+    nvars(cr::ChargeResponse)
+
+Number of unknowns of the split-charge and dipole system: one per bond and three per polarizable atom.
+"""
 nvars(cr::ChargeResponse) = length(cr.bonds) + 3length(cr.pol)
 
+"""
+    unpack_response!(δq, μ, cr, v)
+
+Charges `δq = B p` and dipoles `μ` of the unknowns `v` (split charges of the bonds, then the dipoles of the polarizable
+atoms).
+"""
 function unpack_response!(δq, μ, cr::ChargeResponse, v)
     fill!(δq, 0)
     nb = length(cr.bonds)
