@@ -389,17 +389,18 @@ Append a summary of the EnvSK model to `hamster.out`: bonds, features, parameter
 bonds by the kernel points.
 """
 function write_model_summary(model::EnvSKModel, strcs, comm, conf=get_empty_config(); rank=0, label="", filename="hamster.out")
-    o = sum(model.layout[1:3]); nk = model.layout[4]
+    nk = model.layout[4]
     b = model.basis
     classes = [(b.ktypes[1, m], b.ktypes[2, m]) for m in 1:nk]
     histograms = Dict{String, Vector{Int64}}()
     minima = Dict{String, Float64}()
     if nk > 0
         for data in model.strcs, p in 1:data.nbonds
-            m = argmax(view(data.Φ, o+1:o+nk, p))
-            s = data.Φ[o+m, p]
+            ks = data.kptr[p]:data.kptr[p+1]-1
+            isempty(ks) && continue
+            s = maximum(view(data.kval, ks))
             s == 0 && continue
-            g = join(number_to_element.(classes[m]), "+")
+            g = join(number_to_element.(classes[data.kfirst[p]]), "+")
             histogram = get!(() -> zeros(Int64, NBINS_COVERAGE), histograms, g)
             histogram[clamp(ceil(Int64, s * NBINS_COVERAGE), 1, NBINS_COVERAGE)] += 1
             minima[g] = min(get(minima, g, 1.0), s)

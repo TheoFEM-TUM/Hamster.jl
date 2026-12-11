@@ -71,13 +71,18 @@ end
     EnvSKStructure
 
 Precomputed data of one structure: the bond of every nonzero of the geometry tensor `bonds[v, R]` (0 for onsite
-entries), the number of bonds, their features `Φ` (features × bonds), the crystal-field entries of the onsite block
+entries), the number of bonds, their coordination, radial and angular features `Φ` (features × bonds), their kernel
+features in sparse form (only the kernel points of the species pair of the bond, which are contiguous: first row
+`kfirst[b]` in the kernel block, values `kval[kptr[b]:kptr[b+1]-1]`), the crystal-field entries of the onsite block
 (`cf_i`, `cf_j`, coefficient `cf_c`, value `cf_val`) and the index `R0` of the zero lattice vector.
 """
 struct EnvSKStructure
     bonds :: Matrix{Vector{Int32}}
     nbonds :: Int64
     Φ :: Matrix{Float64}
+    kfirst :: Vector{Int32}
+    kptr :: Vector{Int64}
+    kval :: Vector{Float64}
     cf_i :: Vector{Int32}
     cf_j :: Vector{Int32}
     cf_c :: Vector{Int32}
@@ -170,10 +175,16 @@ function envsk_active_parameters(geos, data, tb, nf, ncf, comm)
     M = zeros(Int8, nf, length(tb.params)); C = zeros(Int8, ncf)
     for (n, (geo, d)) in enumerate(zip(geos, data))
         cols = tb.params_per_strc[n]
+        nd = size(d.Φ, 1)
         for v in axes(geo.bonds, 1)
             bs = unique(b for R in axes(geo.bonds, 2) for b in geo.bonds[v, R] if b > 0)
-            for b in bs, f in 1:nf
-                d.Φ[f, b] == 0 || (M[f, cols[v]] = 1)
+            for b in bs
+                for f in 1:nd
+                    d.Φ[f, b] == 0 || (M[f, cols[v]] = 1)
+                end
+                for (t, k) in enumerate(d.kptr[b]:d.kptr[b+1]-1)
+                    d.kval[k] == 0 || (M[nd + d.kfirst[b] + t - 1, cols[v]] = 1)
+                end
             end
         end
         C[d.cf_c] .= 1
@@ -388,17 +399,38 @@ end
 envsk_pair(geo::EnvSKGeometry, b) = (t = (geo.types[geo.bi[b]], geo.types[geo.bj[b]]); (min(t...), max(t...)))
 
 """
+    envsk_kernel_ranges(basis)
+
+The kernel points (columns of `basis.kpoints`) of every species pair, which are contiguous.
+"""
+function envsk_kernel_ranges(basis::EnvSKBasis)
+    ranges = Dict{Tuple{UInt8, UInt8}, UnitRange{Int64}}()
+    for m in axes(basis.ktypes, 2)
+        c = (basis.ktypes[1, m], basis.ktypes[2, m])
+        r = get(ranges, c, m:m-1)
+        last(r) == m - 1 || error("The kernel points of the species pair $c are not contiguous.")
+        ranges[c] = first(r):m
+    end
+    return ranges
+end
+
+"""
     envsk_features(geo, basis, st, layout)
 
-Features (features × bonds) of the bonds of `geo`: coordination, radial, angular and kernel blocks (see `layout`).
+Features of the bonds of `geo`: the coordination, radial and angular blocks (features × bonds) and the kernel block in
+sparse form (first row, pointers and values, see [`EnvSKStructure`](@ref Hamster.EnvSKStructure)).
 """
 function envsk_features(geo::EnvSKGeometry, basis::EnvSKBasis, st::EnvSKSettings, layout)
     nsp = length(basis.species); na = size(geo.T, 1)
     nb = length(geo.bi)
-    Φ = zeros(sum(layout), nb)
     o_rad, o_ang, o_kern = layout[1], layout[1] + layout[2], layout[1] + layout[2] + layout[3]
+    Φ = zeros(o_kern, nb)
     h = st.nrad > 3 ? (basis.rhi - basis.rlo) / (st.nrad - 3) : 1.0
-    classes = [(basis.ktypes[1, m], basis.ktypes[2, m]) for m in axes(basis.ktypes, 2)]
+    ranges = envsk_kernel_ranges(basis)
+    krange = [get(ranges, envsk_pair(geo, b), 1:0) for b in 1:nb]
+    kfirst = Int32[first(r) for r in krange]
+    kptr = cumsum(vcat(1, length.(krange)))
+    kval = zeros(kptr[end] - 1)
     nd = envsk_ndesc(nsp, st.nang); σ = basis.ksigma * sqrt(nd)
     tforeach(chunks(1:nb, n=4 * Threads.nthreads())) do bs
         ψa = zeros(nd); ψb = zeros(nd)
@@ -428,20 +460,18 @@ function envsk_features(geo::EnvSKGeometry, basis::EnvSKBasis, st::EnvSKSettings
                 Φ[o_ang+n, b] = geo.T[n, sP, b] + geo.T[n, sQ, b]
                 Φ[o_ang+na+n, b] = hetero ? geo.T[n, sP, b] - geo.T[n, sQ, b] : 0.0
             end
-            layout[4] == 0 && continue
-            c = envsk_pair(geo, b)
+            isempty(krange[b]) && continue
             envsk_descriptor!(ψa, geo, b, i_first); ψa ./= basis.kscale
             hetero || (envsk_descriptor!(ψb, geo, b, !i_first); ψb ./= basis.kscale)
-            for m in eachindex(classes)
-                classes[m] == c || continue
+            for (t, m) in enumerate(krange[b])
                 Pm = view(basis.kpoints, :, m)
                 k = exp_sim(ψa, Pm, σ=σ)
                 hetero || (k = (k + exp_sim(ψb, Pm, σ=σ)) / 2)
-                Φ[o_kern+m, b] = k
+                kval[kptr[b]+t-1] = k
             end
         end
     end
-    return Φ
+    return Φ, kfirst, kptr, kval
 end
 
 """
@@ -591,9 +621,9 @@ function EnvSKModel(strcs::Vector{<:Structure}, bases::Vector{<:Basis}, tb, comm
     layout = envsk_layout(nsp, st, size(basis.kpoints, 2))
 
     data = map(eachindex(geos)) do n
-        Φ = envsk_features(geos[n], basis, st, layout)
+        Φ, kfirst, kptr, kval = envsk_features(geos[n], basis, st, layout)
         ci, cj, cc, cv = envsk_cf_entries(geos[n], bases[n].orbitals, nsp, st)
-        EnvSKStructure(geos[n].bonds, length(geos[n].bi), Φ, ci, cj, cc, cv, findR0(strcs[n].Rs))
+        EnvSKStructure(geos[n].bonds, length(geos[n].bi), Φ, kfirst, kptr, kval, ci, cj, cc, cv, findR0(strcs[n].Rs))
     end
     if isempty(basis.labels)
         labels, wmask, cfidx = envsk_active_parameters(geos, data, tb, sum(layout), envsk_ncf(nsp, st), comm)
@@ -820,8 +850,18 @@ Corrections `ΔV[v, b]` of the TB parameters `v` of structure `index` (in the or
 bond `b`.
 """
 function envsk_bond_values(model::EnvSKModel, index)
+    data = model.strcs[index]
     u = envsk_weights(model)[:, model.tb.params_per_strc[index]]
-    return transpose(u) * model.strcs[index].Φ
+    o = size(data.Φ, 1)
+    ΔV = transpose(view(u, 1:o, :)) * data.Φ
+    uk = view(u, o+1:size(u, 1), :)
+    tforeach(1:data.nbonds) do b
+        ks = data.kptr[b]:data.kptr[b+1]-1
+        isempty(ks) && return
+        rows = data.kfirst[b]:data.kfirst[b]+length(ks)-1
+        mul!(view(ΔV, :, b), transpose(view(uk, rows, :)), view(data.kval, ks), 1.0, 1.0)
+    end
+    return ΔV
 end
 
 """
@@ -842,8 +882,20 @@ function structure_param_gradient(model::EnvSKModel, index, g)
     data = model.strcs[index]
     cols = model.tb.params_per_strc[index]
     nv = length(cols); nb = data.nbonds
+    Gv = reshape(view(g, 1:nv*nb), nv, nb)
+    o = size(data.Φ, 1)
+    gl = zeros(envsk_nfeatures(model), nv)
+    gl[1:o, :] .= data.Φ * transpose(Gv)
+    for b in 1:nb
+        for (t, k) in enumerate(data.kptr[b]:data.kptr[b+1]-1)
+            r = o + data.kfirst[b] + t - 1
+            for v in 1:nv
+                gl[r, v] += data.kval[k] * Gv[v, b]
+            end
+        end
+    end
     gu = zeros(envsk_nfeatures(model), envsk_ntb(model))
-    gu[:, cols] .+= data.Φ * transpose(reshape(view(g, 1:nv*nb), nv, nb))
+    gu[:, cols] .+= gl
     return vcat(gu[model.uidx], g[nv*nb.+model.cfidx])
 end
 

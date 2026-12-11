@@ -71,6 +71,18 @@ envsk_maxdiff(As, Bs) = maximum(maximum(abs.(A .- B)) for (A, B) in zip(As, Bs))
     @test !any(U[nsp+1:2nsp, BrBr]) && any(U[1:nsp, BrBr])
     o = sum(model.layout[1:3])
     @test count(U[o+1:end, BrBr]) == count(m -> model.basis.ktypes[:, m] == [35, 35], axes(model.basis.ktypes, 2))
+
+    # Sparse kernel block: only the kernel points of the species pair of a bond; the bond corrections equal those of the
+    # dense feature matrix
+    data = model.strcs[1]; nk = model.layout[4]
+    Φ = [data.Φ; zeros(nk, data.nbonds)]
+    for b in 1:data.nbonds, (t, k) in enumerate(data.kptr[b]:data.kptr[b+1]-1)
+        Φ[o + data.kfirst[b] + t - 1, b] = data.kval[k]
+    end
+    @test length(data.kval) < nk * data.nbonds ÷ 2
+    set_params!(model, envsk_test_params(model))
+    u = Hamster.envsk_weights(model)[:, model.tb.params_per_strc[1]]
+    @test Hamster.envsk_bond_values(model, 1) ≈ transpose(u) * Φ
 end
 
 @testset "EnvSK Hamiltonian" begin
