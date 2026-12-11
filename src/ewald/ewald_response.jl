@@ -65,7 +65,7 @@ end
     ResponsePME
 
 Cached particle-mesh Ewald data of a `ResponseOperator`: the half spectra (real FFTs) of the Green function and of the
-reciprocal vectors (`pme_green`), real-to-complex FFT plans and work arrays.
+reciprocal vectors (`pme_green`), real-to-complex FFT plans (threaded for meshes of at least 64³ points) and work arrays.
 """
 struct ResponsePME
     green :: Array{Float64, 3}
@@ -84,8 +84,9 @@ function ResponsePME(lattice_inv, α, mesh; kappa=0.0)
     green, Gc = pme_green(lattice_inv, α, mesh; kappa=kappa)
     Nx = mesh[1]; h = Nx ÷ 2 + 1
     P = zeros(mesh...); rho = zeros(ComplexF64, h, mesh[2], mesh[3])
+    nt = prod(mesh) ≥ 64^3 ? Threads.nthreads() : 1   # threaded FFTs only where they pay off
     pf, pb = lock(FFTW_PLAN_LOCK) do                  # FFTW planning is not thread-safe
-        (FFTW.plan_rfft(P), FFTW.plan_irfft(copy(rho), Nx))
+        (FFTW.plan_rfft(P; num_threads=nt), FFTW.plan_irfft(copy(rho), Nx; num_threads=nt))
     end
     return ResponsePME(green[1:h, :, :], [g[1:h, :, :] for g in Gc], P, similar(P), rho, similar(rho), pf, pb)
 end
