@@ -24,7 +24,7 @@ include("basis/label.jl"); include("basis/orbital.jl"); include("basis/overlap.j
 include("basis/basis.jl")
 
 include("device/threads.jl"); include("model/ham.jl"); include("model/chebyshev.jl"); include("model/ham_grad.jl"); include("model/ham_write.jl"); include("model/model.jl")
-include("ewald/ewald_helper.jl"); include("ewald/ewald.jl"); include("ewald/ewald_dipoles.jl"); include("ewald/ewald_slab.jl"); include("ewald/ewald_onsite.jl"); include("model/eff_ham.jl")
+include("ewald/ewald_helper.jl"); include("ewald/ewald.jl"); include("ewald/ewald_dipoles.jl"); include("ewald/ewald_slab.jl"); include("ewald/ewald_response.jl"); include("ewald/ewald_sqe.jl"); include("ewald/ewald_scc.jl"); include("ewald/ewald_onsite.jl"); include("model/eff_ham.jl")
 
 include("soc/soc_utils.jl"); include("soc/soc_matrix.jl"); include("soc/soc_model.jl")
 
@@ -33,7 +33,7 @@ include("optim/optimize.jl")
 
 include("mlham/descriptor.jl"); include("mlham/simmat.jl"); include("mlham/kernel.jl") ; include("mlham/kernel_precalced.jl")
 
-include("device/device.jl"); include("device/kernels.jl"); include("device/linear_map.jl"); include("device/device_ham.jl")
+include("device/device.jl"); include("device/kernels.jl"); include("device/linear_map.jl"); include("device/device_ham.jl"); include("model/populations.jl")
 include("out/model_summary.jl")
 include("out/dos.jl"); include("out/unfold.jl")
 include("out/localization_analysis.jl")

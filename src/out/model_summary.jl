@@ -79,8 +79,10 @@ function write_model_summary(ewald::EwaldOnsites, comm, conf=get_empty_config();
         reference_source="",
         induced_dipoles="first_order",
         site_counts=nothing,
+        response=nothing,
         filename="hamster.out")
 
+    all_response = isnothing(response) ? nothing : MPI.gather(response, comm, root=0)
     all_site_counts = isnothing(site_counts) ? nothing : MPI.gather(site_counts, comm, root=0)
     γ = couplings(ewald)
     local_Δε = [Float64[] for _ in ewald.coupling_labels]
@@ -104,7 +106,8 @@ function write_model_summary(ewald::EwaldOnsites, comm, conf=get_empty_config();
                              alpha_auto=alpha_auto, epsilon_inf=epsilon_inf, screening_length=screening_length, grid_rebuilt=grid_rebuilt, slab_axis=slab_axis, slab_scale=slab_scale, cluster=cluster,
                              charge_compensation=charge_compensation, compensation_species=compensation_species,
                              centering=centering, reference_source=reference_source, induced_dipoles=induced_dipoles,
-                             site_counts=isnothing(all_site_counts) ? nothing : mergewith(+, all_site_counts...))
+                             site_counts=isnothing(all_site_counts) ? nothing : mergewith(+, all_site_counts...),
+                             response=isnothing(all_response) ? nothing : reduce(vcat, all_response), conf=conf)
         println(io)
         write_ewald_corrections(io, ewald, Δε, reduce(vcat, all_structure_means), centering, fixed=!isempty(reference_source))
         write_separator(io)
@@ -128,7 +131,8 @@ species means and site charges (`site_counts`, summed over the ranks).
 """
 function write_ewald_settings(io, ewald, nstrc; species, species_mean, method, rcut, alpha, alpha_auto, epsilon_inf=1.0, screening_length=0.0,
                               grid_rebuilt, slab_axis, slab_scale, cluster, charge_compensation, compensation_species=UInt8[], centering,
-                              reference_source="", induced_dipoles="first_order", site_counts)
+                              reference_source="", induced_dipoles="first_order", site_counts, response=nothing,
+                              conf=get_empty_config())
     write_summary_line(io, "structures", nstrc)
     write_summary_line(io, "method, rcut", @sprintf("%s, %.2f Å", method, rcut))
     write_summary_line(io, "alpha", @sprintf("%.4f 1/Å", alpha) * (alpha_auto ? " ($(lowercase(method) ∈ ("wolf", "zahn") ? 3 : 4) / rcut)" : ""))
@@ -152,6 +156,7 @@ function write_ewald_settings(io, ewald, nstrc; species, species_mean, method, r
     means = join(["$(number_to_element(e)) $(@sprintf("%.4f", m)) V" for (e, m) in zip(species, species_mean)], ", ")
     write_summary_line(io, "subtracted species mean φ̄", centering == "structure" ? "per structure (mean over all: $means)" :
                        isempty(reference_source) ? means : "$means (reference of $reference_source)")
+    isnothing(response) || write_charge_response_settings(io, ewald, response, species, conf)
     isnothing(site_counts) || write_summary_line(io, "site charges (sites)", join(["$site $q ($n)" for ((site, q), n) in sort(collect(site_counts))], ", "))
     return nothing
 end
@@ -382,5 +387,32 @@ function write_model_summary(kernel::HamiltonianKernel, strcs, bases, comm, conf
                          "there, the ML correction is close to zero and the model falls back to TB.")
         write_separator(io)
     end
+    return nothing
+end
+
+"""
+    write_charge_response_settings(io, ewald, response, species, conf)
+
+Lines of the charge response (`charge_response = sqe` or `scc`) in the Ewald summary: the model, the Gaussian charge
+widths, the bonds (sqe, with the mean number of bonds per structure, CG iterations and spread of the split charges from
+`response`, one entry per structure) or the settings of the self-consistent charges.
+"""
+function write_charge_response_settings(io, ewald, response, species, conf)
+    widths = join(["$(number_to_element(t)) $(@sprintf("%.3g", get_charge_width(conf, number_to_element(t)))) Å" for t in species], ", ")
+    if ewald.charge_response == "sqe"
+        bonds = join(["$(number_to_element(b.za))-$(number_to_element(b.zb)) κ $(@sprintf("%.4g", b.hardness)) eV/e² (r < $(b.rcut) Å" *
+                      (b.slope == 0 ? "" : @sprintf(", χ′ %.4g eV/(e Å) at %.3f Å", b.slope, b.length)) * ")" for b in get_bond_types(conf)], "; ")
+        write_summary_line(io, "charge response", @sprintf("split-charge equilibration: %.1f bonds per structure, %.1f CG iterations, sd(δq) %.4f e",
+                                                          mean(r.nbonds for r in response), mean(r.iterations for r in response),
+                                                          mean(r.dq for r in response)))
+        write_summary_line(io, "split-charge bonds", bonds)
+    else
+        s = ewald.scc_settings
+        write_summary_line(io, "charge response", @sprintf("self-consistent charges (coupling %.4g, reference %s, %s electrons, kT %.3g eV)",
+                                                          s.coupling, s.reference, s.solver, s.temperature))
+        isempty(ewald.reference_electrons) || write_summary_line(io, "reference electrons",
+            join(["$(number_to_element(t)) $(@sprintf("%.5f", n))" for (t, n) in sort(collect(ewald.reference_electrons))], ", "))
+    end
+    write_summary_line(io, "charge widths σ", widths)
     return nothing
 end

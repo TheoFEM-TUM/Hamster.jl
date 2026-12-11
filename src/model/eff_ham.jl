@@ -29,6 +29,7 @@ function EffectiveHamiltonian(strcs, bases, comm, conf=get_empty_conf();
                               write_summary=true,
                               training=false,
                               ewald_reference=nothing,
+                              scc_reference=nothing,
                               keep_rllm=false,
                               sparse_iterators=true)
 
@@ -81,7 +82,7 @@ function EffectiveHamiltonian(strcs, bases, comm, conf=get_empty_conf();
         begin_time = MPI.Wtime()
         apply_ewald_settings!(conf, strcs=strcs, comm=comm, training=training, rank=rank)
         ewald_model = EwaldOnsites(strcs, bases, comm, conf, rank=rank, label=label, write_summary=write_summary,
-                                   training=training, reference=ewald_reference)
+                                   training=training, reference=ewald_reference, scc_reference=scc_reference)
         models = (models..., ewald_model)
         ewald_time = MPI.Wtime() - begin_time
         if rank == 0 && verbosity > 1; println("    Ewald time: $ewald_time s"); end
@@ -119,17 +120,19 @@ Construct the Hamiltonian matrix for given k-points `ks` from the real-space Ham
 """
 uses_device_path(ham::EffectiveHamiltonian) = !isnothing(ham.device_ctx)
 
-function get_hamiltonian(ham::EffectiveHamiltonian, index, ks; write_hr=false, config_index=index, system="", deflate=0)
-    if uses_device_path(ham); return get_device_hamiltonian(ham, index, ks)[1]; end
+function get_hamiltonian(ham::EffectiveHamiltonian, index, ks; write_hr=false, config_index=index, system="", deflate=0, scc=true)
+    scc && run_scc!(ham, index)
+    if uses_device_path(ham); return get_device_hamiltonian(ham, index, ks, scc=false)[1]; end
     Hr = get_hr(ham, index)
     Hk = get_hamiltonian(Hr, ham.Rs[index], ks, ham.sp_diag)
     return Hk
 end
 
-function get_hamiltonian(ham::EffectiveHamiltonian, index, ks, comm; write_hr=false, config_index=index, system="", rank=rank, nranks=nranks, ham_file="ham.h5", deflate=0)
+function get_hamiltonian(ham::EffectiveHamiltonian, index, ks, comm; write_hr=false, config_index=index, system="", rank=rank, nranks=nranks, ham_file="ham.h5", deflate=0, scc=true)
+    scc && run_scc!(ham, index)
     if uses_device_path(ham)
         if write_hr; write_ham(get_hr(ham, index), ham.Rs[index], comm, config_index, space="r", system=system, rank=rank, nranks=nranks, filename=ham_file, temp=true, deflate=deflate); end
-        return get_device_hamiltonian(ham, index, ks)[1]
+        return get_device_hamiltonian(ham, index, ks, scc=false)[1]
     end
     Hr = get_hr(ham, index)
     if write_hr; write_ham(Hr, ham.Rs[index], comm, config_index, space="r", system=system, rank=rank, nranks=nranks, filename=ham_file, temp=true, deflate=deflate); end

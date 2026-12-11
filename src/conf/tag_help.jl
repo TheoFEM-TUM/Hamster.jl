@@ -161,6 +161,8 @@ is_indexed_weight(key, block) = block == "Optimizer" && occursin(r"^w[ek]_[0-9]+
 is_site_charge(key, block) = block == "atom" && !isnothing(site_charge_element(key))
 # Cutoffs of element pairs rcut_<A>_<B> of the Options block
 is_pair_rcut(key, block) = block == "Options" && !isnothing(pair_rcut_elements(key))
+# Split-charge bonds bond_<quantity>_<A>_<B> of the Ewald block
+is_bond_tag(key, block) = block == "Ewald" && !isnothing(bond_tag(key))
 is_atom_block(name) = haskey(elements, Symbol(name))
 
 """
@@ -177,6 +179,7 @@ function check_config_tags(conf::Config)
         is_indexed_weight(key, block) && return
         is_site_charge(key, block) && return
         is_pair_rcut(key, block) && return
+        is_bond_tag(key, block) && return
         elsewhere = find_tags(key)
         if !isempty(elsewhere)
             push!(messages, "Input tag \"$key\" has no effect in the $shown_block block; it belongs in the " *

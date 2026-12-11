@@ -109,6 +109,11 @@ mutable struct EwaldOnsites{P, T, N}
     update_polarizability :: Bool
     means :: Dict{String, Float64}
     induced_dipoles :: String
+    charge_response :: String
+    scc :: Vector{Any}
+    scc_potentials :: Vector{Vector{Float64}}
+    scc_settings :: Any
+    reference_electrons :: Dict{UInt8, Float64}
 end
 
 function EwaldOnsites(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, conf=get_empty_config();
@@ -131,8 +136,10 @@ function EwaldOnsites(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, co
         dipole_tol      = get_ewald_dipole_tol(conf),
         dipole_maxiter  = get_ewald_dipole_maxiter(conf),
         coupling        = get_ewald_coupling(conf),
+        charge_response = lowercase(string(get_ewald_charge_response(conf))),
         training        = false,
         reference       = nothing,
+        scc_reference   = nothing,
         label           = "",
         write_summary   = true)
 
@@ -144,7 +151,7 @@ function EwaldOnsites(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, co
     check_ewald_options(conf; method=method, slab_axis=slab_axis, cluster=cluster, coupling=coupling, polarizable=!isempty(pol_labels),
                         epsilon_inf=epsilon_inf, screening_length=screening_length, induced_dipoles=induced_dipoles,
                         update_polarizability=update_polarizability, charge_compensation=charge_compensation,
-                        compensation_species=comp_species, centering=centering)
+                        compensation_species=comp_species, centering=centering, charge_response=charge_response)
     # the polarizabilities are needed before the potentials: with self-consistent dipoles they enter the potentials themselves
     p = init_ewald_polarizabilities(pol_labels, conf)
     site_counts = Dict{Tuple{String, Float64}, Int64}()
@@ -154,7 +161,13 @@ function EwaldOnsites(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, co
     sites = map(enumerate(strcs)) do (n, strc)
         site_potentials_of_structure(strc, bases[n], conf, n, pol_labels, site_counts; coupling=coupling, polarizabilities=p,
                                      induced_dipoles=induced_dipoles, dipole_tol=dipole_tol, dipole_maxiter=dipole_maxiter,
-                                     verbosity=get_verbosity(conf), settings...)
+                                     verbosity=get_verbosity(conf), charge_response=charge_response, settings...)
+    end
+    scc_settings = charge_response == "scc" ? SCCSettings(conf) : nothing
+    reference_electrons = scc_reference_electrons(conf, scc_reference)
+    scc = map(enumerate(strcs)) do (n, strc)
+        charge_response == "scc" || return nothing
+        SCCStructure(sites[n].response, strc, bases[n], conf, sites[n].ions; settings=scc_settings, nref_species=reference_electrons)
     end
     types_per_strc = [s.types for s in sites]; norb_per_strc = [s.norb for s in sites]
     potentials = [s.φ for s in sites]; dipole_potentials = [s.Φ for s in sites]
@@ -169,7 +182,8 @@ function EwaldOnsites(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, co
                                                               centering, comm, reference=reference)
 
     model = EwaldOnsites(params, coupling_labels, species, pol_labels, potentials, dipole_potentials, types_per_strc, norb_per_strc,
-                         coupling_per_strc, Rs_info, update, update_polarizability, means, induced_dipoles)
+                         coupling_per_strc, Rs_info, update, update_polarizability, means, induced_dipoles, charge_response,
+                         Vector{Any}(scc), [zeros(length(s.φ)) for s in sites], scc_settings, reference_electrons)
     has_sites = any(!isempty(get_site_qeff(conf, type)) for type in keys(conf.blocks))
     write_summary && write_model_summary(model, comm, conf, rank=rank, label=label, species=species, species_mean=species_mean,
                                          structure_means=structure_means, method=method, rcut=rcut, alpha=α, alpha_auto=alpha == 0,
@@ -179,8 +193,27 @@ function EwaldOnsites(strcs::Vector{Structure}, bases::Vector{<:Basis}, comm, co
                                          compensation_species=comp_species, centering=centering,
                                          reference_source=source,
                                          induced_dipoles=induced_dipoles,
-                                         site_counts=has_sites ? site_counts : nothing)
+                                         site_counts=has_sites ? site_counts : nothing,
+                                         response=charge_response == "none" ? nothing : [s.response_info for s in sites])
     return model
+end
+
+"""
+    scc_reference_electrons(conf, reference=nothing) -> Dict{UInt8, Float64}
+
+Reference electrons per species of the self-consistent charges with `scc_reference = fit`: `reference` (those of the
+training set, for the validation set of a fit), else the atom tags `reference_electrons` (set by a fit, from its
+parameter file or model file). Species without a value are missing (a fit computes them, `init_scc_reference!`).
+"""
+function scc_reference_electrons(conf, reference=nothing)
+    isnothing(reference) || return Dict{UInt8, Float64}(reference)
+    values = Dict{UInt8, Float64}()
+    for type in keys(conf.blocks)
+        haskey(elements, Symbol(type)) || continue
+        n = get_reference_electrons(conf, type)
+        isnan(n) || (values[element_to_number(type)] = n)
+    end
+    return values
 end
 
 """
@@ -199,7 +232,15 @@ for slabs and clusters (the level of their potential depends on the whole struct
 """
 function check_ewald_options(conf; method, slab_axis, cluster, coupling, polarizable, epsilon_inf=1.0, screening_length=0.0,
                              induced_dipoles="first_order", update_polarizability=false, charge_compensation="global",
-                             compensation_species=UInt8[], centering="global")
+                             compensation_species=UInt8[], centering="global", charge_response="none")
+    charge_response ∈ ("none", "sqe", "scc") ||
+        error("charge_response = $charge_response in the Ewald block: use none, sqe or scc.")
+    if charge_response ≠ "none"
+        check_charge_response_options(conf; method=method, polarizable=polarizable, induced_dipoles=induced_dipoles,
+                                      update_polarizability=update_polarizability, charge_response=charge_response)
+        polarizable = false             # the response operator handles dipoles for slabs, clusters, Wolf and Zahn
+        induced_dipoles = "first_order"
+    end
     centering == "reference" && (slab_axis > 0 || cluster) &&
         error("centering = reference is not available for slabs and clusters: the level of their potential depends on " *
               "the whole structure, use centering = structure.")
@@ -242,6 +283,46 @@ function check_ewald_options(conf; method, slab_axis, cluster, coupling, polariz
 end
 
 """
+    check_charge_response_options(conf; method, polarizable, induced_dipoles, update_polarizability, charge_response)
+
+Stop with an error for settings that exclude each other with `charge_response = sqe` or `scc`: polarizable species without
+`induced_dipoles = self_consistent` (the response charges and the dipoles are solved together), `update_polarizability`
+(the potentials are not linear in the polarizabilities), sqe without bonds (`bond_hardness_<A>_<B>`), scc with
+`scc_reference = atoms` and nonzero `qeff` (the charges then come entirely from the electrons), and invalid scc settings.
+"""
+function check_charge_response_options(conf; method, polarizable, induced_dipoles, update_polarizability, charge_response)
+    polarizable && induced_dipoles ≠ "self_consistent" &&
+        error("charge_response = $charge_response with polarizable species needs induced_dipoles = self_consistent: the " *
+              "response charges and the dipoles polarize each other.")
+    update_polarizability && error("charge_response = $charge_response with update_polarizability = true: the potentials are " *
+        "not linear in the polarizabilities; fit them offline and set them with polarizability or init_params.")
+    bonds = get_bond_types(conf)
+    charge_response == "sqe" && isempty(bonds) &&
+        error("charge_response = sqe needs split-charge bonds: bond_hardness_<A>_<B> and bond_rcut_<A>_<B> in the Ewald block.")
+    charge_response == "scc" && !isempty(bonds) &&
+        error("bond_<x>_<A>_<B> tags have no effect with charge_response = scc (they belong to charge_response = sqe).")
+    for type in keys(conf.blocks)
+        haskey(elements, Symbol(type)) || continue
+        get_charge_width(conf, type) > 0 || error("charge_width = $(get_charge_width(conf, type)) of $type must be positive.")
+    end
+    if charge_response == "scc"
+        s = SCCSettings(conf)
+        s.reference ∈ ("fit", "atoms") || error("scc_reference = $(s.reference) in the Ewald block: use fit or atoms.")
+        s.solver ∈ ("auto", "exact", "chebyshev") || error("scc_solver = $(s.solver) in the Ewald block: use auto, exact or chebyshev.")
+        s.temperature > 0 || error("scc_temperature = $(s.temperature) must be positive.")
+        0 < s.mixing ≤ 1 || error("scc_mixing = $(s.mixing) must be between 0 and 1.")
+        if s.reference == "atoms"
+            for type in keys(conf.blocks)
+                haskey(elements, Symbol(type)) && get_qeff(conf, type) ≠ 0 &&
+                    error("scc_reference = atoms with qeff = $(get_qeff(conf, type)) for $type: with the neutral atoms as " *
+                          "reference the charges come entirely from the electrons; set qeff = 0 or use scc_reference = fit.")
+            end
+        end
+    end
+    return nothing
+end
+
+"""
     site_potentials_of_structure(strc, basis, conf, n, pol_labels, site_counts; coupling, method, rcut, alpha, mesh_spacing,
                                  epsilon_inf, kappa=0.0, slab_axis, slab_scale, cluster, charge_compensation, compensation_species=UInt8[],
                                  polarizabilities=Float64[], induced_dipoles="first_order", dipole_tol=1e-8,
@@ -262,7 +343,7 @@ only the atoms of the species `compensation_species` (atomic numbers; all specie
 function site_potentials_of_structure(strc, basis, conf, n, pol_labels, site_counts; coupling, method, rcut, alpha, mesh_spacing,
                                       epsilon_inf=1.0, kappa=0.0, slab_axis, slab_scale, cluster, charge_compensation, compensation_species=UInt8[],
                                       polarizabilities=Float64[], induced_dipoles="first_order", dipole_tol=1e-8,
-                                      dipole_maxiter=100, verbosity=0)
+                                      dipole_maxiter=100, verbosity=0, charge_response="none")
     pos = get_ion_positions(strc.ions, apply_distortion=true)
     ion_types = get_ion_types(strc.ions)
     charges, sites = get_site_charges(strc, conf, positions=pos)
@@ -282,7 +363,15 @@ function site_potentials_of_structure(strc, basis, conf, n, pol_labels, site_cou
     slab_axis > 0 && (φ = φ .+ slab_scale .* slab_potentials(pos, slab_charges, strc.lattice, slab_axis; method=method, alpha=alpha))
     cluster && (φ = φ .+ cluster_potentials(pos, charges, strc.lattice; method=method) ./ epsilon_inf)
     groups = [something(findfirst(==(t), pol_labels), 0) for t in ion_types]
-    if isempty(pol_labels) || induced_dipoles == "first_order"
+    response, response_info = nothing, nothing
+    if charge_response ≠ "none"
+        φ, response, response_info = response_potentials(strc, conf, pos, charges, slab_charges, φ, pol_labels, polarizabilities;
+                                                         method=method, rcut=rcut, alpha=alpha, mesh_spacing=mesh_spacing,
+                                                         epsilon_inf=epsilon_inf, kappa=kappa, slab_axis=slab_axis, slab_scale=slab_scale,
+                                                         cluster=cluster, charge_response=charge_response, grid=grid,
+                                                         tol=dipole_tol, maxiter=dipole_maxiter)
+        Φ = zeros(length(ion_types), 0)
+    elseif isempty(pol_labels) || induced_dipoles == "first_order"
         Φ = isempty(pol_labels) ? zeros(length(ion_types), 0) :
             induced_dipole_potentials(pos, charges, strc.lattice, groups, length(pol_labels); rcut=rcut, alpha=alpha, method=method,
                                       mesh_spacing=mesh_spacing, long_range_scale=1 / epsilon_inf, kappa=kappa)
@@ -297,7 +386,8 @@ function site_potentials_of_structure(strc, basis, conf, n, pol_labels, site_cou
     types_with_orbs = get_ion_types(strc.ions, conf, uniq=true, withorbitals=true)
     ions = filter(i -> ion_types[i] ∈ types_with_orbs, eachindex(ion_types))
     l = [coupling == "orbital" ? orb.type.l : -1 for i in ions for orb in basis.orbitals[i]]
-    return (types=ion_types[ions], norb=size(basis)[ions], l=l, φ=φ[ions], Φ=Φ[ions, :], grid_rebuilt=!reuse_grid)
+    return (types=ion_types[ions], norb=size(basis)[ions], l=l, φ=φ[ions], Φ=Φ[ions, :], grid_rebuilt=!reuse_grid,
+            response=response, response_info=response_info, ions=ions)
 end
 
 """
@@ -515,7 +605,10 @@ function ewald_settings(conf)
     sort!(qeff)
     return (method=method, rcut=rcut, alpha=ewald_alpha(method, rcut, get_ewald_alpha(conf)),
             epsilon_inf=get_ewald_epsilon_inf(conf), screening_length=get_ewald_screening_length(conf),
-            induced_dipoles=lowercase(string(get_ewald_induced_dipoles(conf))), centering=get_ewald_centering(conf), qeff=qeff)
+            induced_dipoles=lowercase(string(get_ewald_induced_dipoles(conf))), centering=get_ewald_centering(conf), qeff=qeff,
+            charge_response=lowercase(string(get_ewald_charge_response(conf))),
+            reference_electrons=sort([(type, get_reference_electrons(conf, type)) for type in keys(conf.blocks)
+                                      if haskey(elements, Symbol(type)) && !isnan(get_reference_electrons(conf, type))]))
 end
 
 """
@@ -598,6 +691,12 @@ function adopt_ewald_settings!(conf; rank=0, verbosity=get_verbosity(conf))
     end
     if haskey(header, "ewald_centering")        # only written for centering = reference
         push!(settings, ("centering", "Ewald", header["ewald_centering"]))
+    end
+    if haskey(header, "ewald_charge_response")
+        push!(settings, ("charge_response", "Ewald", header["ewald_charge_response"]))
+    end
+    for (key, value) in header
+        startswith(key, "ewald_reference_electrons_") && push!(settings, ("reference_electrons", key[27:end], value))
     end
     for (key, value) in header
         startswith(key, "ewald_qeff_") || continue
@@ -724,12 +823,13 @@ polarizabilities(ewald::EwaldOnsites) = view(ewald.params, length(ewald.coupling
     site_potentials(ewald::EwaldOnsites, index)
 
 Electrostatic potential at the atoms of structure `index`: the potential of the effective charges plus that of the
-induced dipoles, `φ + Φ p` (centered per species). With self-consistent induced dipoles, the dipole potential is
-already included in `φ` and `Φ` has no columns.
+induced dipoles, `φ + Φ p` (centered per species), plus the potential of the self-consistent charges (`charge_response =
+scc`, not centered; zero before `run_scc!`). With self-consistent induced dipoles or a charge response, the dipole
+potential is already included in `φ` and `Φ` has no columns.
 """
 function site_potentials(ewald::EwaldOnsites, index)
     Φ = ewald.dipole_potentials[index]
-    return ewald.potentials[index] .+ Φ * polarizabilities(ewald)[1:size(Φ, 2)]
+    return ewald.potentials[index] .+ Φ * polarizabilities(ewald)[1:size(Φ, 2)] .+ ewald.scc_potentials[index]
 end
 
 """

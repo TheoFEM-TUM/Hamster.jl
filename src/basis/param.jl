@@ -254,6 +254,10 @@ function write_params(parameters::Vector, parameter_values::Vector, ion_types::V
         hasproperty(ewald_settings, :induced_dipoles) && ewald_settings.induced_dipoles ≠ "first_order" &&
             println(file, "  ewald_induced_dipoles = ", ewald_settings.induced_dipoles)
         get(ewald_settings, :centering, "global") == "reference" && println(file, "  ewald_centering = reference")
+        get(ewald_settings, :charge_response, "none") == "none" || println(file, "  ewald_charge_response = ", ewald_settings.charge_response)
+        for (type, n) in get(ewald_settings, :reference_electrons, ())
+            println(file, "  ewald_reference_electrons_$type = ", n)
+        end
         for (type, q) in ewald_settings.qeff
             println(file, "  ewald_qeff_$type = ", q)
         end

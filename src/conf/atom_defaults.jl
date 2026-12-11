@@ -146,3 +146,24 @@ get_nnaxes(conf::Config, type)::Bool = conf("nnaxes", type) == "default" ? false
 @configtag charge_scale_p Float64 0.0 "coupling of the on-site energies of the p orbitals of the species to the electrostatic potential (coupling = orbital in the Ewald block)." "atom" per_atom=true getter=:custom default_doc="charge_scale of the atom block" category="electrostatics" see_also=["charge_scale"]
 @configtag charge_scale_d Float64 0.0 "coupling of the on-site energies of the d orbitals of the species to the electrostatic potential (coupling = orbital in the Ewald block)." "atom" per_atom=true getter=:custom default_doc="charge_scale of the atom block" category="electrostatics" see_also=["charge_scale"]
 @configtag polarizability Float64 0.0 "polarizability (Å³) of the species: first-order dipoles induced by the field of the effective charges add their potential to the electrostatic on-site model (wolf, zahn: damped real-space sums; ewald: full Ewald sums)." "atom" per_atom=true getter=:custom default_doc="0 (not polarizable)" category="electrostatics" see_also=["qeff", "update_polarizability"]
+
+"""
+**charge_width**=1.0
+
+Width σ (Å) of the Gaussian charges of the species in the charge response of the Ewald model (`charge_response = sqe`
+or `scc`): two charges interact with `ke erf(r / √(2(σᵢ² + σⱼ²))) / r` instead of `ke / r`, and a charge with itself with
+the hardness `ke / (σ √π)`.
+"""
+get_charge_width(conf::Config, type)::Float64 = conf("charge_width", type) == "default" ? 1.0 : conf("charge_width", type)
+
+"""
+**reference_electrons**=NaN
+
+Reference electrons of the atoms of the species for the self-consistent charges (`charge_response = scc`,
+`scc_reference = fit`): the charge of an atom is `reference_electrons − n`. A fit sets them to the species means of its
+training structures and writes them to the parameter file and the model file; NaN if not set.
+"""
+get_reference_electrons(conf::Config, type)::Float64 = conf("reference_electrons", type) == "default" ? NaN : conf("reference_electrons", type)
+
+@configtag charge_width Float64 1.0 "width σ (Å) of the Gaussian charges of the species in the charge response of the Ewald model (charge_response = sqe or scc)." "atom" per_atom=true getter=:custom category="electrostatics" see_also=["charge_response"]
+@configtag reference_electrons Float64 0.0 "reference electrons of an atom of the species for the self-consistent charges (charge_response = scc, scc_reference = fit); set by a fit." "atom" per_atom=true getter=:custom default_doc="from the parameter file or model file of a fit" category="electrostatics" see_also=["scc_reference"]

@@ -124,3 +124,19 @@ This is the Hellmann-Feynman gradient dL/dHr[R][i, j] evaluated only at the entr
     end
     @inbounds G[e] = acc
 end
+
+"""
+nzval[diag_pos[i], k] += s[i]: add a diagonal to the k-space Hamiltonians of a `DeviceHk`.
+"""
+@kernel function add_diagonal_kernel!(nzval, @Const(diag_pos), @Const(s))
+    i, k = @index(Global, NTuple)
+    @inbounds nzval[diag_pos[i], k] += s[i]
+end
+
+"""
+D[m, orbs[i]] += w Re T[rows[i], orbs[i]]: the diagonal elements of a Chebyshev moment of the probe vectors (`chebyshev_electrons`).
+"""
+@kernel function accumulate_moment_kernel!(D, m, @Const(T), @Const(rows), @Const(orbs), w)
+    i = @index(Global)
+    @inbounds D[m, orbs[i]] += w * real(T[rows[i], orbs[i]])
+end

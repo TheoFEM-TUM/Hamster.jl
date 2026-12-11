@@ -112,7 +112,7 @@ function linear_terms(ewald::EwaldOnsites, index; soc=false)
     Φ = ewald.dipole_potentials[index]; c = ewald.coupling_per_strc[index]
     terms = SparseTerms(Float64, nc * (1 + size(Φ, 2)))
     o = 0
-    for (i, ϕ) in enumerate(ewald.potentials[index]), _ in 1:ewald.norb_per_strc[index][i]
+    for (i, ϕ) in enumerate(ewald.potentials[index] .+ ewald.scc_potentials[index]), _ in 1:ewald.norb_per_strc[index][i]
         o += 1
         push_term!(terms, R0, o, o, c[o], -ϕ, soc=soc)
         for t in axes(Φ, 2)

@@ -51,3 +51,60 @@ end
 @configtag centering String "default" "species means subtracted from the potentials: global (the mean of each species over all structures of a run), structure (the means of each structure, so that the onsite corrections of a structure do not depend on the other structures and a potential offset that differs between structures, e.g. of the slab or cluster terms, drops out) or reference (the means of the fit, from params.dat or the model file, so that the onsite corrections of a structure do not depend on the other structures and a uniform shift of the potential, e.g. of a strained or heated cell, is kept; not for slabs and clusters)." "Ewald" category="electrostatics" getter=:custom values=["global", "structure", "reference"] default_doc="structure if slab_axis > 0 or cluster, else global" see_also=["slab_axis", "cluster", "init_params"]
 @configtag site_rcut Float64 2.0 "search radius (Å) for the bonded neighbour of the site-dependent charges qeff_<element> of the atom blocks; at most rcut of the Options block." "Ewald" category="electrostatics" see_also=["qeff"]
 @configtag check_params Bool true "take method, rcut, alpha and qeff from the header of the parameter file if they are not set, stop if they differ (false: use the config)." "Ewald" category="model"
+@configtag charge_response String "none" "response of the charges to the electrostatic potential: none (fixed effective charges qeff), sqe (split-charge equilibration: charge flows along the bonds set with bond_hardness_<A>_<B>, solved once per structure) or scc (self-consistent charges of the electrons of the Hamiltonian, iterated with the diagonalization); with polarizable species together with the self-consistent induced dipoles." "Ewald" category="electrostatics" values=["none", "sqe", "scc"] see_also=["bond_rcut_tol", "charge_width", "scc_coupling", "scc_reference"]
+@configtag bond_rcut_tol Float64 1.0 "width (Å) of the switch of the split-charge bonds (charge_response = sqe): a bond of the pair <A>-<B> has the full hardness bond_hardness_<A>_<B> (eV/e², set in the Ewald block like all bond_<x>_<A>_<B> tags) below bond_rcut_<A>_<B> − bond_rcut_tol and none beyond bond_rcut_<A>_<B> (Å; the hardness grows smoothly to infinity in between); bond_slope_<A>_<B> (eV/(e Å)) and bond_length_<A>_<B> (Å) add the driving term bond_slope (r − bond_length) for charge transfer that depends on the bond length." "Ewald" category="electrostatics" see_also=["charge_response"]
+@configtag scc_coupling Float64 1.0 "factor of the Hartree kernel of the self-consistent charges (charge_response = scc; 1: the electrostatic interaction of Gaussian charges of width charge_width)." "Ewald" category="electrostatics" see_also=["charge_response", "charge_width"]
+@configtag scc_reference String "fit" "reference electrons of the self-consistent charges (charge_response = scc): fit (the species means of the electrons in the training structures of a fit, written to the parameter file and the model file; the atom tag reference_electrons sets them) or atoms (the electrons nelec of the neutral atoms in the orbitals of the basis; then the effective charges qeff are 0)." "Ewald" category="electrostatics" values=["fit", "atoms"] see_also=["charge_response", "reference_electrons", "nelec"]
+@configtag scc_tol Float64 1e-5 "convergence of the self-consistent charges (charge_response = scc): largest change (V) of the potential of an atom between two iterations." "Ewald" category="electrostatics" see_also=["scc_maxiter", "scc_mixing"]
+@configtag scc_maxiter Int64 100 "maximum number of iterations of the self-consistent charges (charge_response = scc); a warning if scc_tol is not reached." "Ewald" category="electrostatics" see_also=["scc_tol"]
+@configtag scc_mixing Float64 0.4 "damping of the Anderson mixing of the self-consistent charges (charge_response = scc); halved automatically when the change of the potential grows (charge sloshing)." "Ewald" category="electrostatics" see_also=["scc_history"]
+@configtag scc_history Int64 6 "number of previous iterations in the Anderson mixing of the self-consistent charges (charge_response = scc; 0: linear mixing)." "Ewald" category="electrostatics" see_also=["scc_mixing"]
+@configtag scc_temperature Float64 0.1 "electronic temperature kT (eV) of the occupations of the self-consistent charges (charge_response = scc; Fermi-Dirac)." "Ewald" category="electrostatics" see_also=["scc_solver"]
+@configtag scc_solver String "auto" "how the electrons of the self-consistent charges are computed (charge_response = scc): exact (diagonalization), chebyshev (Chebyshev expansion of the Fermi operator with probe vectors, linear in the number of atoms) or auto (exact up to scc_exact_max_orbitals orbitals)." "Ewald" category="electrostatics" values=["auto", "exact", "chebyshev"] see_also=["scc_exact_max_orbitals", "scc_probe_radius"]
+@configtag scc_exact_max_orbitals Int64 4000 "largest Hamiltonian (orbitals) for which scc_solver = auto diagonalizes; larger ones use the Chebyshev expansion." "Ewald" category="electrostatics" see_also=["scc_solver"]
+@configtag scc_probe_radius Float64 8.0 "distance (Å) between atoms that share a probe vector in the Chebyshev expansion of the self-consistent charges (scc_solver = chebyshev): the error of an atom's electrons is that of the density matrix beyond this distance." "Ewald" category="electrostatics" see_also=["scc_solver"]
+@configtag scc_klength Float64 24.0 "k-point density of the self-consistent charges (charge_response = scc): a Γ-centred grid with ceil(scc_klength / |a_i|) points along each lattice vector a_i, independent of the k-points of the run." "Ewald" category="electrostatics" see_also=["charge_response"]
+
+"""
+    bond_tag(key) -> Union{Tuple{String, String, String}, Nothing}
+
+The quantity (`hardness`, `rcut`, `slope` or `length`) and the two elements (sorted) of a split-charge bond tag
+`bond_<quantity>_<A>_<B>` of the Ewald block, or `nothing` for other keys.
+"""
+function bond_tag(key)
+    m = match(r"^bond_(hardness|rcut|slope|length)_([a-z]{1,2})_([a-z]{1,2})$", lowercase(string(key)))
+    isnothing(m) && return nothing
+    a, b = uppercasefirst(m[2]), uppercasefirst(m[3])
+    (haskey(elements, Symbol(a)) && haskey(elements, Symbol(b))) || return nothing
+    return (m[1], a ≤ b ? a : b, a ≤ b ? b : a)
+end
+
+"""
+    get_bond_types(conf) -> Vector{NamedTuple}
+
+The split-charge bonds of the Ewald block (`charge_response = sqe`): for every element pair with `bond_hardness_<A>_<B>`
+the atomic numbers `za ≤ zb`, the hardness κ (eV/e²), the cutoff `rcut` (Å, required), the slope and reference length
+of the bond-length term (0 if not set). Errors for incomplete or invalid bonds.
+"""
+function get_bond_types(conf::Config)
+    haskey(conf.blocks, "Ewald") || return NamedTuple[]
+    values = Dict{Tuple{String, String}, Dict{String, Float64}}()
+    for (key, value) in conf.blocks["Ewald"]
+        tag = bond_tag(key)
+        isnothing(tag) && continue
+        value isa Real || error("$key = $value in the Ewald block is not a number.")
+        get!(values, (tag[2], tag[3]), Dict{String, Float64}())[tag[1]] = Float64(value)
+    end
+    bonds = NamedTuple[]
+    for ((a, b), v) in sort(collect(values))
+        haskey(v, "hardness") || error("bond_<x>_$(a)_$(b) without bond_hardness_$(a)_$(b) in the Ewald block.")
+        haskey(v, "rcut") || error("bond_hardness_$(a)_$(b) needs the bond cutoff bond_rcut_$(a)_$(b) (Å) in the Ewald block.")
+        v["hardness"] ≥ 0 || error("bond_hardness_$(a)_$(b) = $(v["hardness"]) must not be negative.")
+        v["rcut"] > get_ewald_bond_rcut_tol(conf) || error("bond_rcut_$(a)_$(b) = $(v["rcut"]) must be larger than bond_rcut_tol.")
+        haskey(v, "slope") && !haskey(v, "length") &&
+            error("bond_slope_$(a)_$(b) needs the reference bond length bond_length_$(a)_$(b) (Å) in the Ewald block.")
+        push!(bonds, (za=element_to_number(a), zb=element_to_number(b), hardness=v["hardness"], rcut=v["rcut"],
+                      slope=get(v, "slope", 0.0), length=get(v, "length", 0.0)))
+    end
+    return bonds
+end

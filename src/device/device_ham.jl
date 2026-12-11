@@ -121,7 +121,8 @@ function device_phase(ctx, index, Rs, ks)
     return get!(() -> device_phase(ctx, Rs, ks), ctx.phase_cache, (index, hash(ks)))
 end
 
-function get_device_hamiltonian(ham, index, ks)
+function get_device_hamiltonian(ham, index, ks; scc=true)
+    scc && run_scc!(ham, index)
     ctx = ham.device_ctx
     lmap = ctx.maps[index]
     hr = get_device_hr(lmap, device_params(ham, ctx))
