@@ -186,9 +186,8 @@ chebyshev_order(halfwidth, kT; tol=1e-8) = clamp(ceil(Int, -log(tol) * halfwidth
 
 Electrons of every orbital from the Chebyshev expansion of the Fermi operator (see the header of `populations.jl`) with
 the operators `ops` (one per k-point, `block_matvec!`) on arrays like `proto` (host or device), the k-point weights `wk`
-and the probe vectors `probes`. Spectral bounds from short Lanczos runs; the number of moments from `chebyshev_order`. The
-chemical potential is the middle of the range where the electron count is within half an electron of `nelec` (robust
-against the small error of the count from the probes: the middle of the gap of an insulator).
+and the probe vectors `probes`. Spectral bounds from short Lanczos runs; the number of moments from `chebyshev_order`; the
+chemical potential from `probe_chemical_potential` (in the middle of the gap of an insulator).
 """
 function chebyshev_electrons(ops, proto, Nε, wk, probes::ProbeSet, nelec, kT, spin)
     Emin, Emax = Inf, -Inf
@@ -222,9 +221,29 @@ function chebyshev_electrons(ops, proto, Nε, wk, probes::ProbeSet, nelec, kT, s
     end
     Dh = to_host(D)
     total = spin .* vec(sum(Dh, dims=2))
-    count(μ) = dot(total, chebyshev_fermi_coefficients(μ, kT, center, halfwidth, M))
-    # the probes give the electron count only up to the density matrix beyond the probe radius: μ is the middle of the
-    # range where the count is within half an electron of nelec (the gap of an insulator, the Fermi level of a metal)
+    # electron count Σ_m c_m(μ) total_m with the quadrature of `chebyshev_fermi_coefficients`, summed over m once
+    Nq = 2M
+    θ = [π * (j + 0.5) / Nq for j in 0:Nq-1]
+    g = [sum((m == 0 ? 1.0 : 2.0) / Nq * cos(m * t) * total[m+1] for m in 0:M-1) for t in θ]
+    E = center .+ halfwidth .* cos.(θ)
+    count(μ) = sum(fermi_dirac(E[j], μ, kT) * g[j] for j in eachindex(g))
+    μ = probe_chemical_potential(count, Emin, Emax, kT, nelec)
+    c = chebyshev_fermi_coefficients(μ, kT, center, halfwidth, M)
+    return spin .* vec(transpose(c) * Dh), μ, M
+end
+
+"""
+    probe_chemical_potential(count, Emin, Emax, kT, nelec) -> μ
+
+Chemical potential for the electron count `count(μ)` of the Chebyshev expansion with probe vectors, whose small error
+(the density matrix beyond the probe radius) shifts the count by a fraction of an electron. On a grid of spacing kT/4,
+the regions where the count is flat (density of states below 2 % of its mean) are gaps; if one of them has a count
+within two electrons (or 1 %) of `nelec`, μ is its middle (insulator, independent of the error of the count), otherwise
+the energy where the count reaches `nelec` (metal).
+"""
+function probe_chemical_potential(count, Emin, Emax, kT, nelec)
+    grid = collect(range(Emin, Emax; step=kT / 4))
+    c = count.(grid)
     function crossing(target)
         lo, hi = Emin - 20kT, Emax + 20kT
         for _ in 1:100
@@ -234,9 +253,23 @@ function chebyshev_electrons(ops, proto, Nε, wk, probes::ProbeSet, nelec, kT, s
         end
         return (lo + hi) / 2
     end
-    μ = (crossing(nelec - 0.5) + crossing(nelec + 0.5)) / 2
-    c = chebyshev_fermi_coefficients(μ, kT, center, halfwidth, M)
-    return spin .* vec(transpose(c) * Dh), μ, M
+    length(grid) < 3 && return crossing(nelec)
+    dos = diff(c) ./ (kT / 4)
+    flat = dos .< 0.02 * (c[end] - c[1]) / (Emax - Emin)
+    best, μ = Inf, crossing(nelec)
+    i = 1
+    while i ≤ length(flat)
+        flat[i] || (i += 1; continue)
+        j = i
+        while j < length(flat) && flat[j+1]; j += 1; end
+        mid = (grid[i] + grid[j+1]) / 2
+        d = abs(count(mid) - nelec)
+        if d < best && d ≤ max(2.0, 0.01 * nelec) && grid[j+1] - grid[i] ≥ 2kT
+            best, μ = d, mid
+        end
+        i = j + 1
+    end
+    return μ
 end
 
 """
