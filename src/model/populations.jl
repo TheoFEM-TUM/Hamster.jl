@@ -180,7 +180,9 @@ chebyshev_order(halfwidth, kT; tol=1e-8) = clamp(ceil(Int, -log(tol) * halfwidth
 
 Electrons of every orbital from the Chebyshev expansion of the Fermi operator (see the header of `populations.jl`) with
 the operators `ops` (one per k-point, `block_matvec!`) on arrays like `proto` (host or device), the k-point weights `wk`
-and the probe vectors `probes`. Spectral bounds from short Lanczos runs; the number of moments from `chebyshev_order`.
+and the probe vectors `probes`. Spectral bounds from short Lanczos runs; the number of moments from `chebyshev_order`. The
+chemical potential is the middle of the range where the electron count is within half an electron of `nelec` (robust
+against the small error of the count from the probes: the middle of the gap of an insulator).
 """
 function chebyshev_electrons(ops, proto, Nε, wk, probes::ProbeSet, nelec, kT, spin)
     Emin, Emax = Inf, -Inf
@@ -214,13 +216,18 @@ function chebyshev_electrons(ops, proto, Nε, wk, probes::ProbeSet, nelec, kT, s
     Dh = to_host(D)
     total = spin .* vec(sum(Dh, dims=2))
     count(μ) = dot(total, chebyshev_fermi_coefficients(μ, kT, center, halfwidth, M))
-    lo, hi = Emin - 20kT, Emax + 20kT
-    for _ in 1:100
-        μ = (lo + hi) / 2
-        count(μ) < nelec ? (lo = μ) : (hi = μ)
-        hi - lo < 1e-10 && break
+    # the probes give the electron count only up to the density matrix beyond the probe radius: μ is the middle of the
+    # range where the count is within half an electron of nelec (the gap of an insulator, the Fermi level of a metal)
+    function crossing(target)
+        lo, hi = Emin - 20kT, Emax + 20kT
+        for _ in 1:100
+            m = (lo + hi) / 2
+            count(m) < target ? (lo = m) : (hi = m)
+            hi - lo < 1e-10 && break
+        end
+        return (lo + hi) / 2
     end
-    μ = (lo + hi) / 2
+    μ = (crossing(nelec - 0.5) + crossing(nelec + 0.5)) / 2
     c = chebyshev_fermi_coefficients(μ, kT, center, halfwidth, M)
     return spin .* vec(transpose(c) * Dh), μ, M
 end
