@@ -154,9 +154,11 @@ function ProbeSet(positions, lattice, oatom, radius; samples=1, blocksize=64, rn
     for (o, a) in enumerate(oatom)
         push!(get!(probes, (colors[a], o - first_orbital[a] + 1), Int64[]), o)
     end
-    orbitals = [probes[key] for key in sort(collect(keys(probes))) for _ in 1:samples]
-    phases = [cis.(2π .* rand(rng, length(o))) for o in orbitals]
-    blocks = [i:min(i + blocksize - 1, length(orbitals)) for i in 1:blocksize:length(orbitals)]
+    sorted = [probes[key] for key in sort(collect(keys(probes)))]
+    np = length(sorted)
+    orbitals = repeat(sorted, samples)              # sample-major: every block within one sample, so that an orbital
+    phases = [cis.(2π .* rand(rng, length(o))) for o in orbitals]   # occurs at most once per block (accumulate_moment!)
+    blocks = [s * np + i : s * np + min(i + blocksize - 1, np) for s in 0:samples-1 for i in 1:blocksize:np]
     return ProbeSet(orbitals, phases, blocks, nc, samples)
 end
 
