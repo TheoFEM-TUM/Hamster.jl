@@ -477,11 +477,16 @@ entirely from the electrons, as in density-functional tight binding; the effecti
 **Electrons.** With `scc_solver = exact`, the Hamiltonians on the k-grid are diagonalized (dense, on the GPU with
 `device = gpu`). With `scc_solver = chebyshev`, the Fermi operator is expanded in Chebyshev polynomials of the Hamiltonian
 and applied to probe vectors: the atoms are coloured such that atoms of one colour are farther apart than
-`scc_probe_radius`, and one probe vector per colour and orbital has ones on that orbital of all atoms of the colour.
-Only sparse matrix-vector products are needed (on the GPU with `device = gpu`), the cost is linear in the number of
-atoms, and the error of an atom's electrons is the part of the density matrix beyond the probe radius, which decays
-exponentially in insulators (choose a larger radius for small gaps; in metals the expansion is not accurate). The
-number of Chebyshev moments follows from the width of the spectrum and `scc_temperature`. `scc_solver = auto` diagonalizes
+`scc_probe_radius`, and the probe vectors of a colour and orbital have random phases on that orbital of all atoms of
+the colour (`scc_probe_samples` vectors with independent phases). The diagonal element of an orbital is exact; the
+contributions of the other atoms of its colour, which are farther apart than the probe radius, average out instead of
+adding up in nearly periodic structures. Only sparse matrix-vector products are needed (on the GPU with `device = gpu`),
+the cost is linear in the number of atoms and proportional to the number of colours (which grows with the cube of the
+probe radius) and samples. The error decreases with the decay of the density matrix in insulators and with the number
+of samples; check it against `scc_solver = exact` on a smaller cell of the same material (in metals the expansion is not
+accurate). The number of Chebyshev moments follows from the width of the spectrum and `scc_temperature`, and the
+chemical potential is put into the middle of the gap of the electron count (its small error from the probes does not
+shift it). `scc_solver = auto` diagonalizes
 up to `scc_exact_max_orbitals` orbitals and uses the expansion above.
 
 **Fits.** The self-consistent charges are recomputed whenever the parameters change, but their own parameters
