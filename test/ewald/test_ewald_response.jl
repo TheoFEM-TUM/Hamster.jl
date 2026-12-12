@@ -197,7 +197,7 @@ end
     ewald = Hamster.scc_model(ham); sc = ewald.scc[1]; s = ewald.scc_settings
     Hk = get_hamiltonian(ham, 1, sc.ks; scc=false)
     settings(solver) = Hamster.SCCSettings(s.coupling, s.reference, s.tol, s.maxiter, s.mixing, s.history, s.temperature, solver,
-                                           s.exact_max_orbitals, 30.0, s.klength)
+                                           s.exact_max_orbitals, 30.0, s.probe_samples, s.klength)
     shift = 0.1 .* sin.(1:Hamster.hamiltonian_size(Hk))
     ne, μe, _ = Hamster.atom_electrons(Hk, shift, sc, settings("exact"); spin=2)
     nc, μc, _ = Hamster.atom_electrons(Hk, shift, sc, settings("chebyshev"); spin=2)

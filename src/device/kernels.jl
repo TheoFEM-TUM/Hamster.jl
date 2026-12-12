@@ -134,9 +134,10 @@ nzval[diag_pos[i], k] += s[i]: add a diagonal to the k-space Hamiltonians of a `
 end
 
 """
-D[m, orbs[i]] += w Re T[rows[i], orbs[i]]: the diagonal elements of a Chebyshev moment of the probe vectors (`chebyshev_electrons`).
+D[m, orbs[i]] += w Re(phases[i] T[rows[i], orbs[i]]): the diagonal elements of a Chebyshev moment of the probe vectors
+(`chebyshev_electrons`; `phases` are the conjugate phases of the probe entries).
 """
-@kernel function accumulate_moment_kernel!(D, m, @Const(T), @Const(rows), @Const(orbs), w)
+@kernel function accumulate_moment_kernel!(D, m, @Const(T), @Const(rows), @Const(orbs), @Const(phases), w)
     i = @index(Global)
-    @inbounds D[m, orbs[i]] += w * real(T[rows[i], orbs[i]])
+    @inbounds D[m, orbs[i]] += w * real(phases[i] * T[rows[i], orbs[i]])
 end

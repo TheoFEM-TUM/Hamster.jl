@@ -56,6 +56,7 @@ struct SCCSettings
     solver :: String
     exact_max_orbitals :: Int64
     probe_radius :: Float64
+    probe_samples :: Int64
     klength :: Float64
 end
 
@@ -63,6 +64,7 @@ SCCSettings(conf::Config) = SCCSettings(get_ewald_scc_coupling(conf), lowercase(
                                         get_ewald_scc_maxiter(conf), get_ewald_scc_mixing(conf), get_ewald_scc_history(conf),
                                         get_ewald_scc_temperature(conf), lowercase(get_ewald_scc_solver(conf)),
                                         get_ewald_scc_exact_max_orbitals(conf), get_ewald_scc_probe_radius(conf),
+                                        get_ewald_scc_probe_samples(conf),
                                         get_ewald_scc_klength(conf))
 
 """

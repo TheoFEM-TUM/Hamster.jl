@@ -94,15 +94,18 @@ end
 # ======================================================================================================================
 
 """
-    ProbeSet(orbitals, rows, blocks)
+    ProbeSet(orbitals, phases, blocks, ncolors, samples)
 
-Probe vectors of the Chebyshev electrons: `orbitals[p]` are the orbitals with a one in probe vector `p`; the vectors are
-processed in `blocks` (ranges of probes).
+Probe vectors of the Chebyshev electrons: probe vector `p` has the entries `phases[p]` (random phases e^{iθ}) at the
+orbitals `orbitals[p]`; the vectors are processed in `blocks` (ranges of probes). Each colour and orbital slot has
+`samples` vectors with independent phases.
 """
 struct ProbeSet
     orbitals :: Vector{Vector{Int64}}
+    phases :: Vector{Vector{ComplexF64}}
     blocks :: Vector{UnitRange{Int64}}
     ncolors :: Int64
+    samples :: Int64
 end
 
 """
@@ -136,12 +139,14 @@ function probe_colors(positions, lattice, radius)
 end
 
 """
-    ProbeSet(positions, lattice, oatom, radius; blocksize=64)
+    ProbeSet(positions, lattice, oatom, radius; samples=1, blocksize=64, rng=Random.Xoshiro(2718))
 
 The probe vectors of the atoms at `positions` (colouring with `probe_colors`) for the orbitals with the atoms `oatom`
-(orbitals of an atom are contiguous): one probe per colour and orbital slot.
+(orbitals of an atom are contiguous): `samples` vectors per colour and orbital slot, with random phases on the atoms.
+The diagonal element of an orbital is exact for every phase; the contributions of the other atoms of its probe (farther
+than `radius`) average out instead of adding up in nearly periodic structures.
 """
-function ProbeSet(positions, lattice, oatom, radius; blocksize=64)
+function ProbeSet(positions, lattice, oatom, radius; samples=1, blocksize=64, rng=Random.Xoshiro(2718))
     colors, nc = probe_colors(positions, lattice, radius)
     first_orbital = Dict{Int64, Int64}()
     for (o, a) in enumerate(oatom); haskey(first_orbital, a) || (first_orbital[a] = o); end
@@ -149,9 +154,10 @@ function ProbeSet(positions, lattice, oatom, radius; blocksize=64)
     for (o, a) in enumerate(oatom)
         push!(get!(probes, (colors[a], o - first_orbital[a] + 1), Int64[]), o)
     end
-    orbitals = [probes[key] for key in sort(collect(keys(probes)))]
+    orbitals = [probes[key] for key in sort(collect(keys(probes))) for _ in 1:samples]
+    phases = [cis.(2π .* rand(rng, length(o))) for o in orbitals]
     blocks = [i:min(i + blocksize - 1, length(orbitals)) for i in 1:blocksize:length(orbitals)]
-    return ProbeSet(orbitals, blocks, nc)
+    return ProbeSet(orbitals, phases, blocks, nc, samples)
 end
 
 """
@@ -193,23 +199,24 @@ function chebyshev_electrons(ops, proto, Nε, wk, probes::ProbeSet, nelec, kT, s
     center = (Emax + Emin) / 2
     halfwidth = (Emax - Emin) / 2 * 1.02 + 1e-3
     M = chebyshev_order(halfwidth, kT)
-    D = to_device(proto, zeros(M, Nε))               # D[m, o] = Σ_k w_k Re [T_m(H̃_k) v_p]_o of the probe p of o
+    D = to_device(proto, zeros(M, Nε))               # D[m, o] = Σ_k w_k mean_p Re conj(v_po) [T_m(H̃_k) v_p]_o
     for (k, op) in enumerate(ops), blk in probes.blocks
         nb = length(blk)
-        rows = Int32[]; orbs = Int32[]
+        rows = Int32[]; orbs = Int32[]; phs = ComplexF64[]
         X0 = zeros(ComplexF64, nb, Nε)
-        for (r, p) in enumerate(blk), o in probes.orbitals[p]
-            X0[r, o] = 1; push!(rows, r); push!(orbs, o)
+        for (r, p) in enumerate(blk), (o, ph) in zip(probes.orbitals[p], probes.phases[p])
+            X0[r, o] = ph; push!(rows, r); push!(orbs, o); push!(phs, conj(ph))
         end
-        X0 = to_device(proto, X0); drows = to_device(proto, rows); dorbs = to_device(proto, orbs)
+        X0 = to_device(proto, X0); drows = to_device(proto, rows); dorbs = to_device(proto, orbs); dphs = to_device(proto, phs)
+        w = wk[k] / probes.samples
         Tprev = X0; Tcur = similar(X0); Tnext = similar(X0)
-        accumulate_moment!(D, 1, Tprev, drows, dorbs, wk[k])
+        accumulate_moment!(D, 1, Tprev, drows, dorbs, dphs, w)
         M ≥ 2 || continue
         block_matvec!(Tcur, op, Tprev, 1 / halfwidth, center)
-        accumulate_moment!(D, 2, Tcur, drows, dorbs, wk[k])
+        accumulate_moment!(D, 2, Tcur, drows, dorbs, dphs, w)
         for m in 3:M
             block_matvec!(Tnext, op, Tcur, 2 / halfwidth, center, -1, Tprev)
-            accumulate_moment!(D, m, Tnext, drows, dorbs, wk[k])
+            accumulate_moment!(D, m, Tnext, drows, dorbs, dphs, w)
             Tprev, Tcur, Tnext = Tcur, Tnext, Tprev
         end
     end
@@ -233,11 +240,11 @@ function chebyshev_electrons(ops, proto, Nε, wk, probes::ProbeSet, nelec, kT, s
 end
 
 """
-    accumulate_moment!(D, m, T, rows, orbs, w)
+    accumulate_moment!(D, m, T, rows, orbs, phases, w)
 
-Add `w Re T[rows[i], orbs[i]]` to `D[m, orbs[i]]` for all probe orbitals of a block (host or device).
+Add `w Re(phases[i] T[rows[i], orbs[i]])` to `D[m, orbs[i]]` for all probe orbitals of a block (host or device).
 """
-accumulate_moment!(D, m, T, rows, orbs, w) = launch_kernel!(accumulate_moment_kernel!, D, length(orbs), m, T, rows, orbs, w)
+accumulate_moment!(D, m, T, rows, orbs, phases, w) = launch_kernel!(accumulate_moment_kernel!, D, length(orbs), m, T, rows, orbs, phases, w)
 
 """
     chebyshev_operators(Hk, shift) -> (ops, proto)
@@ -278,7 +285,8 @@ function atom_electrons(Hk, shift, scc, settings; spin)
     if method == "exact"
         n_orb, μ = exact_electrons(Hk, shift, scc.wk, scc.nelec, kT, spin)
     else
-        isnothing(scc.probes) && (scc.probes = ProbeSet(scc.positions, scc.lattice, scc.oatom, settings.probe_radius))
+        isnothing(scc.probes) && (scc.probes = ProbeSet(scc.positions, scc.lattice, scc.oatom, settings.probe_radius;
+                                                        samples=settings.probe_samples))
         ops, proto = chebyshev_operators(Hk, shift)
         n_orb, μ, _ = chebyshev_electrons(ops, proto, Nε, scc.wk, scc.probes, scc.nelec, kT, spin)
     end
