@@ -269,7 +269,7 @@ end
                 summary = read("hamster.out", String)
                 @test occursin(text, summary)
                 @test occursin("charge widths σ", summary)
-                response == "sqe" && @test occursin("Pb-Br κ 20", summary)
+                response == "sqe" && @test occursin("Br-Pb κ 20", replace(summary, r"\s+" => " "))
                 response == "scc" && @test occursin("reference electrons", summary)
             end
         end
